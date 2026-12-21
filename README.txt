@@ -103,9 +103,8 @@
 
  Três bloqueios, nesta ordem:
 
- 1. Confirmar o ADR-0015 (stack). Ele diverge da redação do design aprovado,
-    por consequência da decisão de copiar a fundação do portfólio. Enquanto
-    estiver como Proposta, nenhuma sessão começa.
+ 1. [FEITO em 21/12/2026] ADR-0015 confirmado: Next.js com Tailwind, NestJS em
+    monólito modular e PostgreSQL 16 com RLS, herdados do portfólio.
 
  2. Fechar a LACUNA-008: conta Paddle aberta, aprovada para vendedor brasileiro
     e com sandbox. Sem sandbox não se constrói nem se testa o checkout.

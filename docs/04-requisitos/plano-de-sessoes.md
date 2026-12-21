@@ -5,8 +5,6 @@ Estado: Rascunho · 20/12/2026
 Uma sessão implementa um módulo ou parte dele. Sessão grande se divide em A e B. A complexidade
 define o modelo (ADR-0017).
 
-**Nenhuma sessão começa enquanto o ADR-0015 for Proposta.**
-
 | Sessão | Escopo | Depende de | Complexidade |
 | --- | --- | --- | --- |
 | FND-1 | Fundação copiada do portfólio, ambiente, banco, definição de pronto | — | Alta |
@@ -23,6 +21,6 @@ define o modelo (ADR-0017).
 
 ## Antes da primeira sessão
 
-1. Confirmar o ADR-0015 (stack).
-2. Fechar a LACUNA-008 (conta Paddle e sandbox), que bloqueia a ASS-1.
+1. ~~Confirmar o ADR-0015 (stack).~~ Confirmado em 21/12/2026.
+2. Fechar a LACUNA-008 (conta Paddle e sandbox), que bloqueia a ASS-1. Não bloqueia FND nem CAD.
 3. Fechar a LACUNA-007 (capacidade), que dimensiona as fatias.

@@ -31,11 +31,9 @@ Em uma sessão, carregue só este documento, o documento do módulo e o último 
 
 ## 3. Stack
 
-Proposta no ADR-0015, herdada do portfólio por consequência do ADR-0012: Next.js com Tailwind ·
-NestJS em monólito modular · PostgreSQL 16 com RLS · PDF gerado no servidor. Redis somente se um
+Congelada pelo ADR-0015, herdada do portfólio por consequência do ADR-0012: Next.js com Tailwind
+· NestJS em monólito modular · PostgreSQL 16 com RLS · PDF gerado no servidor. Redis somente se um
 requisito exigir.
-
-**O ADR-0015 ainda é Proposta.** Até ser confirmado, nenhuma sessão de implementação começa.
 
 Pedido ou prompt que cite outra tecnologia: pare, avise e espere a decisão. Não implemente.
 

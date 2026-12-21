@@ -1,6 +1,6 @@
 # ADR-0015 — Stack herdada do portfólio
 
-Estado: Proposta · 20/12/2026
+Estado: Aceita · 21/12/2026
 
 ## Contexto
 
@@ -16,8 +16,13 @@ cópia.
 Adotar a stack do portfólio: Next.js com Tailwind, NestJS em monólito modular, PostgreSQL 16 com
 RLS. Redis só se um requisito o exigir, não por padrão.
 
-Esta proposta **substitui a linha "React com Vite"** do design aprovado. Marcada como Proposta
-porque o dono do projeto aprovou o design com a outra redação; precisa de confirmação.
+Esta decisão **substitui a linha "React com Vite"** do design aprovado (§7).
+
+## Leitura a confirmar
+
+O dono do projeto respondeu "sim, siga em frente" a uma pergunta que oferecia as duas opções e
+recomendava esta. A decisão foi registrada como aceita a partir dessa leitura. Se a intenção era
+React com Vite, este ADR precisa ser substituído antes da sessão FND-1 avançar.
 
 ## Alternativas consideradas
 

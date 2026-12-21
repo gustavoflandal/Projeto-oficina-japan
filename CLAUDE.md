@@ -16,10 +16,10 @@ Em uma sessão, carregue só o DOC-00, o documento do módulo e o último relat�
 
 ## Estado do projeto
 
-Especificação em rascunho. **Nenhum código escrito.** Nenhuma sessão de implementação começa
-enquanto o ADR-0015 (stack) estiver como Proposta.
+Especificação em rascunho, stack confirmada em 21/12/2026 (ADR-0015). Sessão FND-1 em
+preparação.
 
-## Stack proposta (ADR-0015, a confirmar)
+## Stack congelada (ADR-0015)
 
 Next.js com Tailwind · NestJS em monólito modular · PostgreSQL 16 com RLS · PDF gerado no
 servidor · hospedagem em região de Tóquio. Redis só se um requisito exigir.

@@ -21,11 +21,11 @@ vale. ADR não se apaga: substitui-se.
 | 0012 | Fundação copiada do portfólio, sem pacote compartilhado | Aceita |
 | 0013 | Hospedagem na região de Tóquio | Aceita |
 | 0014 | Importador de planilha autoatendido | Aceita |
-| 0015 | Stack herdada do portfólio | **Proposta** |
+| 0015 | Stack herdada do portfólio | Aceita (leitura a confirmar) |
 | 0016 | Imposto de consumo exibido no orçamento | Aceita |
 | 0017 | Modelo de IA conforme a complexidade | Aceita |
 
-## Pendência de leitura
+## Leitura a confirmar
 
-O ADR-0015 diverge da redação do design aprovado, por consequência do ADR-0012. Precisa de
-confirmação do dono do projeto antes de virar Aceita.
+O ADR-0015 foi aceito a partir de um "sim" a uma pergunta de duas opções, e substitui a redação
+do design aprovado quanto ao frontend. Registrado no próprio ADR.

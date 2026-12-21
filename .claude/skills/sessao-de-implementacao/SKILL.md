@@ -8,11 +8,6 @@ description: Protocolo de uma sessão de implementação deste projeto, do carre
 Uma sessão implementa um módulo ou parte dele. Sessão grande se divide em A e B. Passou de 20 a 25
 mensagens: feche o que está pronto e abra outra.
 
-## 0. Antes de tudo
-
-O ADR-0015 (stack) ainda é Proposta. **Enquanto for, nenhuma sessão de implementação começa.**
-Confirme com o dono do projeto antes de abrir a primeira.
-
 ## 1. Abrir
 
 1. Leia `docs/04-requisitos/00-documento-mestre.md`, o documento do módulo e o último relatório em
