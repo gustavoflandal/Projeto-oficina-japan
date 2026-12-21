@@ -3,14 +3,15 @@
  *
  * 1. Garante os papéis de conexão oficina_app (API) e oficina_worker (tarefas em segundo plano):
  *    sem superusuário e sem BYPASSRLS, para que a RLS valha para eles (RG-001).
- * 2. Aplica as migrações pendentes, uma transação por arquivo, sob trava consultiva.
+ * 2. Aplica as migrações pendentes, uma transação por arquivo.
+ *    Os dois passos correm sob a mesma trava consultiva, um de cada vez.
  * 3. Recusa seguir se uma migração já aplicada foi alterada: migração só anda para frente.
  *
  * O processo lê o ambiente uma única vez, por carregarConfiguracaoDeMigracao, antes de qualquer
  * operação. É ela que exige JST (RG-004) e nomeia a variável ausente.
  */
 import { join } from 'node:path';
-import { escapeLiteral, Pool, PoolClient } from 'pg';
+import { escapeIdentifier, escapeLiteral, Pool, PoolClient } from 'pg';
 import { carregarConfiguracaoDeMigracao } from '../config/configuracao';
 import { lerMigracoes, Migracao } from './migracoes';
 
@@ -18,8 +19,10 @@ export const PAPEIS_DE_CONEXAO = ['oficina_app', 'oficina_worker'] as const;
 const TRAVA_MIGRACAO = 4_712_026; // identificador fixo da trava consultiva do migrador
 const TAMANHO_MINIMO_SENHA = 12;
 
+/** Senha de cada papel a garantir, pelo nome do papel. */
+export type SenhasDosPapeis = Readonly<Record<string, string>>;
+
 export interface OpcoesMigracao {
-  senhas: Record<(typeof PAPEIS_DE_CONEXAO)[number], string>;
   pasta: string;
   registrar?: (mensagem: string) => void;
 }
@@ -31,25 +34,51 @@ export class MigracaoAlterada extends Error {
   }
 }
 
+/** Uma conexão só, do início ao fim: a trava consultiva pertence à sessão. */
+async function sobTrava<T>(pool: Pool, operacao: (cliente: PoolClient) => Promise<T>): Promise<T> {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('select pg_advisory_lock($1)', [TRAVA_MIGRACAO]);
+    return await operacao(cliente);
+  } finally {
+    await cliente.query('select pg_advisory_unlock($1)', [TRAVA_MIGRACAO]).catch(() => undefined);
+    cliente.release();
+  }
+}
+
 /**
- * Aplica as migrações pendentes e devolve os arquivos aplicados nesta execução; lista vazia
- * quando o banco já estava em dia. O pool precisa conectar como o papel dono do banco.
+ * Cria cada papel recebido ou, se já existe, redefine senha e atributos: sempre com login, sem
+ * superusuário e sem BYPASSRLS. Papel é objeto do cluster, não do banco: chamar isto altera o
+ * papel para todos os bancos. Por isso recebe a lista de papéis, e os testes passam descartáveis.
  */
-export async function aplicarMigracoes(pool: Pool, opcoes: OpcoesMigracao): Promise<string[]> {
-  const registrar = opcoes.registrar ?? (() => undefined);
-  for (const papel of PAPEIS_DE_CONEXAO) {
-    if (opcoes.senhas[papel].length < TAMANHO_MINIMO_SENHA) {
+export async function garantirPapeis(pool: Pool, senhas: SenhasDosPapeis): Promise<void> {
+  for (const [papel, senha] of Object.entries(senhas)) {
+    if (senha.length < TAMANHO_MINIMO_SENHA) {
       throw new Error(
         `A senha de ${papel} precisa ter ao menos ${TAMANHO_MINIMO_SENHA} caracteres`,
       );
     }
   }
+  await sobTrava(pool, async (cliente) => {
+    for (const [papel, senha] of Object.entries(senhas)) {
+      const existe = await cliente.query('select 1 from pg_roles where rolname = $1', [papel]);
+      const acao = existe.rowCount === 0 ? 'create' : 'alter';
+      await cliente.query(
+        `${acao} role ${escapeIdentifier(papel)} login nosuperuser nobypassrls nocreatedb nocreaterole noreplication inherit password ${escapeLiteral(senha)}`,
+      );
+    }
+  });
+}
+
+/**
+ * Aplica as migrações pendentes e devolve os arquivos aplicados nesta execução; lista vazia
+ * quando o banco já estava em dia. O pool precisa conectar como o papel dono do banco, e os
+ * papéis de conexão já precisam existir (garantirPapeis): a 0001 concede privilégios a eles.
+ */
+export async function aplicarMigracoes(pool: Pool, opcoes: OpcoesMigracao): Promise<string[]> {
+  const registrar = opcoes.registrar ?? (() => undefined);
   const migracoes = lerMigracoes(opcoes.pasta);
-  // Uma conexão só, do início ao fim: a trava consultiva pertence à sessão.
-  const cliente = await pool.connect();
-  try {
-    await cliente.query('select pg_advisory_lock($1)', [TRAVA_MIGRACAO]);
-    await garantirPapeis(cliente, opcoes.senhas);
+  return sobTrava(pool, async (cliente) => {
     await cliente.query(`
       create schema if not exists plataforma;
       create table if not exists plataforma.migracao (
@@ -76,23 +105,7 @@ export async function aplicarMigracoes(pool: Pool, opcoes: OpcoesMigracao): Prom
       registrar(`Migração ${migracao.versao}_${migracao.nome} aplicada`);
     }
     return aplicadas;
-  } finally {
-    await cliente.query('select pg_advisory_unlock($1)', [TRAVA_MIGRACAO]).catch(() => undefined);
-    cliente.release();
-  }
-}
-
-async function garantirPapeis(
-  cliente: PoolClient,
-  senhas: OpcoesMigracao['senhas'],
-): Promise<void> {
-  for (const papel of PAPEIS_DE_CONEXAO) {
-    const existe = await cliente.query('select 1 from pg_roles where rolname = $1', [papel]);
-    const acao = existe.rowCount === 0 ? 'create' : 'alter';
-    await cliente.query(
-      `${acao} role ${papel} login nosuperuser nobypassrls nocreatedb nocreaterole noreplication inherit password ${escapeLiteral(senhas[papel])}`,
-    );
-  }
+  });
 }
 
 async function aplicar(cliente: PoolClient, migracao: Migracao): Promise<void> {
@@ -131,8 +144,12 @@ export async function executarMigrador(
     max: 1,
   });
   try {
+    const senhas: Record<(typeof PAPEIS_DE_CONEXAO)[number], string> = {
+      oficina_app: configuracao.appSenha,
+      oficina_worker: configuracao.workerSenha,
+    };
+    await garantirPapeis(pool, senhas);
     const aplicadas = await aplicarMigracoes(pool, {
-      senhas: { oficina_app: configuracao.appSenha, oficina_worker: configuracao.workerSenha },
       pasta: pastaPadraoDeMigracoes(),
       registrar,
     });

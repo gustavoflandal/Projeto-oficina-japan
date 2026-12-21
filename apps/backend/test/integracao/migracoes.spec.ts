@@ -5,12 +5,19 @@ import { Pool } from 'pg';
 import {
   aplicarMigracoes,
   executarMigrador,
+  garantirPapeis,
   MigracaoAlterada,
   OpcoesMigracao,
   PAPEIS_DE_CONEXAO,
   pastaPadraoDeMigracoes,
 } from '../../src/banco/migrar';
 import { BancoDeTeste, criarBancoDeTeste } from './apoio/banco-de-teste';
+import {
+  criarPapeisDeConexaoAusentes,
+  derrubarPapeisDescartaveis,
+  nomeDePapelDescartavel,
+  PREFIXO_DE_PAPEL_DESCARTAVEL,
+} from './apoio/papeis-de-teste';
 
 const SCHEMAS = [
   'plataforma',
@@ -22,13 +29,8 @@ const SCHEMAS = [
   'assinatura',
 ];
 
-const opcoes: OpcoesMigracao = {
-  senhas: {
-    oficina_app: 'senha-de-teste-do-app',
-    oficina_worker: 'senha-de-teste-do-worker',
-  },
-  pasta: pastaPadraoDeMigracoes(),
-};
+const opcoes: OpcoesMigracao = { pasta: pastaPadraoDeMigracoes() };
+const SENHA_DE_TESTE = 'senha-de-papel-descartavel';
 
 let banco: BancoDeTeste;
 let pool: Pool;
@@ -38,8 +40,8 @@ function ambienteDoMigrador(): NodeJS.ProcessEnv {
   return {
     TZ: 'Asia/Tokyo',
     BANCO_URL_MIGRACAO: banco.url,
-    OFICINA_APP_SENHA: opcoes.senhas.oficina_app,
-    OFICINA_WORKER_SENHA: opcoes.senhas.oficina_worker,
+    OFICINA_APP_SENHA: SENHA_DE_TESTE,
+    OFICINA_WORKER_SENHA: SENHA_DE_TESTE,
   };
 }
 
@@ -58,6 +60,7 @@ async function existeSchema(nome: string): Promise<boolean> {
 beforeAll(async () => {
   banco = await criarBancoDeTeste('oficina_teste_migracoes');
   pool = new Pool({ connectionString: banco.url });
+  await criarPapeisDeConexaoAusentes(pool);
 });
 
 afterAll(async () => {
@@ -67,7 +70,9 @@ afterAll(async () => {
 });
 
 describe('Migrador (foco de revisão 4)', () => {
-  // Roda antes de qualquer migração: prova que nada tocou o banco.
+  // Os dois primeiros rodam antes de qualquer migração: provam que nada tocou o banco.
+  // O caminho feliz de executarMigrador não é exercitado aqui de propósito: ele redefine a senha
+  // de oficina_app e oficina_worker no cluster. Suas duas metades têm teste próprio abaixo.
   test('fora de JST o migrador para antes de tocar o banco (RG-004)', async () => {
     const mensagens: string[] = [];
     await expect(
@@ -85,15 +90,6 @@ describe('Migrador (foco de revisão 4)', () => {
     expect(await existeSchema('plataforma')).toBe(false);
   });
 
-  test('senha de papel curta é recusada sem aparecer na mensagem', async () => {
-    const curta = { ...opcoes, senhas: { ...opcoes.senhas, oficina_app: 'curta-123' } };
-    const erro = await aplicarMigracoes(pool, curta).catch((e: Error) => e);
-    expect(erro).toBeInstanceOf(Error);
-    expect((erro as Error).message).toContain('oficina_app');
-    expect((erro as Error).message).not.toContain('curta-123');
-    expect(await existeSchema('plataforma')).toBe(false);
-  });
-
   test('aplicar duas vezes não aplica nada na segunda', async () => {
     const primeira = await aplicarMigracoes(pool, opcoes);
     const segunda = await aplicarMigracoes(pool, opcoes);
@@ -108,12 +104,6 @@ describe('Migrador (foco de revisão 4)', () => {
     const depois = await pool.query(consulta);
     expect(antes.rows.length).toBeGreaterThan(0);
     expect(depois.rows).toEqual(antes.rows);
-  });
-
-  test('o processo do migrador lê a configuração, aplica e registra o que fez', async () => {
-    const mensagens: string[] = [];
-    await executarMigrador(ambienteDoMigrador(), (m) => mensagens.push(m));
-    expect(mensagens).toEqual(['Migrações concluídas: 0 aplicadas']);
   });
 
   test('migração alterada depois de aplicada é recusada', async () => {
@@ -140,7 +130,84 @@ describe('Migrador (foco de revisão 4)', () => {
   });
 });
 
-describe('Papéis de conexão (RG-001)', () => {
+describe('Garantia de papéis (RG-001), só com papéis descartáveis', () => {
+  const ATRIBUTOS =
+    'select rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolreplication, rolcanlogin from pg_roles where rolname = $1';
+  const SEM_PRIVILEGIO = {
+    rolsuper: false,
+    rolbypassrls: false,
+    rolcreatedb: false,
+    rolcreaterole: false,
+    rolreplication: false,
+    rolcanlogin: true,
+  };
+  let descartaveis: string[] = [];
+
+  function descartavel(): string {
+    const papel = nomeDePapelDescartavel();
+    descartaveis.push(papel);
+    return papel;
+  }
+
+  afterEach(async () => {
+    await derrubarPapeisDescartaveis(pool, descartaveis);
+    descartaveis = [];
+  });
+
+  test('papel novo nasce com login e sem nenhum privilégio de cluster', async () => {
+    const papel = descartavel();
+    await garantirPapeis(pool, { [papel]: SENHA_DE_TESTE });
+    const { rows } = await pool.query(ATRIBUTOS, [papel]);
+    expect(rows).toEqual([SEM_PRIVILEGIO]);
+  });
+
+  test('papel que já existia com BYPASSRLS e superusuário perde os privilégios', async () => {
+    const papel = descartavel();
+    await pool.query(
+      `create role ${papel} nologin superuser bypassrls createdb createrole replication`,
+    );
+    const antes = await pool.query(ATRIBUTOS, [papel]);
+    expect(antes.rows[0]).toMatchObject({ rolbypassrls: true, rolsuper: true });
+    await garantirPapeis(pool, { [papel]: SENHA_DE_TESTE });
+    const depois = await pool.query(ATRIBUTOS, [papel]);
+    expect(depois.rows).toEqual([SEM_PRIVILEGIO]);
+  });
+
+  test('garantir duas vezes não falha porque o papel já existe', async () => {
+    const [um, outro] = [descartavel(), descartavel()];
+    const senhas = { [um]: SENHA_DE_TESTE, [outro]: SENHA_DE_TESTE };
+    await garantirPapeis(pool, senhas);
+    await expect(garantirPapeis(pool, senhas)).resolves.toBeUndefined();
+    const { rowCount } = await pool.query('select 1 from pg_roles where rolname = any($1)', [
+      [um, outro],
+    ]);
+    expect(rowCount).toBe(2);
+  });
+
+  test('senha curta é recusada sem criar papel algum e sem aparecer na mensagem', async () => {
+    const [bom, ruim] = [descartavel(), descartavel()];
+    const erro = await garantirPapeis(pool, { [bom]: SENHA_DE_TESTE, [ruim]: 'curta-123' }).catch(
+      (e: Error) => e,
+    );
+    expect(erro).toBeInstanceOf(Error);
+    expect((erro as Error).message).toContain(ruim);
+    expect((erro as Error).message).not.toContain('curta-123');
+    const { rowCount } = await pool.query('select 1 from pg_roles where rolname = any($1)', [
+      [bom, ruim],
+    ]);
+    expect(rowCount).toBe(0);
+  });
+
+  test('a trava consultiva é solta depois de garantir papéis', async () => {
+    await garantirPapeis(pool, { [descartavel()]: SENHA_DE_TESTE });
+    const { rows } = await pool.query(
+      "select count(*)::int as travas from pg_locks where locktype = 'advisory' and database = (select oid from pg_database where datname = current_database())",
+    );
+    expect(rows[0].travas).toBe(0);
+  });
+});
+
+describe('Papéis de conexão (RG-001), só leitura', () => {
   const ATRIBUTOS =
     'select rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolreplication, rolcanlogin from pg_roles where rolname = any($1) order by rolname';
 
@@ -165,13 +232,6 @@ describe('Papéis de conexão (RG-001)', () => {
         rolcanlogin: true,
       })),
     );
-  });
-
-  test('papel que já existia com BYPASSRLS perde o privilégio na migração seguinte', async () => {
-    await pool.query('alter role oficina_app bypassrls createdb');
-    await aplicarMigracoes(pool, opcoes);
-    const { rows } = await pool.query(ATRIBUTOS, [['oficina_app']]);
-    expect(rows[0]).toMatchObject({ rolbypassrls: false, rolcreatedb: false, rolsuper: false });
   });
 
   test('os papéis não são membros de nenhum outro papel', async () => {
@@ -238,5 +298,14 @@ describe('Migração 0001: schemas e privilégios', () => {
       [SCHEMAS],
     );
     expect(rows[0]).toEqual({ conecta: false, usa: false });
+  });
+});
+
+describe('Resíduo no cluster', () => {
+  test('nenhum papel descartável sobra depois dos testes', async () => {
+    const { rows } = await pool.query('select rolname from pg_roles where rolname like $1', [
+      `${PREFIXO_DE_PAPEL_DESCARTAVEL}%`,
+    ]);
+    expect(rows).toEqual([]);
   });
 });
