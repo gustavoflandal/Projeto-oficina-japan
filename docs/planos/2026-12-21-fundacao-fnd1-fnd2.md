@@ -79,7 +79,7 @@ Cinco modos de falha que a especificação implica e que precisam de teste próp
 
 ---
 
-### Tarefa 1: Workspace e ambiente local
+### Task 1: Workspace e ambiente local
 
 **Arquivos:**
 - Criar: `package.json`, `pnpm-workspace.yaml`, `.nvmrc`, `.prettierrc.json`, `.dockerignore`,
@@ -132,7 +132,7 @@ git add -A && git commit -m "FND-1: workspace, ambiente local e fuso JST"
 
 ---
 
-### Tarefa 2: Configuração tipada
+### Task 2: Configuração tipada
 
 **Arquivos:**
 - Criar: `apps/backend/src/config/configuracao.ts`
@@ -172,7 +172,7 @@ variável obrigatória.
 
 ---
 
-### Tarefa 3: Migrador e migração 0001
+### Task 3: Migrador e migração 0001
 
 **Arquivos:**
 - Criar: `apps/backend/src/banco/migracoes.ts`, `apps/backend/src/banco/migrar.ts`,
@@ -220,7 +220,7 @@ Run: `pnpm test:integration migracoes`
 
 ---
 
-### Tarefa 4: Unidade de trabalho e contexto de oficina
+### Task 4: Unidade de trabalho e contexto de oficina
 
 **Arquivos:**
 - Criar: `apps/backend/src/banco/unidade-de-trabalho.ts`, `apps/backend/src/infra/infra.module.ts`,
@@ -269,7 +269,7 @@ commit.
 
 ---
 
-### Tarefa 5: Saúde e subida da API
+### Task 5: Saúde e subida da API
 
 **Arquivos:**
 - Criar: `apps/backend/src/saude/saude.controller.ts`, `saude.service.ts`, `verificadores.ts`,
@@ -307,7 +307,7 @@ sai da sessão FND-1".
 
 ---
 
-### Tarefa 6: Migração 0002 — oficina e usuário, com RLS
+### Task 6: Migração 0002 — oficina e usuário, com RLS
 
 **Arquivos:**
 - Criar: `apps/backend/migracoes/0002_oficina_e_usuario.sql`,
@@ -351,7 +351,7 @@ test('tabela fora de USOS_GLOBAIS sem coluna de empresa é recusada', async () =
 
 ---
 
-### Tarefa 7: Autenticação
+### Task 7: Autenticação
 
 **Arquivos:**
 - Criar: `apps/backend/src/seguranca/senha.ts`, `token.ts`, `autenticacao.service.ts`,
@@ -393,7 +393,7 @@ log e conferir que não há ocorrência de `senha`, `$argon2` nem do token.
 
 ---
 
-### Tarefa 8: Frontend — i18n, formatação e entrada
+### Task 8: Frontend — i18n, formatação e entrada
 
 **Arquivos:**
 - Criar: `apps/frontend/package.json`, `next.config.mjs`, `tailwind.config.ts`,
