@@ -1,0 +1,92 @@
+# Oficina Japan — instruções permanentes
+
+Sistema de gestão para oficinas mecânicas tocadas por brasileiros no Japão, em iene, com interface
+em português e japonês. O diferencial é idioma, suporte em português e entrada sem implantação —
+nunca lista de recursos. Responda sempre em português do Brasil.
+
+## Fonte da verdade
+
+1. `docs/04-requisitos/00-documento-mestre.md` (DOC-00) rege tudo. Em conflito, ele vence.
+2. A especificação está em `docs/04-requisitos` e `docs/05-arquitetura`. O mapa está no DOC-00 §2.
+3. As decisões estão em `docs/03-decisoes`. Decisão não registrada não vale.
+4. As lacunas estão em `docs/02-estrategia/lacunas-em-aberto.md`.
+5. O design aprovado está em `docs/00-visao/design-aprovado-v1.md`.
+
+Em uma sessão, carregue só o DOC-00, o documento do módulo e o último relatório.
+
+## Estado do projeto
+
+Especificação em rascunho. **Nenhum código escrito.** Nenhuma sessão de implementação começa
+enquanto o ADR-0015 (stack) estiver como Proposta.
+
+## Stack proposta (ADR-0015, a confirmar)
+
+Next.js com Tailwind · NestJS em monólito modular · PostgreSQL 16 com RLS · PDF gerado no
+servidor · hospedagem em região de Tóquio. Redis só se um requisito exigir.
+
+Pedido ou prompt que cite outra tecnologia: pare, avise e espere a decisão. Não implemente.
+
+## Proibições
+
+1. Enfraquecer regra `[INVIOLÁVEL]` para um teste passar.
+2. `USING (true)` ou `IS NULL OR` em política RLS. Negar por omissão.
+3. Valor padrão ou encadeamento opcional escondendo dependência não injetada. Configuração
+   ausente derruba a subida.
+4. Teste pulado. Simulação de PostgreSQL em teste de integração.
+5. Declarar pronto sem a saída real do comando no relatório.
+6. Ponto flutuante em dinheiro, tempo de serviço ou quilometragem.
+7. Exibir centavo em iene, ou tratar JPY como moeda de duas casas.
+8. Emitir documento legal ou fiscal japonês, ou texto que se pareça com um.
+9. Enviar mensagem automática ao cliente final da oficina enquanto a LACUNA-002 estiver aberta.
+10. Gravar dado de oficina sem inquilino.
+11. Recalcular linha de ordem de serviço já emitida pelo preço atual do catálogo.
+12. Remover, mover ou renomear arquivo fora do escopo sem confirmação.
+13. Marcar como aceita uma decisão que o dono do projeto não afirmou.
+14. Rebaixar pendência a "não crítica" para encerrar uma sessão.
+15. Acrescentar tela ou campo que uma oficina de três pessoas não usaria semanalmente.
+
+## Marcadores
+
+- `[LACUNA: descrição]`: falta informação. Pare naquele ponto, siga o resto, reporte.
+- `[PREMISSA: descrição]`: suposição adotada para seguir. Precisa de confirmação.
+- `[DEBITO: descrição + sessão-alvo]`: dificuldade adiada. O que bloqueia a definição de pronto
+  não pode ser adiado.
+- `[CONFLITO: doc §n vs doc §m]`: documentos divergem. O DOC-00 vence.
+
+## Definição de pronto
+
+Comandos reais com saída colada no relatório, matriz requisito → arquivo → teste, lacunas e
+débitos. Duas execuções seguidas da bateria, zero pulados. Relatório em
+`docs/relatorios/SESSAO-<id>-relatorio.md`. Commit em branch própria e pull request para a `main`;
+o merge é do dono do projeto. A linha exata de comandos sai da sessão FND-1.
+
+## Modelo conforme a complexidade (ADR-0017)
+
+| Complexidade | Modelo | Quando |
+| --- | --- | --- |
+| Alta | Fable 5.2 (`fable`) | Arquitetura, decisões, regra `[INVIOLÁVEL]` (RLS, aritmética de dinheiro, imposto, janela de shaken, webhook de cobrança, importação), falha que resistiu a duas tentativas |
+| Média | Sonnet 5.5 (`sonnet`) | Regras comuns, telas, cadastros, i18n, testes |
+| Baixa | Haiku 5.5 (`haiku`) | Texto, varredura de IDs, formatação, relatório a partir de saída pronta |
+
+Na dúvida, a faixa mais alta. Regra `[INVIOLÁVEL]` nunca abaixo de Alta. Subir de faixa é livre e
+vai para o relatório; descer no meio de sessão Alta, não. Sem o Fable disponível, tarefa Alta usa
+o Opus 5.5. O relatório registra o modelo usado.
+
+## Time de agentes
+
+| Agente | Quando chamar |
+| --- | --- |
+| `arquiteto-oficina` | Arquitetura, fronteiras, tecnologia nova, revisão de desenho |
+| `especialista-oficina` | Rotina da oficina, ordem de serviço, precificação de mão de obra, catálogo |
+| `especialista-japao` | Shaken, imposto de consumo, APPI, idioma, hábito de pagamento japonês |
+| `especialista-cobranca` | Paddle, assinatura, webhook, câmbio e NFS-e de exportação |
+| `engenheiro-backend` | Módulos NestJS, banco, RLS, PDF, importador |
+| `engenheiro-frontend` | Telas do balcão e do celular, i18n, PWA |
+| `engenheiro-qa` | Testes, isolamento entre inquilinos, definição de pronto |
+| `revisor-especificacao` | IDs, referências cruzadas, lacunas e ADRs |
+
+## Skills
+
+`sessao-de-implementacao` · `especificar-modulo` · `registrar-decisao` · `ordem-de-servico-e-preco`
+· `aviso-de-shaken` · `assinatura-paddle` · `localizacao-iene-e-idioma` · `multiempresa-rls` ·
+`importacao-idempotente` · `testes-gherkin`

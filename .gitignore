@@ -1,0 +1,27 @@
+# Dependências
+node_modules/
+.pnpm-store/
+
+# Ambiente e credenciais
+.env
+.env.*
+!.env.exemplo
+*.pem
+*.key
+
+# Build
+dist/
+build/
+.next/
+out/
+
+# Sistema operacional e editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Temporários
+*.log
+tmp/
