@@ -1,0 +1,98 @@
+/**
+ * Formato único de erro da API.
+ *
+ * RG-008: o corpo não leva texto de interface. Ele leva um código estável, e a interface traduz o
+ * código pelo i18n, em português ou japonês. Por isso, diferente do chassi de origem, não existe
+ * o campo `mensagem`.
+ */
+import {
+  ArgumentsHost,
+  Catch,
+  ExceptionFilter,
+  HttpException,
+  HttpStatus,
+  Logger,
+} from '@nestjs/common';
+import type { Response } from 'express';
+import { correlacaoAtual } from './correlacao';
+
+export interface CorpoDeErro {
+  codigo: string;
+  campo?: string;
+  requisito?: string;
+  detalhes?: Record<string, string>;
+  correlacao: string;
+}
+
+/** Violação de regra de negócio: sempre cita o requisito. */
+export class ErroDeNegocio extends Error {
+  constructor(
+    readonly codigo: string,
+    readonly requisito: string,
+    readonly opcoes: {
+      status?: number;
+      campo?: string;
+      detalhes?: Record<string, string>;
+    } = {},
+  ) {
+    // A mensagem é só para o registro de execução; o usuário recebe o código.
+    super(`${codigo} (${requisito})`);
+    this.name = 'ErroDeNegocio';
+    if (!/^[A-Z]{2,4}_[A-Z0-9_]+$/.test(codigo)) {
+      throw new Error(`Código de erro fora do padrão MODULO_FATO: ${codigo}`);
+    }
+    if (!/^(RG|RN|RF|RNF)-([A-Z]+-)?\d{3}$/.test(requisito)) {
+      throw new Error(`Requisito fora do padrão de ID do DOC-00: ${requisito}`);
+    }
+  }
+}
+
+const POR_SITUACAO: Record<number, string> = {
+  400: 'API_DADO_INVALIDO',
+  401: 'API_NAO_AUTENTICADO',
+  403: 'API_SEM_PERMISSAO',
+  404: 'API_NAO_ENCONTRADO',
+  409: 'API_CONFLITO',
+  422: 'API_REGRA_VIOLADA',
+  429: 'API_LIMITE_DE_REQUISICOES',
+};
+
+const RECUSADA = 'API_REQUISICAO_RECUSADA';
+const INTERNO = 'API_ERRO_INTERNO';
+
+export function montarErro(
+  excecao: unknown,
+  correlacao: string,
+): { status: number; corpo: CorpoDeErro } {
+  if (excecao instanceof ErroDeNegocio) {
+    const corpo: CorpoDeErro = {
+      codigo: excecao.codigo,
+      requisito: excecao.requisito,
+      correlacao,
+    };
+    if (excecao.opcoes.campo !== undefined) corpo.campo = excecao.opcoes.campo;
+    if (excecao.opcoes.detalhes !== undefined) corpo.detalhes = excecao.opcoes.detalhes;
+    return { status: excecao.opcoes.status ?? HttpStatus.UNPROCESSABLE_ENTITY, corpo };
+  }
+  if (excecao instanceof HttpException) {
+    const status = excecao.getStatus();
+    const codigo = status >= 500 ? INTERNO : (POR_SITUACAO[status] ?? RECUSADA);
+    return { status, corpo: { codigo, correlacao } };
+  }
+  return { status: HttpStatus.INTERNAL_SERVER_ERROR, corpo: { codigo: INTERNO, correlacao } };
+}
+
+@Catch()
+export class FiltroDeErro implements ExceptionFilter {
+  private readonly registro = new Logger('FiltroDeErro');
+
+  catch(excecao: unknown, host: ArgumentsHost): void {
+    const resposta = host.switchToHttp().getResponse<Response>();
+    const correlacao = correlacaoAtual() ?? 'sem-correlacao';
+    const { status, corpo } = montarErro(excecao, correlacao);
+    if (status >= 500) {
+      this.registro.error(excecao instanceof Error ? excecao : String(excecao));
+    }
+    resposta.status(status).json(corpo);
+  }
+}
