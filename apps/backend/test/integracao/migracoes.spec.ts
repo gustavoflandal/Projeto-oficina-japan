@@ -7,10 +7,12 @@ import {
   executarMigrador,
   garantirPapeis,
   MigracaoAlterada,
+  migrarBanco,
   OpcoesMigracao,
   PAPEIS_DE_CONEXAO,
   pastaPadraoDeMigracoes,
 } from '../../src/banco/migrar';
+import { ErroDeConfiguracao } from '../../src/config/configuracao';
 import { BancoDeTeste, criarBancoDeTeste } from './apoio/banco-de-teste';
 import {
   criarPapeisDeConexaoAusentes,
@@ -35,14 +37,20 @@ const SENHA_DE_TESTE = 'senha-de-papel-descartavel';
 let banco: BancoDeTeste;
 let pool: Pool;
 
-/** Ambiente do processo do migrador, apontado para o banco deste teste. */
-function ambienteDoMigrador(): NodeJS.ProcessEnv {
-  return {
-    TZ: 'Asia/Tokyo',
-    BANCO_URL_MIGRACAO: banco.url,
-    OFICINA_APP_SENHA: SENHA_DE_TESTE,
-    OFICINA_WORKER_SENHA: SENHA_DE_TESTE,
-  };
+/**
+ * Ambiente do processo do migrador apontado para uma porta fechada, nunca para o cluster: se a
+ * recusa regredir, o teste cai em erro de conexão em vez de redefinir a senha dos papéis reais.
+ */
+const AMBIENTE_SEM_BANCO: NodeJS.ProcessEnv = {
+  TZ: 'Asia/Tokyo',
+  BANCO_URL_MIGRACAO: 'postgres://ninguem@127.0.0.1:1/banco_que_nao_existe',
+  OFICINA_APP_SENHA: SENHA_DE_TESTE,
+  OFICINA_WORKER_SENHA: SENHA_DE_TESTE,
+};
+
+/** Pool que age como um papel sem superusuário, para o migrador de serviço gerenciado. */
+function poolComo(papel: string): Pool {
+  return new Pool({ connectionString: banco.url, options: `-c role=${papel}`, max: 1 });
 }
 
 function pastaComAsMigracoesE(extras: Record<string, string>): string {
@@ -70,24 +78,27 @@ afterAll(async () => {
 });
 
 describe('Migrador (foco de revisão 4)', () => {
-  // Os dois primeiros rodam antes de qualquer migração: provam que nada tocou o banco.
-  // O caminho feliz de executarMigrador não é exercitado aqui de propósito: ele redefine a senha
-  // de oficina_app e oficina_worker no cluster. Suas duas metades têm teste próprio abaixo.
-  test('fora de JST o migrador para antes de tocar o banco (RG-004)', async () => {
+  test('fora de JST o processo para na configuração, antes de abrir conexão (RG-004)', async () => {
     const mensagens: string[] = [];
-    await expect(
-      executarMigrador({ ...ambienteDoMigrador(), TZ: 'UTC' }, (m) => mensagens.push(m)),
-    ).rejects.toThrow(/TZ deve ser Asia\/Tokyo/);
+    const erro = await executarMigrador({ ...AMBIENTE_SEM_BANCO, TZ: 'UTC' }, (m) =>
+      mensagens.push(m),
+    ).catch((e: Error) => e);
+    expect(erro).toBeInstanceOf(ErroDeConfiguracao);
+    expect((erro as Error).message).toContain('TZ deve ser Asia/Tokyo');
     expect(mensagens).toEqual([]);
-    expect(await existeSchema('plataforma')).toBe(false);
   });
 
-  test('sem a senha de um papel o migrador para antes de tocar o banco', async () => {
-    const { OFICINA_WORKER_SENHA: _, ...semSenha } = ambienteDoMigrador();
-    await expect(executarMigrador(semSenha, () => undefined)).rejects.toThrow(
-      /OFICINA_WORKER_SENHA ausente/,
-    );
-    expect(await existeSchema('plataforma')).toBe(false);
+  test('sem a senha de um papel o processo para na configuração, antes de abrir conexão', async () => {
+    const { OFICINA_WORKER_SENHA: _, ...semSenha } = AMBIENTE_SEM_BANCO;
+    const erro = await executarMigrador(semSenha, () => undefined).catch((e: Error) => e);
+    expect(erro).toBeInstanceOf(ErroDeConfiguracao);
+    expect((erro as Error).message).toContain('OFICINA_WORKER_SENHA ausente');
+  });
+
+  test('com a configuração válida o processo chega a tentar a conexão', async () => {
+    const erro = await executarMigrador(AMBIENTE_SEM_BANCO, () => undefined).catch((e: Error) => e);
+    expect(erro).toBeInstanceOf(Error);
+    expect(erro).not.toBeInstanceOf(ErroDeConfiguracao);
   });
 
   test('aplicar duas vezes não aplica nada na segunda', async () => {
@@ -104,6 +115,45 @@ describe('Migrador (foco de revisão 4)', () => {
     const depois = await pool.query(consulta);
     expect(antes.rows.length).toBeGreaterThan(0);
     expect(depois.rows).toEqual(antes.rows);
+  });
+
+  test('o miolo do migrador garante os papéis recebidos, aplica o pendente e registra', async () => {
+    const papel = nomeDePapelDescartavel();
+    const pasta = pastaComAsMigracoesE({
+      '9998_sonda.sql': 'create table plataforma.sonda_do_miolo (id int);',
+    });
+    const mensagens: string[] = [];
+    try {
+      const aplicadas = await migrarBanco(pool, {
+        senhas: { [papel]: SENHA_DE_TESTE },
+        pasta,
+        registrar: (m) => mensagens.push(m),
+      });
+      expect(aplicadas).toEqual(['9998_sonda.sql']);
+      expect(mensagens).toEqual([
+        'Migração 9998_sonda aplicada',
+        'Migrações concluídas: 1 aplicadas',
+      ]);
+      const { rows } = await pool.query(
+        'select rolbypassrls, rolsuper, rolcanlogin from pg_roles where rolname = $1',
+        [papel],
+      );
+      expect(rows).toEqual([{ rolbypassrls: false, rolsuper: false, rolcanlogin: true }]);
+    } finally {
+      await derrubarPapeisDescartaveis(pool, [papel]);
+    }
+  });
+
+  test('o miolo recusa senha curta antes de aplicar qualquer migração', async () => {
+    const papel = nomeDePapelDescartavel();
+    const pasta = pastaComAsMigracoesE({ '9997_nao_aplica.sql': 'select 1;' });
+    await expect(
+      migrarBanco(pool, { senhas: { [papel]: 'curta-123' }, pasta, registrar: () => undefined }),
+    ).rejects.toThrow(papel);
+    const { rowCount } = await pool.query(
+      "select 1 from plataforma.migracao where versao = '9997'",
+    );
+    expect(rowCount).toBe(0);
   });
 
   test('migração alterada depois de aplicada é recusada', async () => {
@@ -196,6 +246,48 @@ describe('Garantia de papéis (RG-001), só com papéis descartáveis', () => {
       [bom, ruim],
     ]);
     expect(rowCount).toBe(0);
+  });
+
+  test('migrador sem superusuário garante o mesmo papel duas vezes (serviço gerenciado)', async () => {
+    const [dono, papel] = [descartavel(), descartavel()];
+    await pool.query(`create role ${dono} nologin nosuperuser createrole`);
+    const comoDono = poolComo(dono);
+    try {
+      await garantirPapeis(comoDono, { [papel]: SENHA_DE_TESTE });
+      await expect(
+        garantirPapeis(comoDono, { [papel]: `${SENHA_DE_TESTE}-nova` }),
+      ).resolves.toBeUndefined();
+    } finally {
+      await comoDono.end();
+    }
+    const { rows } = await pool.query(ATRIBUTOS, [papel]);
+    expect(rows).toEqual([SEM_PRIVILEGIO]);
+  });
+
+  test('migrador que não consegue tirar um privilégio indevido falha nomeando atributo e papel', async () => {
+    const [dono, papel] = [descartavel(), descartavel()];
+    await pool.query(`create role ${dono} nologin nosuperuser createrole`);
+    await pool.query(`create role ${papel} nologin bypassrls`);
+    const comoDono = poolComo(dono);
+    try {
+      const erro = await garantirPapeis(comoDono, { [papel]: SENHA_DE_TESTE }).catch(
+        (e: Error) => e,
+      );
+      expect(erro).toBeInstanceOf(Error);
+      expect((erro as Error).message).toContain('bypassrls');
+      expect((erro as Error).message).toContain(papel);
+      expect((erro as Error).message).not.toContain(SENHA_DE_TESTE);
+    } finally {
+      await comoDono.end();
+    }
+  });
+
+  test('papel existente sem login volta a ter login', async () => {
+    const papel = descartavel();
+    await pool.query(`create role ${papel} nologin noinherit`);
+    await garantirPapeis(pool, { [papel]: SENHA_DE_TESTE });
+    const { rows } = await pool.query(ATRIBUTOS, [papel]);
+    expect(rows).toEqual([SEM_PRIVILEGIO]);
   });
 
   test('a trava consultiva é solta depois de garantir papéis', async () => {

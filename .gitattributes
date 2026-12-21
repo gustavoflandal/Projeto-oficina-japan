@@ -1,0 +1,3 @@
+# O resumo SHA-256 de cada migração é do texto bruto do arquivo. Fim de linha convertido no
+# checkout (autocrlf no Windows) muda o resumo e dispara MigracaoAlterada em banco já migrado.
+*.sql text eol=lf

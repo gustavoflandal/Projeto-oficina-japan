@@ -1,5 +1,6 @@
 /**
  * Migrador do banco. Roda com o usuário dono do banco, nunca com oficina_app ou oficina_worker.
+ * Não exige superusuário (serviço gerenciado não dá): basta ser dono do banco e ter CREATEROLE.
  *
  * 1. Garante os papéis de conexão oficina_app (API) e oficina_worker (tarefas em segundo plano):
  *    sem superusuário e sem BYPASSRLS, para que a RLS valha para eles (RG-001).
@@ -46,10 +47,45 @@ async function sobTrava<T>(pool: Pool, operacao: (cliente: PoolClient) => Promis
   }
 }
 
+/** Atributos que um papel de conexão não pode ter, pela coluna de pg_roles. */
+const PRIVILEGIOS_INDEVIDOS = [
+  ['rolsuper', 'superuser'],
+  ['rolbypassrls', 'bypassrls'],
+  ['rolcreatedb', 'createdb'],
+  ['rolcreaterole', 'createrole'],
+  ['rolreplication', 'replication'],
+] as const;
+
+type AtributosDoPapel = Record<(typeof PRIVILEGIOS_INDEVIDOS)[number][0], boolean>;
+
 /**
- * Cria cada papel recebido ou, se já existe, redefine senha e atributos: sempre com login, sem
- * superusuário e sem BYPASSRLS. Papel é objeto do cluster, não do banco: chamar isto altera o
- * papel para todos os bancos. Por isso recebe a lista de papéis, e os testes passam descartáveis.
+ * Tira do papel existente os privilégios que estiverem ligados, e só eles. Em PostgreSQL 16,
+ * ALTER ROLE que cita SUPERUSER ou NOSUPERUSER exige superusuário, e serviço gerenciado não dá
+ * superusuário: por isso o atributo que já está certo não é citado. Se o migrador não consegue
+ * tirar um privilégio indevido, para aqui: papel com BYPASSRLS fura a RLS (RG-001).
+ */
+async function tirarPrivilegiosIndevidos(
+  cliente: PoolClient,
+  papel: string,
+  atributos: AtributosDoPapel,
+): Promise<void> {
+  for (const [coluna, atributo] of PRIVILEGIOS_INDEVIDOS) {
+    if (!atributos[coluna]) continue;
+    try {
+      await cliente.query(`alter role ${escapeIdentifier(papel)} no${atributo}`);
+    } catch (erro) {
+      throw new Error(
+        `Não foi possível tirar o atributo ${atributo} do papel ${papel}: ${(erro as Error).message}`,
+      );
+    }
+  }
+}
+
+/**
+ * Cria cada papel recebido ou, se já existe, redefine a senha e tira privilégio indevido: sempre
+ * com login, sem superusuário e sem BYPASSRLS. Papel é objeto do cluster, não do banco: chamar
+ * isto altera o papel para todos os bancos. Por isso recebe a lista de papéis, e os testes passam
+ * descartáveis.
  */
 export async function garantirPapeis(pool: Pool, senhas: SenhasDosPapeis): Promise<void> {
   for (const [papel, senha] of Object.entries(senhas)) {
@@ -61,10 +97,19 @@ export async function garantirPapeis(pool: Pool, senhas: SenhasDosPapeis): Promi
   }
   await sobTrava(pool, async (cliente) => {
     for (const [papel, senha] of Object.entries(senhas)) {
-      const existe = await cliente.query('select 1 from pg_roles where rolname = $1', [papel]);
-      const acao = existe.rowCount === 0 ? 'create' : 'alter';
+      const existente = await cliente.query<AtributosDoPapel>(
+        `select ${PRIVILEGIOS_INDEVIDOS.map(([coluna]) => coluna).join(', ')} from pg_roles where rolname = $1`,
+        [papel],
+      );
+      if (existente.rowCount === 0) {
+        await cliente.query(
+          `create role ${escapeIdentifier(papel)} login nosuperuser nobypassrls nocreatedb nocreaterole noreplication inherit password ${escapeLiteral(senha)}`,
+        );
+        continue;
+      }
+      await tirarPrivilegiosIndevidos(cliente, papel, existente.rows[0]);
       await cliente.query(
-        `${acao} role ${escapeIdentifier(papel)} login nosuperuser nobypassrls nocreatedb nocreaterole noreplication inherit password ${escapeLiteral(senha)}`,
+        `alter role ${escapeIdentifier(papel)} login inherit password ${escapeLiteral(senha)}`,
       );
     }
   });
@@ -129,31 +174,46 @@ export function pastaPadraoDeMigracoes(): string {
   return join(__dirname, '..', '..', 'migracoes');
 }
 
+export interface OpcoesDoMigrador {
+  senhas: SenhasDosPapeis;
+  pasta: string;
+  registrar: (mensagem: string) => void;
+}
+
+/**
+ * O miolo do migrador: garante os papéis recebidos, aplica o pendente e registra o total.
+ * Recebe o pool e os papéis para poder ser testado com papéis descartáveis.
+ */
+export async function migrarBanco(pool: Pool, opcoes: OpcoesDoMigrador): Promise<string[]> {
+  await garantirPapeis(pool, opcoes.senhas);
+  const aplicadas = await aplicarMigracoes(pool, {
+    pasta: opcoes.pasta,
+    registrar: opcoes.registrar,
+  });
+  opcoes.registrar(`Migrações concluídas: ${aplicadas.length} aplicadas`);
+  return aplicadas;
+}
+
 /**
  * O processo do migrador. A configuração é carregada antes de abrir conexão: fora de JST ou com
- * variável ausente, nada toca o banco.
+ * variável ausente, nada toca o banco. Só aqui os papéis de conexão recebem a senha de verdade.
  */
 export async function executarMigrador(
   fonte: NodeJS.ProcessEnv,
   registrar: (mensagem: string) => void,
 ): Promise<void> {
   const configuracao = carregarConfiguracaoDeMigracao(fonte);
+  const senhas: Record<(typeof PAPEIS_DE_CONEXAO)[number], string> = {
+    oficina_app: configuracao.appSenha,
+    oficina_worker: configuracao.workerSenha,
+  };
   const pool = new Pool({
     connectionString: configuracao.bancoUrlMigracao,
     application_name: 'oficina-migrador',
     max: 1,
   });
   try {
-    const senhas: Record<(typeof PAPEIS_DE_CONEXAO)[number], string> = {
-      oficina_app: configuracao.appSenha,
-      oficina_worker: configuracao.workerSenha,
-    };
-    await garantirPapeis(pool, senhas);
-    const aplicadas = await aplicarMigracoes(pool, {
-      pasta: pastaPadraoDeMigracoes(),
-      registrar,
-    });
-    registrar(`Migrações concluídas: ${aplicadas.length} aplicadas`);
+    await migrarBanco(pool, { senhas, pasta: pastaPadraoDeMigracoes(), registrar });
   } finally {
     await pool.end();
   }

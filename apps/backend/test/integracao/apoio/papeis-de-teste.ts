@@ -34,7 +34,8 @@ export function nomeDePapelDescartavel(): string {
 }
 
 export async function derrubarPapeisDescartaveis(pool: Pool, papeis: string[]): Promise<void> {
-  for (const papel of papeis) {
+  // Do último para o primeiro: papel criado por outro descartável cai antes do criador.
+  for (const papel of [...papeis].reverse()) {
     if (!papel.startsWith(PREFIXO_DE_PAPEL_DESCARTAVEL)) {
       throw new Error(`Só papel descartável pode ser derrubado pelo teste: ${papel}`);
     }
