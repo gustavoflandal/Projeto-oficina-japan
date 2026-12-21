@@ -1,0 +1,28 @@
+# Ambiente local do Oficina Japan. Uso: copie .env.exemplo para .env, preencha os campos vazios
+# e rode
+#   docker compose up -d --wait
+# Variável ausente no .env interrompe a subida: todas usam ${VAR:?}.
+
+name: oficina-japan
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
+    restart: unless-stopped
+    environment:
+      # RG-004: data operacional em JST. Fixo de propósito, não vem do .env.
+      TZ: Asia/Tokyo
+      PGTZ: Asia/Tokyo
+      POSTGRES_DB: ${POSTGRES_DB:?defina no .env}
+      POSTGRES_USER: ${POSTGRES_USER:?defina no .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina no .env}
+    ports: ["127.0.0.1:${POSTGRES_PORTA_HOST:?defina no .env}:5432"]
+    volumes: [banco-dados:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  banco-dados:

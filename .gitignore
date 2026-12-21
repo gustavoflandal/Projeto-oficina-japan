@@ -25,3 +25,7 @@ Thumbs.db
 # Temporários
 *.log
 tmp/
+
+# Cobertura e build incremental
+coverage/
+*.tsbuildinfo
