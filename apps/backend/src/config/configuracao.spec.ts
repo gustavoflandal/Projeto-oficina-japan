@@ -146,6 +146,12 @@ describe('Separação entre a API e o migrador', () => {
     ]);
   });
 
+  test('senha de papel só com espaços conta como ausente', () => {
+    expect(() => carregarConfiguracaoDeMigracao({ ...valido, OFICINA_APP_SENHA: '   ' })).toThrow(
+      /OFICINA_APP_SENHA/,
+    );
+  });
+
   test('a senha de papel chega sem alteração', () => {
     const fonte = { ...valido, OFICINA_APP_SENHA: ' com espaços ' };
     expect(carregarConfiguracaoDeMigracao(fonte).appSenha).toBe(' com espaços ');
