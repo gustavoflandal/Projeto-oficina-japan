@@ -17,9 +17,9 @@
  * - consulta que falha: a falha segue como falha (500). Nunca vira permissão, e nunca vira "sem
  *   papel" — erro lido como ausência seria recusa silenciosa escondendo um defeito.
  *
- * De onde o token vem (LACUNA-018): do cookie de sessão, que é como o navegador o manda, ou do
- * cabeçalho de autorização, para quem não é navegador. Nos dois ao mesmo tempo, o pedido é
- * recusado: escolher um seria deixar quem montou o pedido decidir qual vale.
+ * De onde o token vem (ADR-0021): do cookie de sessão, e de mais lugar nenhum. O cabeçalho de
+ * autorização não é lido. Token aceito no cabeçalho poderia ser usado de qualquer origem, sem
+ * cookie e sem `SameSite` no caminho, e nada em produção o manda assim.
  *
  * Origem do pedido. Com a sessão em cookie, o navegador manda a credencial sozinho, inclusive em
  * pedido disparado por outra página. Por isso, antes de qualquer outra coisa — antes de ler a
@@ -34,9 +34,9 @@
  *   quiser, ou nenhum. A LACUNA-014 continua aberta.
  *
  * [DEBITO: revogação de token — sessão de endurecimento da entrada. A guarda consulta o banco, mas
- *  só o papel: token emitido segue valendo, e sendo renovável, para usuário que continua
- *  cadastrado, e oficina inadimplente não é bloqueada aqui. É a metade aberta da LACUNA-017;
- *  revogação e bloqueio na hora usam este mesmo caminho — antes da ASS-1]
+ *  só o papel: token emitido segue valendo, e sendo renovável até o teto da sessão, para usuário
+ *  que continua cadastrado, e oficina inadimplente não é bloqueada aqui. É a metade aberta da
+ *  LACUNA-017; revogação e bloqueio na hora usam este mesmo caminho — antes da ASS-1]
  */
 import { CanActivate, ExecutionContext, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { UnidadeDeTrabalho, VARIAVEL_DE_EMPRESA } from '../banco/unidade-de-trabalho';
@@ -51,8 +51,6 @@ import {
   RequisicaoComAcesso,
 } from './declaracoes';
 import { Acesso, lerTokenDeAcesso } from './token';
-
-const ESQUEMA = 'Bearer ';
 
 /**
  * RG-016 [INVIOLÁVEL]: declaração de acesso por rota, papel lido do banco a cada pedido, consulta
@@ -80,20 +78,11 @@ const LER_PAPEL = `select current_setting('${VARIAVEL_DE_EMPRESA}') as empresa_d
         (select u.papel from plataforma.usuario u where u.id = $1) as papel`;
 
 /**
- * O token do pedido, ou texto vazio — que nenhuma leitura de token aceita.
- *
- * Cookie de sessão e cabeçalho de autorização juntos dão vazio, ainda que tragam o mesmo token;
- * cookie de sessão repetido, também (ver `lerCookieDeSessao`).
+ * O token do pedido, ou texto vazio — que nenhuma leitura de token aceita. Só o cookie de sessão;
+ * repetido, não vale nenhum (ver `lerCookieDeSessao`).
  */
 function tokenDoPedido(requisicao: RequisicaoComAcesso): string {
-  const cabecalho = requisicao.headers.authorization;
-  const doCookie = lerCookieDeSessao(requisicao.headers.cookie);
-  if (cabecalho !== undefined) {
-    return doCookie === null && cabecalho.startsWith(ESQUEMA)
-      ? cabecalho.slice(ESQUEMA.length)
-      : '';
-  }
-  return doCookie ?? '';
+  return lerCookieDeSessao(requisicao.headers.cookie) ?? '';
 }
 
 @Injectable()

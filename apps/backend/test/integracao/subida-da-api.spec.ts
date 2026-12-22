@@ -69,6 +69,7 @@ function ambiente(bancoUrl: string): NodeJS.ProcessEnv {
     BANCO_URL: bancoUrl,
     SEGREDO_DO_TOKEN: randomBytes(32).toString('hex'),
     OFICINA_ORIGEM_PUBLICA: 'http://localhost:3101',
+    OFICINA_SESSAO_TETO_HORAS: '12',
   };
 }
 
@@ -88,6 +89,7 @@ function configuracaoCom(bancoUrl: string): Configuracao {
     ambiente: 'local',
     origemPublica: 'http://localhost:3101',
     cookieSeguro: false,
+    tetoDaSessaoSegundos: 43200,
   };
 }
 

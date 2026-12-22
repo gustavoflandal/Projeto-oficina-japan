@@ -135,11 +135,22 @@ function pedirRenovacao(cabecalhos: Record<string, string> = {}, em = servidor()
   return pedido.send();
 }
 
-/** Token assinado com o segredo certo, com emissão e vencimento escolhidos (segundos de agora). */
-function tokenAssinado(usuarioId: string, emitidoHa: number, venceEm: number): string {
-  const agora = Math.floor(Date.now() / 1000);
+const TETO_DA_SESSAO = 12 * 60 * 60;
+const agoraEmSegundos = (): number => Math.floor(Date.now() / 1000);
+
+/**
+ * Token assinado com o segredo certo, com emissão, vencimento e início de sessão escolhidos, em
+ * segundos contados de agora. Sem `iniciadaHa`, a sessão começou na emissão.
+ */
+function tokenAssinado(
+  usuarioId: string,
+  emitidoHa: number,
+  venceEm: number,
+  iniciadaHa = emitidoHa,
+): string {
+  const agora = agoraEmSegundos();
   const token = jwt.sign(
-    { emp: OFICINA_A, iat: agora - emitidoHa, exp: agora + venceEm },
+    { emp: OFICINA_A, ini: agora - iniciadaHa, iat: agora - emitidoHa, exp: agora + venceEm },
     SEGREDO_DO_TOKEN,
     { algorithm: 'HS256', subject: usuarioId, issuer: 'oficina' },
   );
@@ -221,6 +232,7 @@ beforeAll(async () => {
     BANCO_URL: url.toString(),
     SEGREDO_DO_TOKEN,
     OFICINA_ORIGEM_PUBLICA: ORIGEM,
+    OFICINA_SESSAO_TETO_HORAS: '12',
   };
   const configuracao = carregarConfiguracao(ambiente);
   @Module({ imports: [AplicacaoModule.com(configuracao), EnsaioModule] })
@@ -393,9 +405,9 @@ describe('Entrada', () => {
     expect(tudo).not.toContain(SEGREDO_DO_TOKEN);
   });
 
-  test('o token leva só os identificadores: nem email, nem idioma, nem resumo', async () => {
+  test('o token leva só os identificadores e os instantes: nem email, nem idioma, nem resumo', async () => {
     const conteudo = jwt.decode(await entrar(EMAIL_DA_A, SENHA_DA_A)) as Record<string, unknown>;
-    expect(Object.keys(conteudo).sort()).toEqual(['emp', 'exp', 'iat', 'iss', 'sub']);
+    expect(Object.keys(conteudo).sort()).toEqual(['emp', 'exp', 'iat', 'ini', 'iss', 'sub']);
   });
 
   test('o idioma é o do usuário ou, sem ele, o padrão da oficina', async () => {
@@ -709,31 +721,46 @@ describe('Sessão em cookie (LACUNA-018)', () => {
     });
   });
 
-  test('o cabeçalho de autorização continua valendo para quem não é navegador', async () => {
-    const resposta = await request(servidor())
+  test('token válido no cabeçalho de autorização não abre rota: o cookie é o único caminho', async () => {
+    // O mesmo token, no cookie, abre. No cabeçalho ele poderia ser usado de qualquer origem, sem
+    // cookie e sem SameSite no caminho: por isso o cabeçalho não autentica mais (ADR-0021).
+    const token = await entrar(EMAIL_DA_B, SENHA_DA_B);
+    const peloCabecalho = await request(servidor())
       .post('/ensaio/protegida')
-      .set('Authorization', `Bearer ${await entrar(EMAIL_DA_B, SENHA_DA_B)}`)
+      .set('Authorization', `Bearer ${token}`)
       .send({});
-    expect(resposta.status).toBe(201);
-    expect((resposta.body as { empresaId: string }).empresaId).toBe(OFICINA_B);
+    expect(peloCabecalho.status).toBe(401);
+    expect(peloCabecalho.body).toEqual({
+      codigo: 'SEG_NAO_AUTENTICADO',
+      correlacao: expect.any(String),
+    });
+    const peloCookie = await chamarRotaProtegida({ token });
+    expect(peloCookie.status).toBe(201);
+    expect((peloCookie.body as { empresaId: string }).empresaId).toBe(OFICINA_B);
   });
 
-  test('token em dois lugares ao mesmo tempo é recusado: não se escolhe um', async () => {
+  test('o cabeçalho de autorização não é lido: com cookie, quem decide é o cookie, e só ele', async () => {
     const daA = await entrar(EMAIL_DA_A, SENHA_DA_A);
     const daB = await entrar(EMAIL_DA_B, SENHA_DA_B);
-    for (const [noCookie, noCabecalho] of [
-      [daA, daB],
-      [daB, daA],
-      [daA, daA],
-    ] as const) {
-      const resposta = await request(servidor())
-        .post('/ensaio/protegida')
-        .set('Cookie', cookieCom(noCookie))
-        .set('Authorization', `Bearer ${noCabecalho}`)
-        .send({});
-      expect(resposta.status).toBe(401);
-      expect((resposta.body as { codigo: string }).codigo).toBe('SEG_NAO_AUTENTICADO');
-    }
+    // Token de outra oficina no cabeçalho não troca a oficina do pedido.
+    const comOsDois = await request(servidor())
+      .post('/ensaio/protegida')
+      .set('Cookie', cookieCom(daA))
+      .set('Authorization', `Bearer ${daB}`)
+      .send({});
+    expect(comOsDois.status).toBe(201);
+    expect(comOsDois.body).toEqual({
+      empresaId: OFICINA_A,
+      autor: { tipo: 'USUARIO', usuarioId: usuarioDaA },
+      oficinas: ['Oficina A'],
+    });
+    // E token bom no cabeçalho não salva cookie ruim.
+    const cookieRuim = await request(servidor())
+      .post('/ensaio/protegida')
+      .set('Cookie', cookieCom('nao.e.token'))
+      .set('Authorization', `Bearer ${daB}`)
+      .send({});
+    expect(cookieRuim.status).toBe(401);
   });
 
   test('cookie de sessão repetido no mesmo pedido é recusado, na ordem que for', async () => {
@@ -806,12 +833,12 @@ describe('Renovação da sessão (LACUNA-017, só a renovação)', () => {
     expect(cookiesDa(resposta)[0]).toMatch(/; HttpOnly; SameSite=Strict; Secure$/);
   });
 
-  test('o token renovado leva só os identificadores, como o da entrada', async () => {
+  test('o token renovado leva só os identificadores e os instantes, como o da entrada', async () => {
     const resposta = await pedirRenovacao({
       Cookie: cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A)),
     });
     const conteudo = jwt.decode(tokenNoCookie(resposta)) as Record<string, unknown>;
-    expect(Object.keys(conteudo).sort()).toEqual(['emp', 'exp', 'iat', 'iss', 'sub']);
+    expect(Object.keys(conteudo).sort()).toEqual(['emp', 'exp', 'iat', 'ini', 'iss', 'sub']);
   });
 
   test('renovar exige o cookie: sem token nenhum é 401, e não cria cookie', async () => {
@@ -826,7 +853,6 @@ describe('Renovação da sessão (LACUNA-017, só a renovação)', () => {
 
   test('renovar exige o cookie: token válido só no cabeçalho de autorização não renova', async () => {
     const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
-    // O mesmo token abre rota protegida pelo cabeçalho; a renovação é do cookie, e só dele.
     const resposta = await pedirRenovacao({ Authorization: `Bearer ${token}` });
     expect(resposta.status).toBe(401);
     expect((resposta.body as { codigo: string }).codigo).toBe('SEG_NAO_AUTENTICADO');
@@ -850,12 +876,16 @@ describe('Renovação da sessão (LACUNA-017, só a renovação)', () => {
   });
 
   test('cookie com assinatura de outro segredo não renova', async () => {
-    const forjado = jwt.sign({ emp: OFICINA_A }, 'outro-segredo-com-32-caracteres!!!!', {
-      algorithm: 'HS256',
-      subject: usuarioDaA,
-      issuer: 'oficina',
-      expiresIn: 600,
-    });
+    const forjado = jwt.sign(
+      { emp: OFICINA_A, ini: agoraEmSegundos() },
+      'outro-segredo-com-32-caracteres!!!!',
+      {
+        algorithm: 'HS256',
+        subject: usuarioDaA,
+        issuer: 'oficina',
+        expiresIn: 600,
+      },
+    );
     const resposta = await pedirRenovacao({ Cookie: cookieCom(forjado) });
     expect(resposta.status).toBe(401);
     expect(cookiesDa(resposta)).toEqual([]);
@@ -909,6 +939,108 @@ describe('Renovação da sessão (LACUNA-017, só a renovação)', () => {
       empresaId: OFICINA_A,
       usuarioId: usuarioDaA,
     });
+  });
+});
+
+describe('Teto absoluto da sessão: 12 horas contadas da entrada (ADR-0021)', () => {
+  const conteudoDe = (token: string) =>
+    jwt.decode(token) as { ini: number; iat: number; exp: number };
+  const maxAgeDe = (resposta: RespostaHttp): number =>
+    Number(/; Max-Age=(\d+);/.exec(cookiesDa(resposta)[0]!)![1]);
+
+  test('o token da entrada marca o início da sessão no instante em que nasce', async () => {
+    const antes = agoraEmSegundos();
+    const { ini, iat, exp } = conteudoDe(await entrar(EMAIL_DA_A, SENHA_DA_A));
+    expect(ini).toBe(iat);
+    expect(ini).toBeGreaterThanOrEqual(antes);
+    expect(ini).toBeLessThanOrEqual(agoraEmSegundos());
+    expect(exp - iat).toBe(VALIDADE_DO_ACESSO_SEGUNDOS);
+  });
+
+  test('renovação dentro da janela funciona, e o início da sessão segue adiante sem reiniciar', async () => {
+    // Sessão de seis horas; o token em uso foi emitido há dez minutos.
+    const antigo = tokenAssinado(usuarioDaA, 600, 300, 6 * 3600);
+    const resposta = await pedirRenovacao({ Cookie: cookieCom(antigo) });
+    expect(resposta.status).toBe(200);
+    expect(resposta.body).toEqual({ expiraEmSegundos: VALIDADE_DO_ACESSO_SEGUNDOS });
+    const novo = conteudoDe(tokenNoCookie(resposta));
+    expect(novo.ini).toBe(conteudoDe(antigo).ini);
+    expect(novo.iat).toBeGreaterThan(novo.ini + 6 * 3600 - 5);
+    expect(novo.exp - novo.iat).toBe(VALIDADE_DO_ACESSO_SEGUNDOS);
+  });
+
+  test('renovação depois do teto é recusada com 401, com o token ainda dentro do prazo', async () => {
+    // A única coisa errada é a idade da sessão: 12 h e 1 s. O token em si vale por mais 5 minutos.
+    const velho = tokenAssinado(usuarioDaA, 600, 300, TETO_DA_SESSAO + 1);
+    const resposta = await pedirRenovacao({ Cookie: cookieCom(velho) });
+    expect(resposta.status).toBe(401);
+    expect(resposta.body).toEqual({
+      codigo: 'SEG_NAO_AUTENTICADO',
+      correlacao: expect.any(String),
+    });
+    expect(cookiesDa(resposta)).toEqual([]);
+    // O mesmo token com a sessão um minuto mais nova renova: quem recusou acima foi o teto.
+    const quaseNoTeto = await pedirRenovacao({
+      Cookie: cookieCom(tokenAssinado(usuarioDaA, 600, 300, TETO_DA_SESSAO - 60)),
+    });
+    expect(quaseNoTeto.status).toBe(200);
+    tokenNoCookie(quaseNoTeto);
+  });
+
+  test('perto do teto, o prazo do corpo, o Max-Age do cookie e o vencimento do token param no teto', async () => {
+    const antigo = tokenAssinado(usuarioDaA, 600, 300, TETO_DA_SESSAO - 120);
+    const resposta = await pedirRenovacao({ Cookie: cookieCom(antigo) });
+    expect(resposta.status).toBe(200);
+    const novo = conteudoDe(tokenNoCookie(resposta));
+    expect(novo.exp).toBe(novo.ini + TETO_DA_SESSAO);
+    const prazo = (resposta.body as { expiraEmSegundos: number }).expiraEmSegundos;
+    expect(prazo).toBe(novo.exp - novo.iat);
+    expect(prazo).toBeGreaterThan(110);
+    expect(prazo).toBeLessThanOrEqual(120);
+    expect(maxAgeDe(resposta)).toBe(prazo);
+  });
+
+  test('a cadeia de renovações não empurra o teto adiante: ele continua contado do início', async () => {
+    // Sessão que começou há 11 h 50 min. Cinco renovações em cadeia, cada uma com o cookie da
+    // anterior. Se a renovação reiniciasse a contagem, o vencimento andaria; ele não anda.
+    const primeiro = tokenAssinado(usuarioDaA, 60, 300, TETO_DA_SESSAO - 600);
+    const inicio = conteudoDe(primeiro).ini;
+    let token = primeiro;
+    for (let volta = 1; volta <= 5; volta += 1) {
+      const resposta = await pedirRenovacao({ Cookie: cookieCom(token) });
+      expect(resposta.status).toBe(200);
+      token = tokenNoCookie(resposta);
+      const novo = conteudoDe(token);
+      expect(novo.ini).toBe(inicio);
+      expect(novo.exp).toBe(inicio + TETO_DA_SESSAO);
+      expect((resposta.body as { expiraEmSegundos: number }).expiraEmSegundos).toBeLessThanOrEqual(
+        600,
+      );
+    }
+    // O último token da cadeia é uma sessão de verdade: abre a rota protegida.
+    expect((await chamarRotaProtegida({ token })).status).toBe(201);
+    // E a mesma cadeia, uma vez passado o teto, não renova mais — nem com token no prazo.
+    const passado = tokenAssinado(usuarioDaA, 60, 300, TETO_DA_SESSAO);
+    expect((await pedirRenovacao({ Cookie: cookieCom(passado) })).status).toBe(401);
+  });
+
+  test('token sem início de sessão não entra em rota nenhuma, nem renova', async () => {
+    // É o token que a API emitia antes do teto. Aceitá-lo seria ter sessão sem teto.
+    const semInicio = jwt.sign({ emp: OFICINA_A }, SEGREDO_DO_TOKEN, {
+      algorithm: 'HS256',
+      subject: usuarioDaA,
+      issuer: 'oficina',
+      expiresIn: 600,
+    });
+    tokensEmitidos.push(semInicio);
+    expect((await chamarRotaProtegida({ token: semInicio })).status).toBe(401);
+    expect((await pedirRenovacao({ Cookie: cookieCom(semInicio) })).status).toBe(401);
+  });
+
+  test('início de sessão no futuro não compra tempo: o token não vale', async () => {
+    const adiantado = tokenAssinado(usuarioDaA, 0, 300, -3600);
+    expect((await chamarRotaProtegida({ token: adiantado })).status).toBe(401);
+    expect((await pedirRenovacao({ Cookie: cookieCom(adiantado) })).status).toBe(401);
   });
 });
 
@@ -1076,12 +1208,16 @@ describe('Guarda de acesso', () => {
   });
 
   test('token com assinatura inválida é recusado', async () => {
-    const forjado = jwt.sign({ emp: OFICINA_A }, 'outro-segredo-com-32-caracteres!!!!', {
-      algorithm: 'HS256',
-      subject: usuarioDaA,
-      issuer: 'oficina',
-      expiresIn: 600,
-    });
+    const forjado = jwt.sign(
+      { emp: OFICINA_A, ini: agoraEmSegundos() },
+      'outro-segredo-com-32-caracteres!!!!',
+      {
+        algorithm: 'HS256',
+        subject: usuarioDaA,
+        issuer: 'oficina',
+        expiresIn: 600,
+      },
+    );
     expect((await chamarRotaProtegida({ token: forjado })).status).toBe(401);
 
     const [cabecalho, conteudo] = (await entrar(EMAIL_DA_A, SENHA_DA_A)).split('.');
@@ -1096,7 +1232,9 @@ describe('Guarda de acesso', () => {
         emp: OFICINA_B,
         sub: usuarioDaA,
         iss: 'oficina',
-        exp: Math.floor(Date.now() / 1000) + 600,
+        ini: agoraEmSegundos(),
+        iat: agoraEmSegundos(),
+        exp: agoraEmSegundos() + 600,
       }),
     ).toString('base64url');
     const resposta = await chamarRotaProtegida({ token: `${cabecalho}.${trocado}.${assinatura}` });
@@ -1104,25 +1242,26 @@ describe('Guarda de acesso', () => {
   });
 
   test('token expirado é recusado', async () => {
-    const vencido = jwt.sign({ emp: OFICINA_A }, SEGREDO_DO_TOKEN, {
-      algorithm: 'HS256',
-      subject: usuarioDaA,
-      issuer: 'oficina',
-      expiresIn: -1,
-    });
-    const resposta = await chamarRotaProtegida({ token: vencido });
+    // Tudo certo menos o prazo, vencido há 1 s.
+    const resposta = await chamarRotaProtegida({ token: tokenAssinado(usuarioDaA, 901, -1) });
     expect(resposta.status).toBe(401);
     expect((resposta.body as { codigo: string }).codigo).toBe('SEG_NAO_AUTENTICADO');
+    // O mesmo token a 1 s de vencer abre: quem recusou acima foi o vencimento.
+    expect((await chamarRotaProtegida({ token: tokenAssinado(usuarioDaA, 899, 1) })).status).toBe(
+      201,
+    );
   });
 
   test.each([
-    ['esquema Basic', 'Basic ZG9ubzpzZW5oYQ=='],
-    ['Bearer sem token', 'Bearer '],
-    ['só o token, sem esquema', 'eyJhbGciOiJIUzI1NiJ9.e30.x'],
-  ])('cabeçalho de autorização malformado (%s) é recusado', async (_, cabecalho) => {
+    ['esquema Basic', () => 'Basic ZG9ubzpzZW5oYQ=='],
+    ['Bearer sem token', () => 'Bearer '],
+    ['só o token, sem esquema', () => 'eyJhbGciOiJIUzI1NiJ9.e30.x'],
+    ['Bearer com token válido', async () => `Bearer ${await entrar(EMAIL_DA_A, SENHA_DA_A)}`],
+    ['token válido sem esquema', () => entrar(EMAIL_DA_A, SENHA_DA_A)],
+  ])('cabeçalho de autorização não autentica, bem formado ou não (%s)', async (_, montar) => {
     const resposta = await request(servidor())
       .post('/ensaio/protegida')
-      .set('Authorization', cabecalho);
+      .set('Authorization', await montar());
     expect(resposta.status).toBe(401);
   });
 
@@ -1155,7 +1294,7 @@ describe('Guarda de acesso', () => {
   test('cabeçalho que tente trocar a oficina também é ignorado', async () => {
     const resposta = await request(servidor())
       .post('/ensaio/protegida')
-      .set('Authorization', `Bearer ${await entrar(EMAIL_DA_A, SENHA_DA_A)}`)
+      .set('Cookie', cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A)))
       .set('x-empresa-id', OFICINA_B)
       .set('x-empresa', OFICINA_B);
     expect((resposta.body as { oficinas: string[] }).oficinas).toEqual(['Oficina A']);
@@ -1167,7 +1306,7 @@ describe('Guarda de acesso', () => {
     expect(semToken.body).toEqual({ codigo: 'SEG_SEM_PERMISSAO', correlacao: expect.any(String) });
     const comToken = await request(servidor())
       .get('/ensaio/sem-declaracao')
-      .set('Authorization', `Bearer ${await entrar(EMAIL_DA_A, SENHA_DA_A)}`);
+      .set('Cookie', cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A)));
     expect(comToken.status).toBe(403);
   });
 

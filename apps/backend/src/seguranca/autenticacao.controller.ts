@@ -59,13 +59,14 @@ export class AutenticacaoController {
   }
 
   /**
-   * Troca o cookie de sessão por outro, de prazo cheio.
+   * Troca o cookie de sessão por outro, até o teto absoluto da sessão (ADR-0021): passadas as
+   * horas da configuração desde a entrada, a renovação é recusada com 401 e o usuário entra de
+   * novo. Perto do teto o cookie novo dura só o que resta.
    *
    * @Autenticada() sem papel: exige sessão válida de usuário que existe na oficina — a guarda lê o
    * usuário no banco agora — e nenhum papel. Dono e mecânico renovam a própria sessão.
    *
-   * A renovação é do cookie, e só dele: token que chegou pelo cabeçalho de autorização passa pela
-   * guarda, mas não renova. Corpo e consulta não são lidos.
+   * Corpo e consulta não são lidos: o que se renova é o token do cookie, o mesmo que a guarda leu.
    */
   @Post('renovar')
   @HttpCode(200)
@@ -74,16 +75,17 @@ export class AutenticacaoController {
     @Req() requisicao: RequisicaoComAcesso,
     @Res({ passthrough: true }) resposta: Response,
   ): SessaoRenovada {
-    const acesso = requisicao.acesso;
-    if (acesso === undefined) {
+    if (requisicao.acesso === undefined) {
       throw new Error('Rota sem acesso resolvido: falta declarar a rota como @Autenticada');
     }
-    if (lerCookieDeSessao(requisicao.headers.cookie) === null) {
+    const doCookie = lerCookieDeSessao(requisicao.headers.cookie);
+    const renovada = doCookie === null ? null : this.autenticacao.renovar(doCookie);
+    // Sem cookie, ou sessão no teto: para quem pede, a sessão acabou. Nenhum cookie é escrito.
+    if (renovada === null) {
       throw new ErroDeNegocio('SEG_NAO_AUTENTICADO', 'RG-016', { status: HttpStatus.UNAUTHORIZED });
     }
-    const { token, sessao } = this.autenticacao.renovar(acesso);
-    this.gravarSessao(resposta, token, sessao.expiraEmSegundos);
-    return sessao;
+    this.gravarSessao(resposta, renovada.token, renovada.sessao.expiraEmSegundos);
+    return renovada.sessao;
   }
 
   /** `Secure` vem da configuração tipada (`cookieSeguro`): aqui não se lê ambiente. */

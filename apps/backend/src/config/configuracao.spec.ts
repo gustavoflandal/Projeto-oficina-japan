@@ -12,6 +12,7 @@ const semTz = {
   BANCO_URL_MIGRACAO: 'postgres://postgres:senha-do-dono@127.0.0.1:5432/oficina_dev',
   SEGREDO_DO_TOKEN: 'segredo-de-teste-com-32-caracteres!!',
   OFICINA_ORIGEM_PUBLICA: 'http://localhost:3101',
+  OFICINA_SESSAO_TETO_HORAS: '12',
   OFICINA_APP_SENHA: 'senha-de-teste-do-app',
   OFICINA_WORKER_SENHA: 'senha-de-teste-do-worker',
 };
@@ -45,9 +46,39 @@ describe('Configuração', () => {
       ambiente: 'local',
       origemPublica: 'http://localhost:3101',
       cookieSeguro: false,
+      tetoDaSessaoSegundos: 43200,
     });
     expect(Object.isFrozen(configuracao)).toBe(true);
     expect(carregarConfiguracao(emProducao).ambiente).toBe('producao');
+  });
+
+  describe('teto absoluto da sessão (ADR-0021)', () => {
+    const tetoCom = (valor: string) =>
+      carregarConfiguracao({ ...valido, OFICINA_SESSAO_TETO_HORAS: valor }).tetoDaSessaoSegundos;
+
+    test('é lido em horas inteiras e guardado em segundos', () => {
+      expect(tetoCom('12')).toBe(12 * 3600);
+      expect(tetoCom('1')).toBe(3600);
+      expect(tetoCom('24')).toBe(24 * 3600);
+    });
+
+    test('é obrigatório: sem ele a renovação não teria teto, e a API não sobe', () => {
+      expect(problemasDe({ ...valido, OFICINA_SESSAO_TETO_HORAS: undefined })).toEqual([
+        'OFICINA_SESSAO_TETO_HORAS ausente',
+      ]);
+      expect(problemasDe({ ...valido, OFICINA_SESSAO_TETO_HORAS: ' ' })).toEqual([
+        'OFICINA_SESSAO_TETO_HORAS ausente',
+      ]);
+    });
+
+    test.each(['0', '-1', '25', '12.5', '12h', '1e1', 'doze', '0x0c', '+12', '012'])(
+      'valor que não é um inteiro de 1 a 24 (%s) derruba a carga',
+      (valor) => {
+        expect(problemasDe({ ...valido, OFICINA_SESSAO_TETO_HORAS: valor })).toEqual([
+          'OFICINA_SESSAO_TETO_HORAS deve ser um número inteiro de horas entre 1 e 24',
+        ]);
+      },
+    );
   });
 
   describe('origem pública e cookie de sessão', () => {
@@ -123,6 +154,7 @@ describe('Configuração', () => {
       'BANCO_URL ausente',
       'SEGREDO_DO_TOKEN ausente',
       'OFICINA_ORIGEM_PUBLICA ausente',
+      'OFICINA_SESSAO_TETO_HORAS ausente',
     ]);
   });
 
@@ -229,6 +261,7 @@ describe('Segredos do processo, para a máscara do log (RG-015)', () => {
     ambiente: 'local' as const,
     origemPublica: 'http://localhost:3101',
     cookieSeguro: false,
+    tetoDaSessaoSegundos: 43200,
   };
 
   it('lista o segredo do token e a senha do banco, como veio e decodificada', () => {

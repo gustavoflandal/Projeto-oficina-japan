@@ -563,6 +563,7 @@ describe('Pool da aplicação', () => {
         ambiente: 'local',
         origemPublica: 'http://localhost:3101',
         cookieSeguro: false,
+        tetoDaSessaoSegundos: 43200,
       });
       const { rows } = await pool.query(
         `select current_database() as banco, current_setting('application_name') as aplicacao`,

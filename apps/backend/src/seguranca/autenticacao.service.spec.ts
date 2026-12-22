@@ -10,6 +10,7 @@ const config: Configuracao = {
   ambiente: 'local',
   origemPublica: 'http://localhost:3101',
   cookieSeguro: false,
+  tetoDaSessaoSegundos: 43200,
 };
 /** Dublê da leitura: este teste é do serviço, sem banco. Email nenhum existe. */
 const semUsuario = { porEmail: async () => null } as unknown as LeituraDeAutenticacao;

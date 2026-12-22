@@ -30,6 +30,11 @@ export interface Configuracao {
    * daqui que a decisão sai: o código que escreve o cookie não lê ambiente nenhum.
    */
   readonly cookieSeguro: boolean;
+  /**
+   * Teto absoluto da sessão, em segundos, contado da entrada (ADR-0021). Passado dele a renovação
+   * é recusada e o usuário entra de novo. Vem de OFICINA_SESSAO_TETO_HORAS.
+   */
+  readonly tetoDaSessaoSegundos: number;
 }
 
 export interface ConfiguracaoDeMigracao {
@@ -73,6 +78,13 @@ const regraDoSegredo = exige('deve ter ao menos 32 caracteres');
 
 const senhaDePapel = () => z.string(exige('deve ser um texto'));
 
+const regraDoTeto = exige('deve ser um número inteiro de horas entre 1 e 24');
+
+/** Só dígitos, sem sinal, sem zero à esquerda: `012`, `1e1` e `0x0c` não são horas. */
+function ehTetoEmHoras(valor: string): boolean {
+  return /^[1-9]\d?$/.test(valor) && Number(valor) <= 24;
+}
+
 const regraDaOrigem = exige('deve ser só a origem do sistema, como https://oficina.example');
 
 /** A origem como o navegador a escreve, ou null se o valor traz mais que uma origem. */
@@ -99,6 +111,10 @@ const esquemaDaApi = comum.extend({
   OFICINA_ORIGEM_PUBLICA: z
     .string(regraDaOrigem)
     .refine((valor) => origemDe(valor) !== null, regraDaOrigem),
+  OFICINA_SESSAO_TETO_HORAS: z
+    .string(regraDoTeto)
+    .refine(ehTetoEmHoras, regraDoTeto)
+    .transform(Number),
 });
 
 const esquemaDeMigracao = comum.extend({
@@ -154,6 +170,7 @@ export function carregarConfiguracao(fonte: NodeJS.ProcessEnv): Configuracao {
     ambiente: lido.OFICINA_AMBIENTE,
     origemPublica,
     cookieSeguro,
+    tetoDaSessaoSegundos: lido.OFICINA_SESSAO_TETO_HORAS * 60 * 60,
   });
 }
 

@@ -197,7 +197,7 @@ type Rota = 'so-do-dono' | 'de-todos' | 'do-mecanico' | 'sem-declaracao';
 
 function chamar(rota: Rota, token?: string) {
   const pedido = request(aplicacao.getHttpServer()).post(`/ensaio/${rota}`);
-  if (token !== undefined) void pedido.set('Authorization', `Bearer ${token}`);
+  if (token !== undefined) void pedido.set('Cookie', `oficina_sessao=${token}`);
   return pedido.send({});
 }
 
@@ -234,6 +234,7 @@ beforeAll(async () => {
     BANCO_URL: url.toString(),
     SEGREDO_DO_TOKEN,
     OFICINA_ORIGEM_PUBLICA: 'http://localhost:3101',
+    OFICINA_SESSAO_TETO_HORAS: '12',
   });
   @Module({ imports: [AplicacaoModule.com(configuracao), EnsaioModule] })
   class RaizDeEnsaio {}
@@ -410,7 +411,7 @@ describe('Declaração que não nasceu em @Autenticada ou @Publica não vale', (
     for (const usuario of [dono, mecanico]) {
       const resposta = await request(aplicacao.getHttpServer())
         .post(`/ensaio/forjada/${rota}`)
-        .set('Authorization', `Bearer ${tokenDe(usuario)}`);
+        .set('Cookie', `oficina_sessao=${tokenDe(usuario)}`);
       expect(resposta.status).toBe(403);
       expect(resposta.body).toEqual(SEM_PERMISSAO);
     }
@@ -449,7 +450,7 @@ describe('Declaração que não nasceu em @Autenticada ou @Publica não vale', (
     for (const rota of FORJADAS) {
       await request(aplicacao.getHttpServer())
         .post(`/ensaio/forjada/${rota}`)
-        .set('Authorization', `Bearer ${tokenDe(dono)}`);
+        .set('Cookie', `oficina_sessao=${tokenDe(dono)}`);
     }
     expect(espiao).not.toHaveBeenCalled();
   });
@@ -480,17 +481,18 @@ describe('O papel vem do banco a cada pedido, nunca do token (ADR-0020)', () => 
     expect((await chamar('so-do-dono', token)).status).toBe(201);
   });
 
-  test('o token não carrega papel: tem só a oficina, o usuário, o emissor e os prazos', () => {
+  test('o token não carrega papel: tem só a oficina, o usuário, o emissor, os prazos e o início da sessão', () => {
     const conteudo = JSON.parse(
       Buffer.from(tokenDe(dono).split('.')[1]!, 'base64url').toString('utf8'),
     ) as Record<string, unknown>;
-    expect(Object.keys(conteudo).sort()).toEqual(['emp', 'exp', 'iat', 'iss', 'sub']);
+    expect(Object.keys(conteudo).sort()).toEqual(['emp', 'exp', 'iat', 'ini', 'iss', 'sub']);
   });
 
   test('papel escrito à mão dentro do token é ignorado: vale o do banco', async () => {
     const jwt = await import('jsonwebtoken');
     const comPapel = jwt.sign(
-      { emp: OFICINA_A, papel: 'dono', exigePapel: 'dono' },
+      // Fora o papel a mais, um token inteiro: sem o início da sessão seria recusado por isso.
+      { emp: OFICINA_A, ini: Math.floor(Date.now() / 1000), papel: 'dono', exigePapel: 'dono' },
       SEGREDO_DO_TOKEN,
       {
         algorithm: 'HS256',
@@ -500,6 +502,8 @@ describe('O papel vem do banco a cada pedido, nunca do token (ADR-0020)', () => 
       },
     );
     expect((await chamar('so-do-dono', comPapel)).status).toBe(403);
+    // 403 e não 401: o token foi aceito como token; o que não valeu foi o papel escrito nele.
+    expect((await chamar('de-todos', comPapel)).status).toBe(201);
     expect(atendidas.soDoDono).toBe(0);
   });
 });

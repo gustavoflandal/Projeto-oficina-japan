@@ -12,15 +12,13 @@
  *  própria de endurecimento da autenticação, antes da ASS-1]
  *
  * O token não vai mais no corpo da resposta: o serviço o entrega separado da sessão, e o
- * controlador o escreve no cookie (LACUNA-018). A renovação troca um token ainda válido por outro
- * de prazo cheio; é a metade da LACUNA-017 que está feita.
+ * controlador o escreve no cookie (ADR-0021). A renovação troca um token ainda válido por outro,
+ * até o teto absoluto da sessão, contado da entrada; é a metade da LACUNA-017 que está feita.
  *
  * [DEBITO: revogação de token — sessão de endurecimento da entrada. Não há registro de sessão no
- *  banco, então nada mata um token emitido. E a renovação não tem teto: quem tem um token válido
- *  troca por outro enquanto o usuário existir na oficina. Token roubado, portanto, NÃO vale só
- *  até expirar — vale enquanto for renovado. O que corta isso hoje é só tirar o usuário da
- *  oficina, porque a guarda o lê no banco a cada pedido. Teto de duração da sessão e revogação
- *  são a metade aberta da LACUNA-017]
+ *  banco, então nada mata um token emitido antes do teto da sessão. Token roubado vale, renovado,
+ *  até o teto (`Configuracao.tetoDaSessaoSegundos`), ou até o usuário sair da oficina, porque a
+ *  guarda o lê no banco a cada pedido. É a metade aberta da LACUNA-017]
  */
 import { randomBytes } from 'node:crypto';
 import { HttpStatus, Inject, Injectable, OnModuleInit } from '@nestjs/common';
@@ -28,7 +26,7 @@ import { Idioma, LeituraDeAutenticacao } from '../banco/leitura-de-autenticacao'
 import { ErroDeNegocio } from '../comum/erro';
 import { CONFIGURACAO, Configuracao } from '../config/configuracao';
 import { gerarResumoDaSenha, senhaConfere } from './senha';
-import { Acesso, emitirTokenDeAcesso, VALIDADE_DO_ACESSO_SEGUNDOS } from './token';
+import { emitirTokenDeAcesso, renovarTokenDeAcesso, VALIDADE_DO_ACESSO_SEGUNDOS } from './token';
 
 export interface Entrada {
   readonly email: string;
@@ -106,16 +104,17 @@ export class AutenticacaoService implements OnModuleInit {
   }
 
   /**
-   * Token novo, de prazo cheio, para o mesmo usuário na mesma oficina. Quem chama já passou pela
-   * guarda: o acesso veio de um token válido e o usuário foi achado no banco agora.
+   * Token novo para o mesmo usuário, na mesma oficina e na mesma sessão, ou null se o token não
+   * vale ou a sessão chegou ao teto. Quem chama já passou pela guarda: o usuário foi achado no
+   * banco agora. O prazo devolvido é o cheio ou o que resta até o teto.
    */
-  renovar(acesso: Acesso): ComToken<SessaoRenovada> {
-    return {
-      token: emitirTokenDeAcesso(
-        { empresaId: acesso.empresaId, usuarioId: acesso.usuarioId },
-        this.config.segredoDoToken,
-      ),
-      sessao: { expiraEmSegundos: VALIDADE_DO_ACESSO_SEGUNDOS },
-    };
+  renovar(token: string): ComToken<SessaoRenovada> | null {
+    const renovado = renovarTokenDeAcesso(
+      token,
+      this.config.segredoDoToken,
+      this.config.tetoDaSessaoSegundos,
+    );
+    if (renovado === null) return null;
+    return { token: renovado.token, sessao: { expiraEmSegundos: renovado.expiraEmSegundos } };
   }
 }
