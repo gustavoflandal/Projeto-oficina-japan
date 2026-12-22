@@ -32,11 +32,10 @@ export interface CorpoDeErro {
  * sigla em maiúsculas, ou o número do módulo com dois algarismos:
  * RG-016, RNF-007, RF-OS-001, RN-02-009 (DOC-02), RN-03-011 (DOC-03).
  *
- * [DEBITO: a auditoria ainda confere o formato antigo, sem número de módulo, em dois lugares:
- *  `REQUISITO` em banco/unidade-de-trabalho.ts e a restrição auditoria_requisito_check da migração
- *  0002. Alargar só o primeiro trocaria uma recusa limpa por erro cru do PostgreSQL; alargar a
- *  restrição pede migração. Enquanto isso, `transacao.auditar` recusa RN-02-009 — sessão-alvo:
- *  antes da primeira auditoria de regra de módulo, CAD-1 Task 5 ou Task 6]
+ * O formato é conferido em três lugares, e os três aceitam e recusam exatamente o mesmo:
+ * ErroDeNegocio, abaixo; `transacao.auditar`, em banco/unidade-de-trabalho.ts, que usa esta mesma
+ * função; e a restrição auditoria_requisito_check, trocada pela migração 0004. Mudar o formato é
+ * mudar aqui E no banco, por migração — o teste de isolamento confere a paridade caso a caso.
  */
 const REQUISITO = /^(RG|RN|RF|RNF)-(?:(?:[A-Z]+|\d{2})-)?\d{3}$/;
 

@@ -16,7 +16,17 @@ import { randomUUID } from 'node:crypto';
 import { Pool, PoolClient } from 'pg';
 import { CONTRATO_DE_TABELAS, Privilegio, USOS_GLOBAIS } from '../../src/banco/contrato-de-tabelas';
 import { LeituraDeAutenticacao } from '../../src/banco/leitura-de-autenticacao';
-import { ContextoDeEmpresa, UnidadeDeTrabalho } from '../../src/banco/unidade-de-trabalho';
+import {
+  ContextoDeEmpresa,
+  ContextoInvalido,
+  UnidadeDeTrabalho,
+} from '../../src/banco/unidade-de-trabalho';
+import { ehRequisito } from '../../src/comum/erro';
+import {
+  normalizarPlaca,
+  normalizarTelefone,
+  normalizarTexto,
+} from '../../src/comum/forma-normalizada';
 import { BancoMigrado, criarBancoMigrado } from './apoio/banco-migrado';
 import { HASH_DE_TESTE, semearOficina } from './apoio/semeadura';
 
@@ -24,6 +34,62 @@ const OFICINA_A = '0a000000-0000-4000-8000-00000000000a';
 const OFICINA_B = '0b000000-0000-4000-8000-00000000000b';
 const USUARIO_DA_A = '0a000000-0000-4000-8000-0000000000a1';
 const USUARIO_DA_B = '0b000000-0000-4000-8000-0000000000b1';
+const CLIENTE_DA_A = '0a000000-0000-4000-8000-0000000000c1';
+const OUTRO_CLIENTE_DA_A = '0a000000-0000-4000-8000-0000000000c2';
+const CLIENTE_DA_B = '0b000000-0000-4000-8000-0000000000c1';
+const VEICULO_DA_A = '0a000000-0000-4000-8000-0000000000d1';
+const VEICULO_DA_B = '0b000000-0000-4000-8000-0000000000d1';
+/** O cliente semeado de cada oficina, para o veículo ter a quem se ligar. */
+const CLIENTE_DE: Readonly<Record<string, string>> = {
+  [OFICINA_A]: CLIENTE_DA_A,
+  [OFICINA_B]: CLIENTE_DA_B,
+};
+
+/**
+ * As formas normalizadas são gravadas pela aplicação (a normalização de kana não existe no
+ * PostgreSQL sem extensão). Aqui quem as calcula é a função de produção, e não um literal: o
+ * índice único da placa só segura a RN-03-003 se for sobre o que ela devolve.
+ */
+const INSERIR_CLIENTE = `insert into oficina.cliente
+    (id, empresa_id, nome, nome_normalizado, leitura, leitura_normalizada, telefone,
+     telefone_normalizado)
+  values ($1, $2, $3, $4, $5, $6, $7, $8)`;
+function cliente(
+  id: string,
+  empresaId: string,
+  nome: string,
+  leitura: string | null = null,
+  telefone: string | null = null,
+): [string, unknown[]] {
+  return [
+    INSERIR_CLIENTE,
+    [
+      id,
+      empresaId,
+      nome,
+      normalizarTexto(nome),
+      leitura,
+      leitura === null ? null : normalizarTexto(leitura),
+      telefone,
+      telefone === null ? null : normalizarTelefone(telefone),
+    ],
+  ];
+}
+
+const INSERIR_VEICULO = `insert into oficina.veiculo
+    (id, empresa_id, cliente_id, placa, placa_normalizada, modelo)
+  values ($1, $2, $3, $4, $5, $6)`;
+function veiculo(
+  id: string,
+  empresaId: string,
+  clienteId: string,
+  placa: string,
+): [string, unknown[]] {
+  return [
+    INSERIR_VEICULO,
+    [id, empresaId, clienteId, placa, normalizarPlaca(placa), 'Toyota Corolla'],
+  ];
+}
 
 const contextoDa = (empresaId: string): ContextoDeEmpresa => ({
   empresaId,
@@ -73,6 +139,11 @@ const INSERCAO: Record<string, (empresaId: string) => [string, unknown[]] | 'SEM
   ],
   // A aplicação só lê a situação; quem grava a assinatura é a sessão ASS-1.
   'plataforma.assinatura': () => 'SEM_INSERT',
+  'oficina.cliente': (empresaId) => cliente(randomUUID(), empresaId, `Cliente ${randomUUID()}`),
+  // Ligado ao cliente semeado da própria oficina: quando a gravação é recusada, quem recusa é a
+  // política, e não a chave estrangeira.
+  'oficina.veiculo': (empresaId) =>
+    veiculo(randomUUID(), empresaId, CLIENTE_DE[empresaId] ?? randomUUID(), `仮 ${randomUUID()}`),
 };
 
 let banco: BancoMigrado;
@@ -150,6 +221,15 @@ beforeAll(async () => {
             ($2, 'semeadura', 'TAREFA', 'RG-001', 'plataforma.empresa', $2, 'CRIAR', '{}', 'c-b')`,
     [OFICINA_A, OFICINA_B],
   );
+  for (const [sql, valores] of [
+    cliente(CLIENTE_DA_A, OFICINA_A, 'Gustavo Silva', null, '090-1234-5678'),
+    cliente(OUTRO_CLIENTE_DA_A, OFICINA_A, '鈴木一郎', 'すずき いちろう'),
+    cliente(CLIENTE_DA_B, OFICINA_B, '山田太郎', 'ヤマダタロウ', '(03) 1234ー5678'),
+    veiculo(VEICULO_DA_A, OFICINA_A, CLIENTE_DA_A, '品川 300 あ 12-34'),
+    veiculo(VEICULO_DA_B, OFICINA_B, CLIENTE_DA_B, '袖ヶ浦 300 さ 56-78'),
+  ]) {
+    await admin.query(sql, valores);
+  }
 });
 
 afterAll(async () => {
@@ -572,6 +652,33 @@ describe('alterado_em diz quando a linha mudou, e não quando nasceu', () => {
     },
   );
 
+  test.each([
+    ['oficina.cliente', CLIENTE_DA_A, CLIENTE_DA_B, "observacao = 'prefere LINE'"],
+    ['oficina.veiculo', VEICULO_DA_A, VEICULO_DA_B, 'quilometragem = 82000'],
+  ])(
+    '%s: alteração pela aplicação avança alterado_em da linha alterada e não toca criado_em',
+    async (tabela, daA, daB, mudanca) => {
+      const momentosDe = async (id: string) => {
+        const { rows } = await admin.query<{ criado: Date; alterado: Date }>(
+          `select criado_em as criado, alterado_em as alterado from ${tabela} where id = $1`,
+          [id],
+        );
+        return rows[0]!;
+      };
+      const antes = await momentosDe(daA);
+      const daOutraAntes = await momentosDe(daB);
+      const alteradas = await unidade.emTransacao(contextoDa(OFICINA_A), async (c) => {
+        const resultado = await c.query(`update ${tabela} set ${mudanca} where id = $1`, [daA]);
+        return resultado.rowCount;
+      });
+      expect(alteradas).toBe(1);
+      const depois = await momentosDe(daA);
+      expect(depois.criado).toEqual(antes.criado);
+      expect(depois.alterado.getTime()).toBeGreaterThan(antes.alterado.getTime());
+      expect(await momentosDe(daB)).toEqual(daOutraAntes);
+    },
+  );
+
   test('plataforma.assinatura: quem grava é a borda de cobrança, e o gatilho vale para ela também', async () => {
     const antes = await momentos('plataforma.assinatura', 'empresa_id', OFICINA_B);
     await admin.query(
@@ -711,4 +818,580 @@ describe('Parâmetros da oficina: dinheiro inteiro, fuso fixo e domínios fechad
       ]),
     ).rejects.toThrow(/violates check constraint/);
   });
+});
+
+/**
+ * CAD-1, migração 0004 — a RG-001 furada POR DENTRO.
+ *
+ * A política isola linha por linha, mas não vê para onde uma chave estrangeira aponta: a
+ * conferência de integridade referencial do PostgreSQL roda como o dono da tabela e ignora a RLS,
+ * mesmo com FORCE. Chave só em cliente_id aceitaria veículo da oficina A ligado a cliente da B
+ * sem política nenhuma ser violada. Quem impede é a chave composta (empresa_id, cliente_id)
+ * contra a restrição única (empresa_id, id) de oficina.cliente.
+ */
+describe('Veículo só se liga a cliente da mesma oficina: chave estrangeira composta', () => {
+  const CHAVE = /violates foreign key constraint "veiculo_cliente_da_mesma_oficina"/;
+
+  test('as chaves estrangeiras do veículo são a da oficina e a composta — nenhuma só em cliente_id', async () => {
+    const { rows } = await admin.query(
+      `select conname::text as nome, confrelid::regclass::text as alvo,
+              (select array_agg(a.attname::text order by k.ord)
+                 from unnest(conkey) with ordinality k(num, ord)
+                 join pg_attribute a on a.attrelid = conrelid and a.attnum = k.num) as colunas,
+              (select array_agg(a.attname::text order by k.ord)
+                 from unnest(confkey) with ordinality k(num, ord)
+                 join pg_attribute a on a.attrelid = confrelid and a.attnum = k.num) as colunas_do_alvo
+         from pg_constraint
+        where conrelid = 'oficina.veiculo'::regclass and contype = 'f'
+        order by 1`,
+    );
+    expect(rows).toEqual([
+      {
+        nome: 'veiculo_cliente_da_mesma_oficina',
+        alvo: 'oficina.cliente',
+        colunas: ['empresa_id', 'cliente_id'],
+        colunas_do_alvo: ['empresa_id', 'id'],
+      },
+      {
+        nome: 'veiculo_empresa_id_fkey',
+        alvo: 'plataforma.empresa',
+        colunas: ['empresa_id'],
+        colunas_do_alvo: ['id'],
+      },
+    ]);
+  });
+
+  test('a oficina A não cadastra veículo ligado a cliente da B', async () => {
+    const antes = await totalVistoPeloAdmin('oficina.veiculo');
+    const [sql, valores] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_B, '品川 500 た 11-11');
+    await expect(
+      unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql, valores)),
+    ).rejects.toThrow(CHAVE);
+    expect(await totalVistoPeloAdmin('oficina.veiculo')).toBe(antes);
+  });
+
+  test('trocar o cliente do veículo (RN-03-012) aceita cliente da mesma oficina e recusa o da outra', async () => {
+    const trocar = (clienteId: string) =>
+      unidade.emTransacao(contextoDa(OFICINA_A), async (c) => {
+        const resultado = await c.query(
+          'update oficina.veiculo set cliente_id = $1 where id = $2',
+          [clienteId, VEICULO_DA_A],
+        );
+        return resultado.rowCount;
+      });
+    const clienteAtual = async () =>
+      (await admin.query('select cliente_id from oficina.veiculo where id = $1', [VEICULO_DA_A]))
+        .rows[0].cliente_id;
+
+    expect(await trocar(OUTRO_CLIENTE_DA_A)).toBe(1);
+    expect(await clienteAtual()).toBe(OUTRO_CLIENTE_DA_A);
+    await expect(trocar(CLIENTE_DA_B)).rejects.toThrow(CHAVE);
+    expect(await clienteAtual()).toBe(OUTRO_CLIENTE_DA_A);
+    expect(await trocar(CLIENTE_DA_A)).toBe(1);
+  });
+
+  test('é a chave, e não a política, que recusa: o superusuário, que ignora a RLS, também não liga', async () => {
+    const [sql, valores] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_B, '品川 500 た 22-22');
+    await expect(admin.query(sql, valores)).rejects.toThrow(CHAVE);
+    await expect(
+      admin.query('update oficina.veiculo set cliente_id = $1 where id = $2', [
+        CLIENTE_DA_B,
+        VEICULO_DA_A,
+      ]),
+    ).rejects.toThrow(CHAVE);
+  });
+
+  test('cliente inexistente e veículo sem cliente são recusados (RN-03-002)', async () => {
+    const [sql, valores] = veiculo(randomUUID(), OFICINA_A, randomUUID(), '品川 500 た 33-33');
+    await expect(
+      unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql, valores)),
+    ).rejects.toThrow(CHAVE);
+    valores[2] = null;
+    await expect(
+      unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql, valores)),
+    ).rejects.toThrow(/null value in column "cliente_id"/);
+  });
+
+  test('é a chave composta que segura: com chave só em cliente_id, a mesma ligação cruzada entra, debaixo da política', async () => {
+    // O dono troca a chave composta pela simples numa transação desfeita, e grava com o contexto
+    // da oficina A, debaixo do FORCE: a política aceita a linha (é da A) e a conferência da
+    // chave acha o cliente da B, porque ela não passa pela RLS.
+    const cruzado = await emTransacaoDesfeita(dono, OFICINA_A, async (c) => {
+      await c.query(
+        `alter table oficina.veiculo
+           drop constraint veiculo_cliente_da_mesma_oficina,
+           add constraint so_cliente_id foreign key (cliente_id) references oficina.cliente (id)`,
+      );
+      const [sql, valores] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_B, '品川 500 た 44-44');
+      await c.query(sql, valores);
+      const { rows } = await c.query(
+        `select empresa_id::text as oficina, cliente_id::text as cliente
+           from oficina.veiculo where placa = '品川 500 た 44-44'`,
+      );
+      return rows;
+    });
+    expect(cruzado).toEqual([{ oficina: OFICINA_A, cliente: CLIENTE_DA_B }]);
+    // Desfeita a transação, a chave composta continua lá e a linha cruzada não ficou.
+    const { rows } = await admin.query(
+      `select count(*)::int as cruzados
+         from oficina.veiculo v join oficina.cliente c on c.id = v.cliente_id
+        where c.empresa_id <> v.empresa_id`,
+    );
+    expect(rows).toEqual([{ cruzados: 0 }]);
+  });
+});
+
+/**
+ * Foco de revisão 5 — placa repetida por concorrência (RN-03-003 [INVIOLÁVEL]).
+ *
+ * Dois cadastros simultâneos da mesma placa passam juntos pela conferência em aplicação: nenhum
+ * enxerga a linha do outro antes do commit. Só o índice único segura, e só se for sobre a forma
+ * normalizada — as duas grafias abaixo são textos diferentes e a mesma placa.
+ */
+describe('Placa única por oficina, pela forma normalizada', () => {
+  const INDICE = /duplicate key value violates unique constraint "veiculo_placa_unica_por_oficina"/;
+
+  /** Espera a sessão ficar parada numa trava. Observa o evento no servidor; não conta tempo. */
+  async function esperarNaTrava(pid: number, tentativa: Promise<unknown>): Promise<void> {
+    let terminou = false;
+    void tentativa.then(() => (terminou = true));
+    const limite = Date.now() + 20_000;
+    for (;;) {
+      const { rows } = await admin.query(
+        `select 1 from pg_stat_activity where pid = $1 and wait_event_type = 'Lock'`,
+        [pid],
+      );
+      if (rows.length === 1) return;
+      // Dá a vez ao laço de eventos, para a tentativa que já terminou ser vista aqui.
+      await new Promise((resolver) => setImmediate(resolver));
+      if (terminou) {
+        throw new Error(
+          'A segunda inserção terminou sem esperar a primeira: nada segurou a placa repetida',
+        );
+      }
+      if (Date.now() > limite) throw new Error('A segunda inserção não chegou à trava');
+    }
+  }
+
+  /**
+   * Duas transações da oficina A, abertas ao mesmo tempo em conexões diferentes, como oficina_app.
+   * As duas fazem a conferência em aplicação e não acham nada; a primeira grava e NÃO confirma; a
+   * segunda grava a outra grafia e fica parada no índice; `desfecho` decide a primeira.
+   */
+  async function corrida(
+    primeiraPlaca: string,
+    segundaPlaca: string,
+    desfecho: 'commit' | 'rollback',
+  ): Promise<unknown> {
+    const pool = banco.comoAplicacao(2);
+    const primeira = await pool.connect();
+    const segunda = await pool.connect();
+    try {
+      for (const conexao of [primeira, segunda]) {
+        await conexao.query('begin');
+        await conexao.query(`select set_config('app.empresa_id', $1, true)`, [OFICINA_A]);
+      }
+      for (const [conexao, placa] of [
+        [primeira, primeiraPlaca],
+        [segunda, segundaPlaca],
+      ] as const) {
+        const jaExiste = await conexao.query(
+          'select 1 from oficina.veiculo where placa_normalizada = $1',
+          [normalizarPlaca(placa)],
+        );
+        expect(jaExiste.rowCount).toBe(0);
+      }
+      const [sql1, valores1] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_A, primeiraPlaca);
+      await primeira.query(sql1, valores1);
+
+      const { rows } = await segunda.query<{ pid: number }>('select pg_backend_pid() as pid');
+      const [sql2, valores2] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_A, segundaPlaca);
+      const tentativa = segunda.query(sql2, valores2).then(
+        () => 'gravou',
+        (erro: unknown) => erro,
+      );
+      await esperarNaTrava(rows[0]!.pid, tentativa);
+      await primeira.query(desfecho);
+      const resultado = await tentativa;
+      await segunda.query(resultado === 'gravou' ? 'commit' : 'rollback');
+      return resultado;
+    } finally {
+      for (const conexao of [primeira, segunda]) {
+        await conexao.query('rollback').catch(() => undefined);
+        conexao.release();
+      }
+      await pool.end();
+    }
+  }
+
+  const gravadas = async (placa: string): Promise<string[]> => {
+    const { rows } = await admin.query<{ placa: string }>(
+      `select placa from oficina.veiculo where empresa_id = $1 and placa_normalizada = $2
+        order by 1`,
+      [OFICINA_A, normalizarPlaca(placa)],
+    );
+    return rows.map((linha) => linha.placa);
+  };
+
+  test('o índice único é sobre (empresa_id, placa_normalizada), inteiro, e nenhum outro índice único toca a placa', async () => {
+    const { rows } = await admin.query(
+      `select i.indexrelid::regclass::text as indice, i.indpred is not null as parcial,
+              (select array_agg(a.attname::text order by k.ord)
+                 from unnest(i.indkey::int2[]) with ordinality k(num, ord)
+                 join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.num) as colunas
+         from pg_index i
+        where i.indrelid = 'oficina.veiculo'::regclass and i.indisunique
+        order by 1`,
+    );
+    expect(rows).toEqual([
+      {
+        indice: 'oficina.veiculo_empresa_id_id_key',
+        parcial: false,
+        colunas: ['empresa_id', 'id'],
+      },
+      { indice: 'oficina.veiculo_pkey', parcial: false, colunas: ['id'] },
+      {
+        indice: 'oficina.veiculo_placa_unica_por_oficina',
+        parcial: false,
+        colunas: ['empresa_id', 'placa_normalizada'],
+      },
+    ]);
+  });
+
+  test('dois cadastros simultâneos da mesma placa, escrita de dois jeitos: um grava, o outro é recusado pelo índice', async () => {
+    const [umaGrafia, outraGrafia] = ['品川 301 あ 12-34', '品川301あ1234'];
+    // A premissa: textos diferentes, a mesma placa. Índice sobre a coluna crua deixaria os dois.
+    expect(umaGrafia).not.toBe(outraGrafia);
+    expect(normalizarPlaca(umaGrafia)).toBe(normalizarPlaca(outraGrafia));
+
+    const resultado = await corrida(umaGrafia, outraGrafia, 'commit');
+
+    expect(resultado).toBeInstanceOf(Error);
+    expect((resultado as Error).message).toMatch(INDICE);
+    expect(resultado).toMatchObject({
+      code: '23505',
+      constraint: 'veiculo_placa_unica_por_oficina',
+    });
+    expect(await gravadas(umaGrafia)).toEqual([umaGrafia]);
+  });
+
+  test('o controle: se o primeiro cadastro desiste, o segundo grava — o índice não recusa à toa', async () => {
+    const [umaGrafia, outraGrafia] = ['品川 302 あ ・・12', '品川 302 あ 12'];
+    expect(normalizarPlaca(umaGrafia)).toBe(normalizarPlaca(outraGrafia));
+    expect(await corrida(umaGrafia, outraGrafia, 'rollback')).toBe('gravou');
+    expect(await gravadas(umaGrafia)).toEqual([outraGrafia]);
+  });
+
+  test.each([
+    ['travessão do teclado japonês', '品川300あ12―34'],
+    ['largura total', '品川３００あ１２－３４'],
+    ['sem separador', '品川300あ1234'],
+  ])('em sequência também: %s é a placa que já existe', async (_caso, placa) => {
+    // O veículo semeado da oficina A tem a placa "品川 300 あ 12-34".
+    const [sql, valores] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_A, placa);
+    await expect(
+      unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql, valores)),
+    ).rejects.toThrow(INDICE);
+  });
+
+  test('as duas grafias de 袖ケ浦 são a mesma placa', async () => {
+    // O veículo semeado da oficina B tem a placa "袖ヶ浦 300 さ 56-78", com o ヶ pequeno.
+    const [sql, valores] = veiculo(randomUUID(), OFICINA_B, CLIENTE_DA_B, '袖ケ浦 300 さ 56-78');
+    await expect(
+      unidade.emTransacao(contextoDa(OFICINA_B), (c) => c.query(sql, valores)),
+    ).rejects.toThrow(INDICE);
+  });
+
+  test('hiragana e katakana não são igualados na placa: あ e ア são placas diferentes', async () => {
+    await emTransacaoDesfeita(app, OFICINA_A, async (c) => {
+      const [sql, valores] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_A, '品川 300 ア 12-34');
+      expect((await c.query(sql, valores)).rowCount).toBe(1);
+    });
+  });
+
+  test('a mesma placa em outra oficina é aceita: a unicidade é dentro da oficina', async () => {
+    await emTransacaoDesfeita(app, OFICINA_B, async (c) => {
+      const [sql, valores] = veiculo(randomUUID(), OFICINA_B, CLIENTE_DA_B, '品川 300 あ 12-34');
+      expect((await c.query(sql, valores)).rowCount).toBe(1);
+    });
+  });
+
+  test('a placa de veículo arquivado continua ocupada', async () => {
+    await emTransacaoDesfeita(app, OFICINA_A, async (c) => {
+      const arquivados = await c.query(
+        'update oficina.veiculo set arquivado = true where id = $1',
+        [VEICULO_DA_A],
+      );
+      expect(arquivados.rowCount).toBe(1);
+      const [sql, valores] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_A, '品川300あ1234');
+      await expect(c.query(sql, valores)).rejects.toThrow(INDICE);
+    });
+  });
+
+  test('placa cuja forma normalizada é vazia não entra no índice como texto vazio (RN-03-002)', async () => {
+    expect(normalizarPlaca('・・')).toBe('');
+    const [sql, valores] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_A, '・・');
+    await expect(
+      unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql, valores)),
+    ).rejects.toThrow(/violates check constraint "veiculo_placa_normalizada_preenchida"/);
+  });
+
+  test('a placa crua gravada no lugar da normalizada é recusada: o índice não vira índice da coluna crua', async () => {
+    const placa = '品川 303 あ 12-34';
+    const [sql, valores] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_A, placa);
+    valores[4] = placa;
+    await expect(
+      unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql, valores)),
+    ).rejects.toThrow(/violates check constraint "veiculo_placa_normalizada_na_forma"/);
+  });
+
+  test('a placa é gravada e devolvida como foi digitada (RN-03-004)', async () => {
+    const { rows } = await admin.query(
+      'select placa, placa_normalizada from oficina.veiculo where id = $1',
+      [VEICULO_DA_A],
+    );
+    expect(rows).toEqual([{ placa: '品川 300 あ 12-34', placa_normalizada: '品川300あ1234' }]);
+  });
+});
+
+describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
+  const tipos = async (tabela: string): Promise<Record<string, string>> => {
+    const { rows } = await admin.query<{ coluna: string; tipo: string; nula: string }>(
+      `select column_name::text as coluna, data_type::text as tipo, is_nullable::text as nula
+         from information_schema.columns
+        where table_schema || '.' || table_name = $1`,
+      [tabela],
+    );
+    return Object.fromEntries(rows.map((r) => [r.coluna, `${r.tipo} ${r.nula}`]));
+  };
+
+  test('o vencimento do shaken é date, nunca timestamp (RG-004)', async () => {
+    expect((await tipos('oficina.veiculo')).vencimento_shaken).toBe('date YES');
+  });
+
+  test('ano e quilometragem são inteiros (RG-002)', async () => {
+    expect(await tipos('oficina.veiculo')).toMatchObject({
+      ano: 'integer YES',
+      quilometragem: 'integer YES',
+    });
+  });
+
+  test('as colunas do veículo são as do DOC-03 §3, mais a oficina, a forma normalizada e os momentos', async () => {
+    expect(await tipos('oficina.veiculo')).toEqual({
+      id: 'uuid NO',
+      empresa_id: 'uuid NO',
+      cliente_id: 'uuid NO',
+      placa: 'text NO',
+      placa_normalizada: 'text NO',
+      modelo: 'text NO',
+      ano: 'integer YES',
+      quilometragem: 'integer YES',
+      vencimento_shaken: 'date YES',
+      observacao: 'text YES',
+      arquivado: 'boolean NO',
+      criado_em: 'timestamp with time zone NO',
+      alterado_em: 'timestamp with time zone NO',
+    });
+  });
+
+  test('as colunas do cliente são as do DOC-02 §3, mais a oficina, as formas normalizadas e os momentos', async () => {
+    expect(await tipos('oficina.cliente')).toEqual({
+      id: 'uuid NO',
+      empresa_id: 'uuid NO',
+      nome: 'text NO',
+      nome_normalizado: 'text NO',
+      leitura: 'text YES',
+      leitura_normalizada: 'text YES',
+      telefone: 'text YES',
+      telefone_normalizado: 'text YES',
+      observacao: 'text YES',
+      arquivado: 'boolean NO',
+      criado_em: 'timestamp with time zone NO',
+      alterado_em: 'timestamp with time zone NO',
+    });
+  });
+
+  test('a data do vencimento volta como foi gravada, sem hora e sem fuso', async () => {
+    await emTransacaoDesfeita(app, OFICINA_A, async (c) => {
+      await c.query(`update oficina.veiculo set vencimento_shaken = $1 where id = $2`, [
+        '2027-03-31',
+        VEICULO_DA_A,
+      ]);
+      const { rows } = await c.query(
+        `select vencimento_shaken::text as vencimento, pg_typeof(vencimento_shaken)::text as tipo
+           from oficina.veiculo where id = $1`,
+        [VEICULO_DA_A],
+      );
+      expect(rows).toEqual([{ vencimento: '2027-03-31', tipo: 'date' }]);
+    });
+  });
+
+  test.each([
+    ['quilometragem', '82000.5'],
+    ['quilometragem', '82000,5'],
+    ['ano', '2019.5'],
+  ])('%s fracionado (%s) é recusado, não arredondado', async (coluna, valor) => {
+    await expect(
+      admin.query(`update oficina.veiculo set ${coluna} = $1 where id = $2`, [valor, VEICULO_DA_A]),
+    ).rejects.toThrow(/invalid input syntax for type integer/);
+  });
+
+  const veiculoInvalido: [string, string, unknown][] = [
+    ['placa em branco', 'placa', '   '],
+    ['placa só de espaço de largura total', 'placa', '\u3000'],
+    ['modelo em branco', 'modelo', ' \u3000 '],
+    ['quilometragem negativa', 'quilometragem', -1],
+    ['ano zero', 'ano', 0],
+  ];
+  test.each(veiculoInvalido)('veículo recusa %s', async (_caso, coluna, valor) => {
+    await expect(
+      admin.query(`update oficina.veiculo set ${coluna} = $1 where id = $2`, [valor, VEICULO_DA_A]),
+    ).rejects.toThrow(/violates check constraint/);
+  });
+
+  const clienteInvalido: [string, string][] = [
+    ['nome em branco', `nome = '   '`],
+    ['nome só de espaço de largura total (RN-02-002)', `nome = '\u3000'`],
+    [
+      'leitura cuja forma normalizada é vazia (RN-02-003)',
+      `leitura = 'ー', leitura_normalizada = ''`,
+    ],
+    ['leitura sem a forma normalizada', `leitura = 'ヤマダ', leitura_normalizada = null`],
+    [
+      'forma normalizada de leitura que não existe',
+      `leitura = null, leitura_normalizada = 'ヤマダ'`,
+    ],
+    ['telefone sem a forma normalizada', `telefone = '090', telefone_normalizado = null`],
+    [
+      'forma normalizada de telefone que não existe',
+      `telefone = null, telefone_normalizado = '090'`,
+    ],
+  ];
+  test.each(clienteInvalido)('cliente recusa %s', async (_caso, mudanca) => {
+    await expect(
+      admin.query(`update oficina.cliente set ${mudanca} where id = $1`, [CLIENTE_DA_A]),
+    ).rejects.toThrow(/violates check constraint/);
+  });
+
+  test('cliente e veículo nascem ativos: arquivado começa falso', async () => {
+    const { rows } = await admin.query(
+      `select (select arquivado from oficina.cliente where id = $1) as cliente,
+              (select arquivado from oficina.veiculo where id = $2) as veiculo`,
+      [CLIENTE_DA_B, VEICULO_DA_B],
+    );
+    expect(rows).toEqual([{ cliente: false, veiculo: false }]);
+  });
+
+  test('as formas normalizadas ordenam em binário, igual em qualquer máquina (RN-02-005)', async () => {
+    const { rows } = await admin.query<{ coluna: string; ordenacao: string }>(
+      `select c.relname || '.' || a.attname as coluna, l.collname::text as ordenacao
+         from pg_attribute a
+         join pg_class c on c.oid = a.attrelid
+         join pg_collation l on l.oid = a.attcollation
+        where a.attrelid in ('oficina.cliente'::regclass, 'oficina.veiculo'::regclass)
+          and a.attname like '%\_normaliza%'
+        order by 1`,
+    );
+    expect(rows).toEqual([
+      { coluna: 'cliente.leitura_normalizada', ordenacao: 'C' },
+      { coluna: 'cliente.nome_normalizado', ordenacao: 'C' },
+      { coluna: 'cliente.telefone_normalizado', ordenacao: 'C' },
+      { coluna: 'veiculo.placa_normalizada', ordenacao: 'C' },
+    ]);
+  });
+
+  test('há índice de busca por oficina em nome, leitura e telefone normalizados', async () => {
+    const { rows } = await admin.query<{ colunas: string[] }>(
+      `select (select array_agg(a.attname::text order by k.ord)
+                 from unnest(i.indkey::int2[]) with ordinality k(num, ord)
+                 join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.num) as colunas
+         from pg_index i
+        where i.indrelid = 'oficina.cliente'::regclass and not i.indisunique`,
+    );
+    expect(rows.map((linha) => linha.colunas.join(', ')).sort()).toEqual([
+      'empresa_id, leitura_normalizada',
+      'empresa_id, nome_normalizado',
+      'empresa_id, telefone_normalizado',
+    ]);
+  });
+});
+
+/**
+ * O formato do ID de requisito é conferido em três lugares: ErroDeNegocio, transacao.auditar e a
+ * restrição auditoria_requisito_check. Os três têm de aceitar e recusar exatamente o mesmo. A
+ * migração 0004 alargou a restrição para o ID de regra de módulo (RN-02-009): alargar só a
+ * aplicação trocaria a recusa limpa por erro cru do PostgreSQL.
+ */
+describe('ID de requisito na auditoria: a aplicação e o banco aceitam exatamente o mesmo', () => {
+  const ACEITOS = ['RG-001', 'RG-016', 'RNF-007', 'RF-OS-001', 'RN-02-009', 'RN-03-011'];
+  const RECUSADOS = [
+    'regra 1',
+    'rn-02-009',
+    'RN-0A-009',
+    'RN-2-009',
+    'RN-002-009',
+    'RN-02-9',
+    'RN-02-0099',
+    'RN-02-03-009',
+    'RN-OS1-001',
+    'RN--009',
+    'RN-02-',
+    'XX-02-009',
+    ' RN-02-009',
+    'RN-02-009 ',
+    'RN-02-009\n',
+    'RN-02-009\nRG-001',
+    'RN-０２-009',
+    '',
+  ];
+  const registro = (requisito: string) => ({
+    entidade: 'oficina.cliente',
+    entidadeId: CLIENTE_DA_A,
+    acao: 'ARQUIVAR',
+    requisito,
+    antes: { arquivado: false },
+    depois: { arquivado: true },
+  });
+  const noBanco = (requisito: string) =>
+    emTransacaoDesfeita(admin, null, (c) =>
+      c.query(
+        `insert into plataforma.auditoria
+           (empresa_id, autor_sistema, origem, requisito, entidade, entidade_id, acao, depois,
+            correlacao)
+         values ($1, 'teste', 'TAREFA', $2, 'oficina.cliente', $3, 'ARQUIVAR', '{}', 'c-req')`,
+        [OFICINA_A, requisito, CLIENTE_DA_A],
+      ),
+    );
+
+  test.each(ACEITOS)(
+    '%s: aceito pela aplicação, gravado pela unidade de trabalho e aceito pelo banco',
+    async (requisito) => {
+      expect(ehRequisito(requisito)).toBe(true);
+      await unidade.emTransacao(contextoDa(OFICINA_A), (_c, transacao) =>
+        transacao.auditar(registro(requisito)),
+      );
+      const { rows } = await admin.query(
+        `select count(*)::int as linhas from plataforma.auditoria
+        where requisito = $1 and entidade = 'oficina.cliente' and entidade_id = $2`,
+        [requisito, CLIENTE_DA_A],
+      );
+      expect(rows).toEqual([{ linhas: 1 }]);
+      expect((await noBanco(requisito)).rowCount).toBe(1);
+    },
+  );
+
+  test.each(RECUSADOS)(
+    '%j: recusado pela aplicação antes do banco, e pelo banco por si',
+    async (requisito) => {
+      expect(ehRequisito(requisito)).toBe(false);
+      await expect(
+        unidade.emTransacao(contextoDa(OFICINA_A), (_c, transacao) =>
+          transacao.auditar(registro(requisito)),
+        ),
+      ).rejects.toBeInstanceOf(ContextoInvalido);
+      await expect(noBanco(requisito)).rejects.toThrow(
+        /violates check constraint "auditoria_requisito_check"/,
+      );
+    },
+  );
 });

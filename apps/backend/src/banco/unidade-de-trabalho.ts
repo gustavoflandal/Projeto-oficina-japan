@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { correlacaoAtual } from '../comum/correlacao';
+import { ehRequisito } from '../comum/erro';
 import { POOL_BANCO } from '../infra/infra.module';
 
 export type Autor =
@@ -53,7 +54,6 @@ export interface RegistroDeAuditoria {
 export const VARIAVEL_DE_EMPRESA = 'app.empresa_id';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const REQUISITO = /^(RG|RN|RF|RNF)-([A-Z]+-)?\d{3}$/;
 
 export class ContextoInvalido extends Error {
   constructor(mensagem: string) {
@@ -104,7 +104,9 @@ export class Transacao {
   }
 
   async auditar(registro: RegistroDeAuditoria): Promise<void> {
-    if (!REQUISITO.test(registro.requisito)) {
+    // O mesmo formato de ErroDeNegocio e da restrição auditoria_requisito_check (migração 0004):
+    // conferido aqui para a recusa ser limpa, e não erro cru do PostgreSQL.
+    if (!ehRequisito(registro.requisito)) {
       throw new ContextoInvalido(`Requisito fora do padrão de ID do DOC-00: ${registro.requisito}`);
     }
     if (registro.antes === undefined && registro.depois === undefined) {

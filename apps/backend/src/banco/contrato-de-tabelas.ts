@@ -88,6 +88,20 @@ export const CONTRATO_DE_TABELAS: readonly ContratoDeTabela[] = [
     oficina_app: ['SELECT', 'INSERT'],
     oficina_worker: [],
   },
+  // CADASTRO não tem DELETE: apagar cliente e veículo não existe (RN-02-007, RN-03-010
+  // [INVIOLÁVEL]). Remover da operação é arquivar, que é UPDATE.
+  {
+    tabela: 'oficina.cliente',
+    isolamento: 'empresa_id',
+    oficina_app: CADASTRO,
+    oficina_worker: [],
+  },
+  {
+    tabela: 'oficina.veiculo',
+    isolamento: 'empresa_id',
+    oficina_app: CADASTRO,
+    oficina_worker: [],
+  },
 ];
 
 /** Variável de sessão que a política estrita lê. A mesma da unidade de trabalho. */
