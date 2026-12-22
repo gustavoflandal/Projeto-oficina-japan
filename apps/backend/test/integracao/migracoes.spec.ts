@@ -12,6 +12,7 @@ import {
   PAPEIS_DE_CONEXAO,
   pastaPadraoDeMigracoes,
 } from '../../src/banco/migrar';
+import { concessoesForaDoContrato } from '../../src/banco/contrato-de-tabelas';
 import { verificadorScram } from '../../src/banco/verificador-scram';
 import { ErroDeConfiguracao } from '../../src/config/configuracao';
 import { BancoDeTeste, criarBancoDeTeste } from './apoio/banco-de-teste';
@@ -559,10 +560,6 @@ describe('Migração 0003: papel do usuário (ADR-0020)', () => {
                       from pg_policies where schemaname = 'plataforma' and tablename = 'usuario'`;
   const RLS = `select relrowsecurity, relforcerowsecurity from pg_class
                 where oid = 'plataforma.usuario'::regclass`;
-  const CONCESSOES = `select grantee::text, privilege_type::text
-                        from information_schema.role_table_grants
-                       where table_schema = 'plataforma' and table_name = 'usuario'
-                       order by 1, 2`;
 
   let bancoAntigo: BancoDeTeste;
   let antigo: Pool;
@@ -606,9 +603,11 @@ describe('Migração 0003: papel do usuário (ADR-0020)', () => {
     const antes = {
       politica: (await antigo.query(POLITICA)).rows,
       rls: (await antigo.query(RLS)).rows,
-      concessoes: (await antigo.query(CONCESSOES)).rows,
+      // Tabela inteira, coluna e sequência: tudo o que o contrato confere.
+      concessoes: await concessoesForaDoContrato(antigo),
     };
     expect(antes.politica).toHaveLength(1);
+    expect(antes.concessoes).toEqual([]);
     expect(antes.rls).toEqual([{ relrowsecurity: true, relforcerowsecurity: true }]);
 
     expect(await aplicarMigracoes(antigo, opcoes)).toEqual(['0003_papel_do_usuario.sql']);
@@ -623,7 +622,8 @@ describe('Migração 0003: papel do usuário (ADR-0020)', () => {
     expect({
       politica: (await antigo.query(POLITICA)).rows,
       rls: (await antigo.query(RLS)).rows,
-      concessoes: (await antigo.query(CONCESSOES)).rows,
+      // Tabela inteira, coluna e sequência: tudo o que o contrato confere.
+      concessoes: await concessoesForaDoContrato(antigo),
     }).toEqual(antes);
   });
 

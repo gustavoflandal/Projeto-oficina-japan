@@ -142,8 +142,11 @@ describe('Primeiro usuário da oficina (ADR-0020)', () => {
   /**
    * Dois cadastros que se cruzam numa oficina vazia: sem serialização, nenhum enxerga o usuário
    * ainda não confirmado do outro, e os dois nascem donos — inclusive o que pediu mecânico.
-   * O primeiro é segurado depois de gravar e antes do COMMIT, para o cruzamento não depender de
-   * sorte de relógio.
+   *
+   * Nenhum relógio decide o resultado. O primeiro é segurado depois de gravar e antes do COMMIT.
+   * O segundo é então solto, e o teste espera um de dois FATOS: o segundo terminou (não havia
+   * fila) ou o banco mostra a sessão dele parada numa trava (havia). Só aí o primeiro termina.
+   * Se nenhum dos dois acontecer, o teste estoura o prazo e falha; não passa por omissão.
    */
   test('dois primeiros cadastros que se cruzam: um nasce dono, o outro fica com o papel pedido', async () => {
     const oficina = await oficinaNova();
@@ -172,9 +175,21 @@ describe('Primeiro usuário da oficina (ADR-0020)', () => {
       papel: 'mecanico',
     });
     await primeiroGravou;
-    const segundo = cadastrar(oficina, 'mecanico');
-    // Tempo para o segundo passar pela conferência — ou parar na fila, se houver fila.
-    await Promise.race([segundo, new Promise((resolver) => setTimeout(resolver, 1_000))]);
+    let segundoTerminou = false;
+    const segundo = cadastrar(oficina, 'mecanico').finally(() => (segundoTerminou = true));
+    // Não deixa a recusa do segundo virar rejeição solta enquanto o laço abaixo roda.
+    segundo.catch(() => undefined);
+    const haSessaoNaFila = async (): Promise<boolean> => {
+      const { rows } = await admin.query<{ na_fila: boolean }>(
+        `select exists (
+           select 1 from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'
+         ) as na_fila`,
+      );
+      return rows[0]!.na_fila;
+    };
+    let ficouNaFila = false;
+    while (!segundoTerminou && !ficouNaFila) ficouNaFila = await haSessaoNaFila();
     soltar();
 
     const papeis = [

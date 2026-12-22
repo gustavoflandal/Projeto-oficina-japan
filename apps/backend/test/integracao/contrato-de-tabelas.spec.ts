@@ -361,6 +361,102 @@ describe('Concessões conferidas contra o contrato', () => {
   });
 });
 
+/**
+ * Concessão por coluna e em sequência não muda política nenhuma nem aparece em
+ * has_table_privilege: `grant select (coluna) ... to public` abriria dado de oficina sem que a
+ * varredura de tabela inteira visse. O contrato não declara nenhuma; toda uma é acusada.
+ */
+describe('Concessão por coluna e em sequência: mutações que o contrato tem de acusar', () => {
+  const SEQUENCIA = 'plataforma.auditoria_id_seq';
+
+  async function acusacoesCom(conceder: string, revogar: string): Promise<string[]> {
+    await dono.query(conceder);
+    try {
+      return await concessoesForaDoContrato(dono);
+    } finally {
+      await dono.query(revogar);
+    }
+  }
+
+  afterEach(async () => {
+    // A revogação de cada caso deixou o banco como o contrato o descreve.
+    expect(await concessoesForaDoContrato(dono)).toEqual([]);
+  });
+
+  test('update (papel) a PUBLIC é acusado para os dois papéis, com tabela, coluna e privilégio', async () => {
+    const achadas = await acusacoesCom(
+      'grant update (papel) on plataforma.usuario to public',
+      'revoke update (papel) on plataforma.usuario from public',
+    );
+    expect(achadas).toEqual([
+      'plataforma.usuario.papel: oficina_app tem UPDATE por coluna, concedido a PUBLIC, fora do contrato',
+      'plataforma.usuario.papel: oficina_worker tem UPDATE por coluna, concedido a PUBLIC, fora do contrato',
+    ]);
+  });
+
+  test('select (coluna) a PUBLIC em tabela que a aplicação nem lê é acusado', async () => {
+    const achadas = await acusacoesCom(
+      'grant select (email) on plataforma.usuario_login to public',
+      'revoke select (email) on plataforma.usuario_login from public',
+    );
+    expect(achadas).toEqual([
+      'plataforma.usuario_login.email: oficina_app tem SELECT por coluna, concedido a PUBLIC, fora do contrato',
+      'plataforma.usuario_login.email: oficina_worker tem SELECT por coluna, concedido a PUBLIC, fora do contrato',
+    ]);
+  });
+
+  test('concessão por coluna direta a um papel é acusada só para ele', async () => {
+    const achadas = await acusacoesCom(
+      'grant select (senha_hash), references (id) on plataforma.usuario to oficina_worker',
+      'revoke select (senha_hash), references (id) on plataforma.usuario from oficina_worker',
+    );
+    expect(achadas).toEqual([
+      'plataforma.usuario.id: oficina_worker tem REFERENCES por coluna, fora do contrato',
+      'plataforma.usuario.senha_hash: oficina_worker tem SELECT por coluna, fora do contrato',
+    ]);
+  });
+
+  test('concessão por coluna que repete a da tabela também é acusada: sobreviveria à revogação da tabela', async () => {
+    const achadas = await acusacoesCom(
+      'grant update (papel) on plataforma.usuario to oficina_app',
+      'revoke update (papel) on plataforma.usuario from oficina_app',
+    );
+    expect(achadas).toEqual([
+      'plataforma.usuario.papel: oficina_app tem UPDATE por coluna, fora do contrato',
+    ]);
+  });
+
+  test('a premissa do caso de sequência: a sequência existe e ninguém a alcança', async () => {
+    const { rows } = await dono.query(
+      `select relkind::text from pg_class where oid = $1::regclass`,
+      [SEQUENCIA],
+    );
+    expect(rows).toEqual([{ relkind: 'S' }]);
+  });
+
+  test('concessão em sequência a um papel é acusada', async () => {
+    const achadas = await acusacoesCom(
+      `grant usage, select on sequence ${SEQUENCIA} to oficina_app`,
+      `revoke usage, select on sequence ${SEQUENCIA} from oficina_app`,
+    );
+    expect(achadas).toEqual([
+      `${SEQUENCIA}: oficina_app tem SELECT em sequência, fora do contrato`,
+      `${SEQUENCIA}: oficina_app tem USAGE em sequência, fora do contrato`,
+    ]);
+  });
+
+  test('concessão em sequência a PUBLIC é acusada para os dois papéis', async () => {
+    const achadas = await acusacoesCom(
+      `grant update on sequence ${SEQUENCIA} to public`,
+      `revoke update on sequence ${SEQUENCIA} from public`,
+    );
+    expect(achadas).toEqual([
+      `${SEQUENCIA}: oficina_app tem UPDATE em sequência, concedido a PUBLIC, fora do contrato`,
+      `${SEQUENCIA}: oficina_worker tem UPDATE em sequência, concedido a PUBLIC, fora do contrato`,
+    ]);
+  });
+});
+
 describe('plataforma.aplicar_rls: a função que as próximas migrações usam', () => {
   test('o corpo da função não aceita missing_ok, nullif nem coalesce', async () => {
     const { rows } = await dono.query<{ corpo: string }>(
