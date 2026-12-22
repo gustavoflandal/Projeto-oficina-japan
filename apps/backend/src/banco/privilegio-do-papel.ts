@@ -7,6 +7,9 @@
  *
  * O atributo não precisa ser do próprio papel: quem é membro de um papel privilegiado chega nele
  * com SET ROLE. A verificação percorre a membresia inteira e recusa também nesse caso.
+ *
+ * [DEBITO: a verificação não cobre o dono das tabelas nem membro dele. O dono obedece ao FORCE,
+ *  mas pode desligá-lo com ALTER TABLE — sessão-alvo: revisão ampla da fundação]
  */
 import type { Pool } from 'pg';
 

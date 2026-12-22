@@ -1,6 +1,6 @@
 /**
- * Contrato das tabelas (RG-001 [INVIOLÁVEL]). Toda tabela dos schemas de módulo precisa estar
- * declarada aqui: com a coluna que a isola por oficina ou, se não tiver RLS, com o motivo. As
+ * Contrato das tabelas (RG-001 [INVIOLÁVEL]). Toda tabela do banco, em qualquer schema que não
+ * seja do sistema, precisa estar declarada aqui: com a coluna que a isola por oficina ou, se não tiver RLS, com o motivo. As
  * varreduras deste arquivo leem o catálogo do PostgreSQL; o teste de contrato as roda contra o
  * banco migrado e falha se houver tabela sem RLS forçado, sem coluna de empresa, com política
  * diferente da estrita, não declarada ou com concessão diferente da declarada.
@@ -8,16 +8,6 @@
  * No código o inquilino se chama `empresa`, como no chassi de origem, e representa a oficina.
  */
 import type { Pool } from 'pg';
-
-export const SCHEMAS_DOS_MODULOS = [
-  'plataforma',
-  'oficina',
-  'catalogo',
-  'servico',
-  'shaken',
-  'importacao',
-  'assinatura',
-] as const;
 
 export const PRIVILEGIOS = [
   'SELECT',
@@ -103,7 +93,18 @@ export const CONTRATO_DE_TABELAS: readonly ContratoDeTabela[] = [
 /** Variável de sessão que a política estrita lê. A mesma da unidade de trabalho. */
 const VARIAVEL_DE_EMPRESA = 'app.empresa_id';
 
-type Schemas = readonly string[];
+/**
+ * Recorte opcional das varreduras. Sem ele — que é como o teste de contrato roda — a varredura
+ * olha TODO schema que não é do sistema: `public` e schema de módulo que ainda não existe
+ * inclusive. Não há lista de schemas para esquecer de atualizar.
+ */
+type Schemas = readonly string[] | undefined;
+
+/** Filtro de schema para as consultas ao catálogo; o parâmetro $1 é o recorte, ou null. */
+const SCHEMA_VARRIDO = `n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+        and ($1::text[] is null or n.nspname = any($1))`;
+
+const recorte = (schemas: Schemas): [string[] | null] => [schemas ? [...schemas] : null];
 
 const colunaDeIsolamento = (tabela: string): string => {
   const declarada = CONTRATO_DE_TABELAS.find((t) => t.tabela === tabela)?.isolamento;
@@ -130,18 +131,18 @@ function politicaEstrita(coluna: string): string {
  */
 export async function tabelasSemRlsForcado(
   pool: Pool,
-  schemas: Schemas = SCHEMAS_DOS_MODULOS,
+  schemas?: Schemas,
   opcoes: { incluirDeclaradas?: boolean } = {},
 ): Promise<string[]> {
   const { rows } = await pool.query<{ tabela: string }>(
     `select n.nspname || '.' || c.relname as tabela
        from pg_catalog.pg_class c
        join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-      where n.nspname = any($1)
+      where ${SCHEMA_VARRIDO}
         and c.relkind in ('r', 'p', 'v', 'm', 'f')
         and not (c.relrowsecurity and c.relforcerowsecurity)
       order by 1`,
-    [[...schemas]],
+    recorte(schemas),
   );
   const todas = rows.map((linha) => linha.tabela);
   return opcoes.incluirDeclaradas === true ? todas : todas.filter((t) => !semRlsDeclarada(t));
@@ -175,10 +176,7 @@ interface LinhaDePolitica {
  *
  * Devolve acusações no formato `schema.tabela: motivo`.
  */
-export async function politicasPermissivas(
-  pool: Pool,
-  schemas: Schemas = SCHEMAS_DOS_MODULOS,
-): Promise<string[]> {
+export async function politicasPermissivas(pool: Pool, schemas?: Schemas): Promise<string[]> {
   const { rows } = await pool.query<LinhaDePolitica>(
     `select n.nspname || '.' || c.relname as tabela,
             p.polname as politica,
@@ -190,11 +188,11 @@ export async function politicasPermissivas(
        from pg_catalog.pg_class c
        join pg_catalog.pg_namespace n on n.oid = c.relnamespace
        left join pg_catalog.pg_policy p on p.polrelid = c.oid
-      where n.nspname = any($1)
+      where ${SCHEMA_VARRIDO}
         and c.relkind in ('r', 'p')
         and (c.relrowsecurity or p.oid is not null)
       order by 1, 2`,
-    [[...schemas]],
+    recorte(schemas),
   );
   const acusacoes: string[] = [];
   const porTabela = new Map<string, LinhaDePolitica[]>();
@@ -237,10 +235,7 @@ export async function politicasPermissivas(
  * Tabelas sem a coluna que carrega a oficina — `uuid`, não nula. Ficam de fora só as declaradas
  * sem RLS no contrato.
  */
-export async function tabelasSemColunaDeEmpresa(
-  pool: Pool,
-  schemas: Schemas = SCHEMAS_DOS_MODULOS,
-): Promise<string[]> {
+export async function tabelasSemColunaDeEmpresa(pool: Pool, schemas?: Schemas): Promise<string[]> {
   const { rows } = await pool.query<{ tabela: string; colunas: string[] }>(
     `select n.nspname || '.' || c.relname as tabela,
             coalesce(array_agg(a.attname::text) filter (where a.attname is not null), '{}') as colunas
@@ -249,10 +244,10 @@ export async function tabelasSemColunaDeEmpresa(
        left join pg_catalog.pg_attribute a
          on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
         and a.atttypid = 'uuid'::regtype and a.attnotnull
-      where n.nspname = any($1) and c.relkind in ('r', 'p')
+      where ${SCHEMA_VARRIDO} and c.relkind in ('r', 'p')
       group by 1
       order by 1`,
-    [[...schemas]],
+    recorte(schemas),
   );
   return rows
     .filter((linha) => !semRlsDeclarada(linha.tabela))
@@ -273,10 +268,10 @@ export async function concessoesForaDoContrato(pool: Pool): Promise<string[]> {
        join pg_catalog.pg_namespace n on n.oid = c.relnamespace
       cross join unnest(array['oficina_app', 'oficina_worker']) papel
       cross join unnest($2::text[]) p
-      where n.nspname = any($1) and c.relkind in ('r', 'p', 'v', 'm', 'f')
+      where ${SCHEMA_VARRIDO} and c.relkind in ('r', 'p', 'v', 'm', 'f')
       group by 1, 2
       order by 1, 2`,
-    [[...SCHEMAS_DOS_MODULOS], [...PRIVILEGIOS]],
+    [null, [...PRIVILEGIOS]],
   );
   const acusacoes: string[] = [];
   const noBanco = new Set(rows.map((linha) => linha.tabela));
@@ -309,7 +304,7 @@ export async function concessoesForaDoContrato(pool: Pool): Promise<string[]> {
 }
 
 /**
- * Funções SECURITY DEFINER dos schemas de módulo e quem as executa. Função assim roda com o
+ * Funções SECURITY DEFINER de todo schema que não é do sistema e quem as executa. Função assim roda com o
  * privilégio do dono: é o outro caminho, além de tabela sem RLS, para ler sem contexto.
  */
 export async function funcoesComPrivilegioDoDono(
@@ -321,10 +316,10 @@ export async function funcoesComPrivilegioDoDono(
        from pg_catalog.pg_proc p
        join pg_catalog.pg_namespace n on n.oid = p.pronamespace
       cross join unnest(array['oficina_app', 'oficina_worker', 'public']) papel
-      where n.nspname = any($1) and p.prosecdef
+      where ${SCHEMA_VARRIDO} and p.prosecdef
       group by 1
       order by 1`,
-    [[...SCHEMAS_DOS_MODULOS]],
+    [null],
   );
   return rows;
 }
@@ -333,21 +328,18 @@ export async function funcoesComPrivilegioDoDono(
  * Colunas em ponto flutuante ou no tipo money (RG-002, RG-003 [INVIOLÁVEL]): dinheiro é inteiro
  * de iene, e tempo de serviço e quilometragem também são inteiros.
  */
-export async function colunasEmPontoFlutuante(
-  pool: Pool,
-  schemas: Schemas = SCHEMAS_DOS_MODULOS,
-): Promise<string[]> {
+export async function colunasEmPontoFlutuante(pool: Pool, schemas?: Schemas): Promise<string[]> {
   const { rows } = await pool.query<{ coluna: string }>(
     `select n.nspname || '.' || c.relname || '.' || a.attname || ' (' || t.typname || ')' as coluna
        from pg_catalog.pg_attribute a
        join pg_catalog.pg_class c on c.oid = a.attrelid
        join pg_catalog.pg_namespace n on n.oid = c.relnamespace
        join pg_catalog.pg_type t on t.oid = a.atttypid
-      where n.nspname = any($1) and c.relkind in ('r', 'p')
+      where ${SCHEMA_VARRIDO} and c.relkind in ('r', 'p')
         and a.attnum > 0 and not a.attisdropped
         and t.typname in ('float4', 'float8', 'money', '_float4', '_float8', '_money')
       order by 1`,
-    [[...schemas]],
+    recorte(schemas),
   );
   return rows.map((linha) => linha.coluna);
 }

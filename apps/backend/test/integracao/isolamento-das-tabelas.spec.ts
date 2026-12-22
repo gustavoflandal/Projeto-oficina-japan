@@ -237,18 +237,25 @@ describe.each(TABELAS_REAIS)('Sem contexto de oficina, $tabela falha — não de
     const antes = await totalVistoPeloAdmin(t.tabela);
     const pool = banco.comoAplicacao(1);
     try {
+      // Cada comando de escrita é recusado, e nenhum ramo fica sem afirmação. Com a concessão,
+      // quem recusa é a política. Sem a concessão, o PostgreSQL recusa do mesmo jeito, por um de
+      // dois motivos: a política (avaliada já no planejamento, antes da checagem de privilégio)
+      // ou a falta de privilégio. Nos dois a escrita não acontece.
+      const NEGADO = new RegExp(`${SEM_CONTEXTO.source}|permission denied for table`);
       const insercao = INSERCAO[t.tabela]!(randomUUID());
       if (insercao !== 'SEM_INSERT') {
         await expect(pool.query(insercao[0], insercao[1])).rejects.toThrow(SEM_CONTEXTO);
-      }
-      if (t.concessoes.includes('UPDATE')) {
+      } else {
         await expect(
-          pool.query(`update ${t.tabela} set ${t.coluna} = ${t.coluna}`),
-        ).rejects.toThrow(SEM_CONTEXTO);
+          pool.query(`insert into ${t.tabela} select * from ${t.tabela}`),
+        ).rejects.toThrow(NEGADO);
       }
-      if (t.concessoes.includes('DELETE')) {
-        await expect(pool.query(`delete from ${t.tabela}`)).rejects.toThrow(SEM_CONTEXTO);
-      }
+      await expect(pool.query(`update ${t.tabela} set ${t.coluna} = ${t.coluna}`)).rejects.toThrow(
+        t.concessoes.includes('UPDATE') ? SEM_CONTEXTO : NEGADO,
+      );
+      await expect(pool.query(`delete from ${t.tabela}`)).rejects.toThrow(
+        t.concessoes.includes('DELETE') ? SEM_CONTEXTO : NEGADO,
+      );
     } finally {
       await pool.end();
     }
@@ -355,6 +362,48 @@ describe.each(TABELAS_REAIS)('FORCE em $tabela: o dono também obedece à polít
     expect(semForce).toEqual([OFICINA_A, OFICINA_B]);
     // A transação foi desfeita: o FORCE continua ligado.
     await expect(dono.query(`select * from ${t.tabela}`)).rejects.toThrow(SEM_CONTEXTO_OU_VAZIO);
+  });
+});
+
+describe('Auditoria é só de inclusão: nem o dono do banco, nem superusuário', () => {
+  const SO_INCLUSAO = /O registro de auditoria é só de inclusão/;
+
+  test.each([
+    ['altera', `update plataforma.auditoria set acao = 'APAGADA'`],
+    ['apaga', `delete from plataforma.auditoria`],
+    ['trunca', `truncate plataforma.auditoria`],
+  ])('o dono das tabelas não %s, mesmo com o contexto da oficina', async (_verbo, comando) => {
+    await expect(emTransacaoDesfeita(dono, OFICINA_A, (c) => c.query(comando))).rejects.toThrow(
+      SO_INCLUSAO,
+    );
+  });
+
+  test.each([
+    ['altera', `update plataforma.auditoria set acao = 'APAGADA'`],
+    ['apaga', `delete from plataforma.auditoria`],
+    ['trunca', `truncate plataforma.auditoria`],
+  ])('o superusuário, que ignora a RLS, também não %s', async (_verbo, comando) => {
+    await expect(admin.query(comando)).rejects.toThrow(SO_INCLUSAO);
+  });
+
+  test('as linhas das duas oficinas continuam lá, intactas', async () => {
+    const { rows } = await admin.query(
+      `select empresa_id::text as oficina, acao from plataforma.auditoria
+        where correlacao in ('c-a', 'c-b') order by 1`,
+    );
+    expect(rows).toEqual([
+      { oficina: OFICINA_A, acao: 'CRIAR' },
+      { oficina: OFICINA_B, acao: 'CRIAR' },
+    ]);
+  });
+
+  test('incluir continua permitido à aplicação, dentro da própria oficina', async () => {
+    const insercao = INSERCAO['plataforma.auditoria']!(OFICINA_A) as [string, unknown[]];
+    const incluidas = await unidade.emTransacao(contextoDa(OFICINA_A), async (c) => {
+      const resultado = await c.query(insercao[0], insercao[1]);
+      return resultado.rowCount;
+    });
+    expect(incluidas).toBe(1);
   });
 });
 

@@ -246,7 +246,75 @@ describe('O detector acusa cada forma permissiva (sem isto a varredura passaria 
       'ensaio.dinheiro.simples (float4)',
     ]);
   });
+});
 
+describe('A varredura não depende de lista de schemas: schema novo e public também são varridos', () => {
+  // Módulo novo com schema novo é o caminho provável. Nada aqui está em lista nenhuma do código.
+  beforeAll(async () => {
+    await dono.query(`
+      create schema modulo_novo;
+      create table modulo_novo.esquecida (id uuid primary key, valor double precision);
+      create table public.solta (id uuid primary key);
+      create view modulo_novo.atalho as select * from modulo_novo.esquecida;
+      create table modulo_novo.frouxa (id uuid primary key, empresa_id uuid not null);
+      alter table modulo_novo.frouxa enable row level security;
+      alter table modulo_novo.frouxa force row level security;
+      create policy isolamento_por_empresa on modulo_novo.frouxa
+        using (empresa_id = nullif(current_setting('app.empresa_id', true), '')::uuid);
+      create function modulo_novo.espiar() returns bigint
+        language sql security definer as 'select count(*) from plataforma.usuario_login';
+    `);
+  });
+
+  afterAll(async () => {
+    await dono.query('drop schema modulo_novo cascade; drop table public.solta');
+  });
+
+  test('tabela e visão sem RLS em schema não listado e em public são acusadas', async () => {
+    expect(await tabelasSemRlsForcado(dono)).toEqual([
+      'modulo_novo.atalho',
+      'modulo_novo.esquecida',
+      'public.solta',
+    ]);
+  });
+
+  test('tabela sem coluna de empresa em schema não listado e em public é acusada', async () => {
+    expect(await tabelasSemColunaDeEmpresa(dono)).toEqual([
+      'modulo_novo.esquecida',
+      'public.solta',
+    ]);
+  });
+
+  test('política permissiva em schema não listado é acusada', async () => {
+    const achadas = await politicasPermissivas(dono);
+    expect(achadas.length).toBeGreaterThan(0);
+    expect(achadas.every((a) => a.startsWith('modulo_novo.frouxa:'))).toBe(true);
+    expect(achadas.join('\n')).toMatch(/nullif/);
+  });
+
+  test('tabela em schema não listado é acusada como não declarada no contrato', async () => {
+    const achadas = await concessoesForaDoContrato(dono);
+    expect(achadas).toEqual(
+      expect.arrayContaining([
+        'modulo_novo.esquecida: não declarada no contrato',
+        'modulo_novo.atalho: não declarada no contrato',
+        'modulo_novo.frouxa: não declarada no contrato',
+        'public.solta: não declarada no contrato',
+      ]),
+    );
+  });
+
+  test('função SECURITY DEFINER em schema não listado aparece na varredura', async () => {
+    const funcoes = (await funcoesComPrivilegioDoDono(dono)).map((f) => f.funcao);
+    expect(funcoes).toContain('modulo_novo.espiar()');
+  });
+
+  test('coluna em ponto flutuante em schema não listado é acusada', async () => {
+    expect(await colunasEmPontoFlutuante(dono)).toEqual(['modulo_novo.esquecida.valor (float8)']);
+  });
+});
+
+describe('Concessões conferidas contra o contrato', () => {
   test('tabela não declarada e concessão a mais são acusadas', async () => {
     await dono.query(`
       create table plataforma.intrusa (id uuid primary key, empresa_id uuid not null);

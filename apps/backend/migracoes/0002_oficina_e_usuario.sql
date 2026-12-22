@@ -123,6 +123,8 @@ create table plataforma.auditoria (
   id            bigint generated always as identity primary key,
   empresa_id    uuid not null references plataforma.empresa (id),
   momento       timestamptz not null default now(),
+  -- [DEBITO: chave composta (empresa_id, autor_id) para plataforma.usuario (empresa_id, id) —
+  --  sessão-alvo: FND-2, revisão final]
   autor_id      uuid,
   autor_sistema text,
   origem        text not null check (origem in ('TELA', 'APLICATIVO', 'INTEGRACAO', 'TAREFA')),
@@ -142,6 +144,22 @@ select plataforma.aplicar_rls('plataforma.auditoria');
 revoke all on plataforma.auditoria from oficina_app, oficina_worker;
 -- Só inclusão e leitura: a aplicação não altera nem apaga auditoria.
 grant select, insert on plataforma.auditoria to oficina_app;
+
+-- Nem o dono do banco altera ou apaga auditoria: linha que pode ser reescrita não é auditoria.
+create function plataforma.auditoria_so_inclusao() returns trigger
+language plpgsql as $$
+begin
+  raise exception 'O registro de auditoria é só de inclusão'
+    using errcode = 'restrict_violation';
+end
+$$;
+revoke all on function plataforma.auditoria_so_inclusao() from public;
+create trigger auditoria_sem_alteracao
+  before update or delete on plataforma.auditoria
+  for each row execute function plataforma.auditoria_so_inclusao();
+create trigger auditoria_sem_truncamento
+  before truncate on plataforma.auditoria
+  for each statement execute function plataforma.auditoria_so_inclusao();
 
 -- ---------------------------------------------------------------------------
 -- Leitura de autenticação: o ÚNICO uso global (USOS_GLOBAIS no contrato de tabelas)

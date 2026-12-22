@@ -117,7 +117,8 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   // O dono é superusuário e ignora RLS: prepara as duas oficinas por fora do mecanismo testado.
-  await dono.query('truncate ensaio.ordem, plataforma.auditoria');
+  // A auditoria é só de inclusão, nem o dono trunca: os testes dela usam oficinas próprias.
+  await dono.query('truncate ensaio.ordem');
   await dono.query('insert into ensaio.ordem (empresa_id, descricao) values ($1, $2), ($3, $4)', [
     OFICINA_A,
     'troca de óleo da A',
@@ -448,22 +449,39 @@ describe('Auditoria na mesma transação da mudança', () => {
     depois: { descricao: 'troca de óleo da A' },
   };
 
+  // A tabela de auditoria não é limpa entre os testes — ela não deixa, nem para o dono. Cada
+  // teste ganha duas oficinas novas e confere só as linhas delas.
+  let oficinaA: string;
+  let oficinaB: string;
+  let daA: ContextoDeEmpresa;
+  let daB: ContextoDeEmpresa;
+
+  beforeEach(async () => {
+    oficinaA = randomUUID();
+    oficinaB = randomUUID();
+    await semearOficina(dono, { id: oficinaA, nome: 'Oficina A da auditoria' });
+    await semearOficina(dono, { id: oficinaB, nome: 'Oficina B da auditoria' });
+    daA = { ...contextoDaOficinaA, empresaId: oficinaA };
+    daB = { ...contextoDaOficinaB, empresaId: oficinaB };
+  });
+
   async function auditoriaVistaPeloDono(): Promise<Record<string, unknown>[]> {
     const { rows } = await dono.query(
       `select empresa_id, autor_id, autor_sistema, origem, requisito, entidade, entidade_id, acao,
               antes, depois, justificativa, correlacao
-         from plataforma.auditoria order by id`,
+         from plataforma.auditoria where empresa_id = any($1) order by id`,
+      [[oficinaA, oficinaB]],
     );
     return rows;
   }
 
   test('grava a oficina, o autor, a origem e a correlação do contexto', async () => {
     await executarComCorrelacao('corr-de-teste-1', () =>
-      unidade.emTransacao(contextoDaOficinaA, (_c, transacao) => transacao.auditar(registro)),
+      unidade.emTransacao(daA, (_c, transacao) => transacao.auditar(registro)),
     );
     expect(await auditoriaVistaPeloDono()).toEqual([
       {
-        empresa_id: OFICINA_A,
+        empresa_id: oficinaA,
         autor_id: USUARIO_DA_A,
         autor_sistema: null,
         origem: 'TELA',
@@ -480,12 +498,12 @@ describe('Auditoria na mesma transação da mudança', () => {
   });
 
   test('autor de sistema é gravado pelo nome, e sem requisição a correlação é interna', async () => {
-    await unidade.emTransacao(contextoDaOficinaB, (_c, transacao) =>
+    await unidade.emTransacao(daB, (_c, transacao) =>
       transacao.auditar({ ...registro, antes: { x: 1 }, justificativa: 'ajuste' }),
     );
     const [linha] = await auditoriaVistaPeloDono();
     expect(linha).toMatchObject({
-      empresa_id: OFICINA_B,
+      empresa_id: oficinaB,
       autor_id: null,
       autor_sistema: 'teste-de-isolamento',
       origem: 'TAREFA',
@@ -497,7 +515,7 @@ describe('Auditoria na mesma transação da mudança', () => {
 
   test('a auditoria some junto com a mudança quando a transação falha', async () => {
     await expect(
-      unidade.emTransacao(contextoDaOficinaA, async (_c, transacao) => {
+      unidade.emTransacao(daA, async (_c, transacao) => {
         await transacao.auditar(registro);
         throw new Error('falhou depois de auditar');
       }),
@@ -506,21 +524,21 @@ describe('Auditoria na mesma transação da mudança', () => {
   });
 
   test('uma oficina não lê a auditoria da outra', async () => {
-    await unidade.emTransacao(contextoDaOficinaA, (_c, transacao) => transacao.auditar(registro));
+    await unidade.emTransacao(daA, (_c, transacao) => transacao.auditar(registro));
     const contar = async (c: PoolClient): Promise<number> =>
       (await c.query('select 1 from plataforma.auditoria')).rowCount ?? -1;
-    expect(await unidade.emTransacao(contextoDaOficinaA, contar)).toBe(1);
-    expect(await unidade.emTransacao(contextoDaOficinaB, contar)).toBe(0);
+    expect(await unidade.emTransacao(daA, contar)).toBe(1);
+    expect(await unidade.emTransacao(daB, contar)).toBe(0);
   });
 
   test('recusa requisito fora do padrão e registro sem antes nem depois', async () => {
     await expect(
-      unidade.emTransacao(contextoDaOficinaA, (_c, transacao) =>
+      unidade.emTransacao(daA, (_c, transacao) =>
         transacao.auditar({ ...registro, requisito: 'regra 1' }),
       ),
     ).rejects.toBeInstanceOf(ContextoInvalido);
     await expect(
-      unidade.emTransacao(contextoDaOficinaA, (_c, transacao) =>
+      unidade.emTransacao(daA, (_c, transacao) =>
         transacao.auditar({ ...registro, depois: undefined }),
       ),
     ).rejects.toBeInstanceOf(ContextoInvalido);
