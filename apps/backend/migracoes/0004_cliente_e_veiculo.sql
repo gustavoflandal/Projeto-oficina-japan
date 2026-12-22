@@ -151,8 +151,9 @@ create trigger marcar_alteracao
 -- formato é o mesmo de ehRequisito, em comum/erro.ts, que a unidade de trabalho confere antes de
 -- gravar: os dois têm de aceitar e recusar exatamente o mesmo.
 --
--- [0-9], e não \d: \d é classe de caractere e, conforme a localidade do banco, casaria algarismo
--- de largura total, que a aplicação recusa.
+-- [0-9], e não \d: \d é classe de caractere, e o alcance de classe depende da localidade do
+-- banco; a faixa não depende. A aplicação recusa algarismo de largura total, e o banco tem de
+-- recusar também, em qualquer localidade. (Em localidade C e C.UTF-8 os dois recusam: medido.)
 --
 -- A tabela já tem linha em produção. A troca é uma instrução só, e toda linha gravada sob a
 -- restrição antiga satisfaz a nova, que só alarga. A conferência das linhas existentes não passa
