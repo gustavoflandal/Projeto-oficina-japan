@@ -147,6 +147,77 @@ describe('Privilégio do papel na subida (RG-001)', () => {
     expect(mensagem).toContain('rolsuper');
   });
 
+  /** Papel descartável sem login: o papel privilegiado de que os outros são membros. */
+  async function criarGrupo(atributos: string): Promise<string> {
+    const nome = nomeDePapelDescartavel();
+    await dono.query(`create role ${escapeIdentifier(nome)} nologin ${atributos}`);
+    papeis.push(nome);
+    return nome;
+  }
+
+  test('a API recusa papel comum que é membro de papel com BYPASSRLS: SET ROLE chega lá', async () => {
+    const privilegiado = await criarGrupo('nosuperuser bypassrls');
+    const papel = await criarPapel('nosuperuser nobypassrls');
+    await dono.query(`grant ${escapeIdentifier(privilegiado)} to ${escapeIdentifier(papel.nome)}`);
+    // O próprio papel não tem atributo nenhum: só a membresia o denuncia.
+    const { rows } = await dono.query(
+      'select rolsuper, rolbypassrls from pg_roles where rolname = $1',
+      [papel.nome],
+    );
+    expect(rows).toEqual([{ rolsuper: false, rolbypassrls: false }]);
+
+    const mensagem = await recusa(papel.url);
+    expect(mensagem).toContain(`"${papel.nome}" → "${privilegiado}"`);
+    expect(mensagem).toContain('rolbypassrls');
+    expect(mensagem).not.toContain('rolsuper');
+    expect(mensagem).not.toContain(papel.senha);
+  });
+
+  test('a membresia é percorrida até o fim: papel → grupo comum → superusuário', async () => {
+    const privilegiado = await criarGrupo('superuser');
+    const intermediario = await criarGrupo('nosuperuser nobypassrls');
+    const papel = await criarPapel('nosuperuser nobypassrls');
+    await dono.query(
+      `grant ${escapeIdentifier(privilegiado)} to ${escapeIdentifier(intermediario)}`,
+    );
+    await dono.query(`grant ${escapeIdentifier(intermediario)} to ${escapeIdentifier(papel.nome)}`);
+    const mensagem = await recusa(papel.url);
+    expect(mensagem).toContain(`"${papel.nome}" → "${intermediario}" → "${privilegiado}"`);
+    expect(mensagem).toContain('rolsuper');
+  });
+
+  test('membresia sem herança e sem SET também é recusada: quem administra a concede a si', async () => {
+    const privilegiado = await criarGrupo('nosuperuser bypassrls');
+    const papel = await criarPapel('nosuperuser nobypassrls');
+    await dono.query(
+      `grant ${escapeIdentifier(privilegiado)} to ${escapeIdentifier(papel.nome)} with inherit false, set false`,
+    );
+    const mensagem = await recusa(papel.url);
+    expect(mensagem).toContain(`"${papel.nome}" → "${privilegiado}"`);
+  });
+
+  test('a membresia do papel corrente também conta quando a URL troca de papel com role=', async () => {
+    const privilegiado = await criarGrupo('nosuperuser bypassrls');
+    const membro = await criarGrupo('nosuperuser nobypassrls');
+    const quemConecta = await criarPapel('nosuperuser nobypassrls');
+    await dono.query(`grant ${escapeIdentifier(privilegiado)} to ${escapeIdentifier(membro)}`);
+    await dono.query(`grant ${escapeIdentifier(membro)} to ${escapeIdentifier(quemConecta.nome)}`);
+    const url = new URL(quemConecta.url);
+    url.searchParams.set('options', `-c role=${membro}`);
+    const mensagem = await recusa(url.toString());
+    expect(mensagem).toContain(`"${privilegiado}"`);
+    expect(mensagem).toContain('rolbypassrls');
+  });
+
+  test('membro só de papéis comuns sobe: a verificação não recusa toda membresia', async () => {
+    const grupo = await criarGrupo('nosuperuser nobypassrls');
+    const papel = await criarPapel('nosuperuser nobypassrls');
+    await dono.query(`grant ${escapeIdentifier(grupo)} to ${escapeIdentifier(papel.nome)}`);
+    const aplicacao = await subir(papel.url);
+    const resposta = await request(aplicacao.getHttpServer()).get('/health/ready');
+    expect(resposta.status).toBe(200);
+  });
+
   test('não há pool da API sem a verificação: o criador exportado recusa o dono', async () => {
     await expect(criarPoolVerificado(configuracaoCom(banco.url))).rejects.toThrow('rolsuper');
   });
