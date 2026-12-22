@@ -428,6 +428,16 @@ furada por dentro.
   `POST /clientes/:id/arquivar` e `POST /clientes/:id/desarquivar` (as duas últimas com
   `Autenticada('dono')`).
 
+**Duas coisas herdadas da Task 3, para quem escrever as primeiras rotas autenticadas do sistema:**
+
+1. A declaração de acesso é **presa à função exata** por um `WeakMap`. Decorador que embrulhe o
+   método tem de ficar **abaixo** de `@Autenticada`; por cima, a rota fica sem declaração e responde
+   403. É falha fechada, mas quem não souber perde tempo.
+2. A varredura de rotas pode mostrar **falso verde**: ela lê `prototipo[nome]` e a guarda atende
+   `getHandler()`. Qualquer coisa que faça o Nest atender função diferente da do protótipo — um
+   `bind` no construtor, por exemplo — deixa a rota em 403 com a varredura dizendo que está certa.
+   Se uma rota recusar sem motivo aparente, é o primeiro lugar a olhar.
+
 - [ ] **Passo 1: escrever o teste que falha**
 
 Os treze cenários do DOC-02 §5, transcritos literalmente pela skill `testes-gherkin`. Mais o
