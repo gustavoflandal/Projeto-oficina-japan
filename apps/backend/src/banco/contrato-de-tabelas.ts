@@ -117,8 +117,10 @@ const semRlsDeclarada = (tabela: string): boolean => {
 };
 
 /**
- * A forma estrita, como o PostgreSQL a devolve em pg_policies. `current_setting` com um
- * argumento só: sem contexto de oficina a consulta falha em vez de devolver vazio.
+ * A forma estrita, como o PostgreSQL a devolve em pg_policies: `current_setting` com um argumento
+ * só E o cast para uuid. Sem contexto de oficina a consulta falha em vez de devolver vazio, e são
+ * as duas partes juntas que seguram isso — cada uma cobre um estado de conexão. Ver
+ * docs/05-arquitetura/seguranca-e-multiempresa.md, "De onde vem, de fato, a garantia da RG-001".
  */
 function politicaEstrita(coluna: string): string {
   return `(${coluna} = (current_setting('${VARIAVEL_DE_EMPRESA}'::text))::uuid)`;

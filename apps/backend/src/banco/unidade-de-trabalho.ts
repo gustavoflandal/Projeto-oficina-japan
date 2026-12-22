@@ -43,7 +43,12 @@ export interface RegistroDeAuditoria {
 
 /**
  * Variável de sessão que carrega a oficina da transação. As políticas RLS a leem com
- * current_setting('app.empresa_id'), sem o segundo argumento: variável ausente é erro.
+ * current_setting('app.empresa_id')::uuid: sem o segundo argumento E com o cast.
+ *
+ * "Variável ausente é erro" só vale em conexão que nunca recebeu contexto. Em conexão
+ * reaproveitada do pool a variável volta como texto vazio, sem erro, e quem faz a consulta falhar
+ * é o cast. Os dois são necessários; a tabela medida está em
+ * docs/05-arquitetura/seguranca-e-multiempresa.md, "De onde vem, de fato, a garantia da RG-001".
  */
 export const VARIAVEL_DE_EMPRESA = 'app.empresa_id';
 
