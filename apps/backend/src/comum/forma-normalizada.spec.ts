@@ -22,8 +22,8 @@ describe('normalizarTexto (RN-02-004)', () => {
     expect(normalizarTexto('ぁゖ')).toBe('ァヶ');
   });
 
-  it('mantém hífen e parênteses: só o telefone os descarta', () => {
-    expect(normalizarTexto('(a-b)')).toBe('(A-B)');
+  it('mantém parênteses e separadores: só placa e telefone os descartam', () => {
+    expect(normalizarTexto('(a-b) ユー・リー')).toBe('(A-B)ユー・リー');
   });
 });
 
@@ -33,6 +33,11 @@ describe('normalizarTelefone (RN-02-006)', () => {
     ['(090) 1234-5678', '09012345678'],
     ['（０９０）\u3000１２３４－５６７８', '09012345678'],
     ['+81 90-1234-5678', '+819012345678'],
+    ['090−1234−5678', '09012345678'], // U+2212
+    ['090‐1234‐5678', '09012345678'], // U+2010
+    ['090ー1234ー5678', '09012345678'], // o que o teclado japonês dá ao digitar hífen
+    ['090ｰ1234ｰ5678', '09012345678'],
+    ['090・1234･5678', '09012345678'],
   ])('normaliza %s em %s', (entrada, esperado) => {
     expect(normalizarTelefone(entrada)).toBe(esperado);
   });
@@ -54,12 +59,17 @@ describe('normalizarPlaca (RN-03-003)', () => {
     ['prolongador entre dígitos e espaços', '品川300あ12 ー 34', '品川300あ1234'],
     ['dígito e letra de largura total', '品川\u3000３ａ０あ１２３４', '品川3A0あ1234'],
     ['kana de meia largura', '品川300ｱ1234', '品川300ア1234'],
+    ['sinal de menos U+2212', '品川300あ12−34', '品川300あ1234'],
+    ['hífen U+2010', '品川300あ12‐34', '品川300あ1234'],
+    ['ponto de preenchimento da chapa', '品川 300 あ ・・12', '品川300あ12'],
+    ['três pontos de preenchimento', '品川 300 あ ・・・1', '品川300あ1'],
+    ['ponto de meia largura', '品川 300 あ ･･12', '品川300あ12'],
   ])('%s', (_caso, entrada, esperado) => {
     expect(normalizarPlaca(entrada)).toBe(esperado);
   });
 
-  it('mantém o prolongador que não separa dígitos', () => {
-    expect(normalizarPlaca('ニュー 1')).toBe('ニュー1');
+  it('descarta o prolongador também quando não separa dígitos', () => {
+    expect(normalizarPlaca('品川300あー12')).toBe('品川300あ12');
   });
 });
 
@@ -92,6 +102,10 @@ describe('parecePlacaJaponesa (RN-03-005)', () => {
     ['品川 3A0 さ 1234', true], // letra na classificação
     ['品川 3 あ 1234', true], // classificação de um algarismo
     ['品川\u3000３００\u3000あ\u3000１２－３４', true],
+    ['品川 300 あ ・・12', true], // número preenchido com ponto
+    ['袖ヶ浦 300 さ 12-34', true], // região com katakana no meio
+    ['横浜 300 Y 12-34', true], // letra latina no uso
+    ['横浜 300 ｙ 12-34', true],
     ['品川 3B0 さ 1234', false], // B não está em ACFHKLMPXY
     ['品川 A00 さ 1234', false], // primeiro caractere da classificação é algarismo
     ['品川 3000 さ 1234', false],
@@ -102,6 +116,7 @@ describe('parecePlacaJaponesa (RN-03-005)', () => {
     ['品川 300 ア 1234', false], // katakana
     ['品川 300 あ 12345', false],
     ['300 あ 1234', false], // sem região
+    ['AB 300 あ 1234', false], // letra latina não é região
     ['仮 12345', false],
     ['ABC-1234', false], // placa brasileira
   ])('%s → %s', (entrada, esperado) => {
