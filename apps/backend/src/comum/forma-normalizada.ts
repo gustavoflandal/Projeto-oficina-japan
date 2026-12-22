@@ -58,8 +58,14 @@ export function normalizarPlaca(texto: string): string {
   return normalizarBase(texto).replace(KE_PEQUENO, KE_GRANDE);
 }
 
+/**
+ * RN-02-003: só kana, e com forma normalizada não vazia. Leitura só de separadores (`ー`, `・・`)
+ * passa na classe de caracteres e não é leitura de nada: não tem o que procurar nem por onde
+ * ordenar (RN-02-005). A recusa mora aqui para o chamador não precisar de uma segunda conferência;
+ * leitura aceita por esta função tem forma normalizada para gravar.
+ */
 export function pareceLeitura(texto: string): boolean {
-  return texto.trim() !== '' && SO_KANA.test(texto.normalize('NFC'));
+  return SO_KANA.test(texto.normalize('NFC')) && normalizarTexto(texto) !== '';
 }
 
 /** Serve para avisar, nunca para recusar a placa (RN-03-005). */

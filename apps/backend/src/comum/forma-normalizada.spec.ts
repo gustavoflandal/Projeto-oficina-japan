@@ -96,6 +96,43 @@ describe('pareceLeitura (RN-02-003)', () => {
   ])('%s → %s', (entrada, esperado) => {
     expect(pareceLeitura(entrada)).toBe(esperado);
   });
+
+  /**
+   * RN-02-003: leitura cuja forma normalizada fica vazia não é leitura de nada. A recusa mora na
+   * função: quem a chama não precisa lembrar de uma segunda conferência.
+   */
+  it.each([
+    ['prolongador', 'ー'],
+    ['dois pontos do meio', '・・'],
+    ['prolongador de meia largura', 'ｰ'],
+    ['ponto de meia largura', '･'],
+    ['separadores e espaços', ' ー ・\u3000ｰ '],
+  ])('recusa leitura só de separadores: %s', (_caso, entrada) => {
+    expect(normalizarTexto(entrada)).toBe('');
+    expect(pareceLeitura(entrada)).toBe(false);
+  });
+
+  it('separador junto de kana continua leitura', () => {
+    expect(pareceLeitura('ー・ア')).toBe(true);
+    expect(pareceLeitura('ユー')).toBe(true);
+  });
+
+  /** A promessa que o chamador recebe: leitura aceita tem forma normalizada para gravar e ordenar. */
+  it('toda leitura aceita tem forma normalizada não vazia, caractere a caractere da classe', () => {
+    const faixas: [number, number][] = [
+      [0x3041, 0x3096],
+      [0x3099, 0x309e],
+      [0x30a1, 0x30fe],
+      [0xff65, 0xff9f],
+    ];
+    for (const [inicio, fim] of faixas) {
+      for (let codigo = inicio; codigo <= fim; codigo += 1) {
+        const texto = String.fromCharCode(codigo);
+        if (pareceLeitura(texto)) expect(normalizarTexto(texto), texto).not.toBe('');
+        else expect(normalizarTexto(texto), texto).toBe('');
+      }
+    }
+  });
 });
 
 describe('parecePlacaJaponesa (RN-03-005)', () => {
@@ -192,9 +229,9 @@ describe('entrada que o normalizador não previu', () => {
       false,
     ],
     ['10 000 kanji', longoKanji, longoKanji, longoKanji, longoKanji, false, false],
-    ['só pontos', '・・', '', '', '', true, false],
+    ['só pontos', '・・', '', '', '', false, false],
     ['só hífen', '-', '', '', '', false, false],
-    ['só prolongador', 'ー', '', '', '', true, false],
+    ['só prolongador', 'ー', '', '', '', false, false],
     ['só separadores e espaços', ' \u2015 ・\u3000\u2212 ', '', '', '', false, false],
     ['só parênteses', '()', '()', '', '()', false, false],
   ])('%s', (_caso, entrada, texto, telefone, placa, leitura, placaJaponesa) => {
