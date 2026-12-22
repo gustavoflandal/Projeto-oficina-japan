@@ -388,6 +388,17 @@ kana não existe no PostgreSQL sem extensão.
 Índices: único em `(empresa_id, placa_normalizada)`; de busca em `(empresa_id, nome_normalizado)`,
 `(empresa_id, leitura_normalizada)` e `(empresa_id, telefone_normalizado)`.
 
+**Esta migração também corrige o formato de ID de requisito, apurado na Task 3.** Alargar a
+validação em `comum/erro.ts` não bastou: o formato é conferido em mais dois lugares, e o segundo é
+o banco. `transacao.auditar` com `requisito: 'RN-02-009'` ainda lança, e alargar só a aplicação
+troca recusa limpa por `new row for relation "auditoria" violates check constraint
+"auditoria_requisito_check"` — medido na Task 3. Então a `0004` troca a restrição
+`auditoria_requisito_check` da migração `0002` pelo formato alargado, e a mesma tarefa alarga
+`ehRequisito` em `banco/unidade-de-trabalho.ts:51`, que já está exportado de `erro.ts` com
+`[DEBITO]` no comentário. **A Task 6 cita `RN-02-xxx` em auditoria o tempo todo; sem isto ela
+quebra no banco.** A restrição nova aceita o mesmo que `erro.ts` passou a aceitar: sigla em
+maiúsculas ou exatamente dois algarismos no trecho do meio.
+
 `oficina.cliente` leva `unique (empresa_id, id)`, no molde de `plataforma.usuario`, e
 `oficina.veiculo` referencia `(empresa_id, cliente_id)` contra essa restrição. Chave estrangeira
 só em `cliente_id` deixaria ligar veículo de uma oficina a cliente de outra, que é a RG-001
