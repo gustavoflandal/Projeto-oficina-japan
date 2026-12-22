@@ -81,6 +81,13 @@ function ehJson(requisicao: Request): boolean {
 }
 
 /**
+ * Só espaço e tabulação, que são do formato do cabeçalho. `trim()` tiraria também NBSP e outros
+ * brancos do Unicode, e `\u00a0oficina_sessao` — outro cookie, para o navegador — seguiria para a
+ * API já com o nome da sessão.
+ */
+const semBrancoDeCabecalho = (texto: string): string => texto.replace(/^[ \t]+|[ \t]+$/g, '');
+
+/**
  * O cookie de sessão que o navegador mandou, pronto para seguir à API, ou null. Os outros cookies
  * não seguem. Repetido não vale nenhum: não há como saber qual é o do servidor.
  */
@@ -90,8 +97,8 @@ function cookieDeSessaoDoPedido(requisicao: Request): string | null {
   const valores: string[] = [];
   for (const par of cabecalho.split(';')) {
     const igual = par.indexOf('=');
-    if (igual === -1 || par.slice(0, igual).trim() !== COOKIE_DE_SESSAO) continue;
-    valores.push(par.slice(igual + 1).trim());
+    if (igual === -1 || semBrancoDeCabecalho(par.slice(0, igual)) !== COOKIE_DE_SESSAO) continue;
+    valores.push(semBrancoDeCabecalho(par.slice(igual + 1)));
   }
   const valor = valores[0];
   if (valores.length !== 1 || valor === undefined || !FORMA_DE_TOKEN.test(valor)) return null;

@@ -22,6 +22,13 @@ export const NOME_DO_COOKIE_DE_SESSAO = 'oficina_sessao';
 /** As letras de um token assinado: base64url e ponto. Nada que termine valor ou linha de cookie. */
 const FORMA_DE_TOKEN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)*$/;
 
+/**
+ * O espaço que o formato do cabeçalho `Cookie` admite em volta de um par: espaço e tabulação, e só.
+ * `trim()` não serve aqui: ele também tira NBSP, tabulação vertical e outros brancos do Unicode,
+ * e `\u00a0oficina_sessao` — que para o navegador é OUTRO cookie — viraria a sessão.
+ */
+const semBrancoDeCabecalho = (texto: string): string => texto.replace(/^[ \t]+|[ \t]+$/g, '');
+
 /** O valor do cabeçalho `Set-Cookie`. Lança sem repetir o que recebeu: é credencial. */
 export function montarCookieDeSessao(
   token: string,
@@ -50,7 +57,8 @@ export function montarCookieDeSessao(
  *
  * Nome repetido não vale nenhum: o navegador manda os dois sem dizer de onde cada um veio, e
  * escolher "o primeiro" deixaria quem plantou o segundo escolher a sessão. O nome é comparado
- * inteiro e com a caixa exata.
+ * inteiro e com a caixa exata, tirados só o espaço e a tabulação do formato do cabeçalho: nome com
+ * qualquer outro caractere em volta é outro cookie, e não conta nem como sessão nem como repetição.
  */
 export function lerCookieDeSessao(cabecalho: string | undefined): string | null {
   if (cabecalho === undefined) return null;
@@ -59,9 +67,9 @@ export function lerCookieDeSessao(cabecalho: string | undefined): string | null 
   for (const par of cabecalho.split(';')) {
     const igual = par.indexOf('=');
     if (igual === -1) continue;
-    if (par.slice(0, igual).trim() !== NOME_DO_COOKIE_DE_SESSAO) continue;
+    if (semBrancoDeCabecalho(par.slice(0, igual)) !== NOME_DO_COOKIE_DE_SESSAO) continue;
     vezes += 1;
-    achado = par.slice(igual + 1).trim();
+    achado = semBrancoDeCabecalho(par.slice(igual + 1));
   }
   if (vezes !== 1 || achado === null || !FORMA_DE_TOKEN.test(achado)) return null;
   return achado;

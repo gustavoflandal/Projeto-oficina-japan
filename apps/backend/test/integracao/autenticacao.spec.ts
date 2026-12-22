@@ -11,6 +11,8 @@
  * essa senha que o log não pode mostrar. O log do processo inteiro é capturado na saída padrão.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { Controller, Get, INestApplication, Inject, Module, Post } from '@nestjs/common';
 import type { Response as RespostaHttp } from 'supertest';
 import * as jwt from 'jsonwebtoken';
@@ -24,6 +26,7 @@ import { ErroDeNegocio } from '../../src/comum/erro';
 import { RegistroMascarado } from '../../src/comum/registro';
 import { carregarConfiguracao, segredosDa } from '../../src/config/configuracao';
 import { POOL_BANCO } from '../../src/infra/infra.module';
+import { AutenticacaoService } from '../../src/seguranca/autenticacao.service';
 import { CadastroDeUsuario } from '../../src/seguranca/cadastro-de-usuario';
 import { Autenticada, Contexto, Publica } from '../../src/seguranca/declaracoes';
 import { gerarResumoDaSenha, senhaConfere } from '../../src/seguranca/senha';
@@ -133,6 +136,56 @@ function pedirRenovacao(cabecalhos: Record<string, string> = {}, em = servidor()
   const pedido = request(em).post('/autenticacao/renovar');
   for (const [nome, valor] of Object.entries(cabecalhos)) void pedido.set(nome, valor);
   return pedido.send();
+}
+
+/**
+ * Para o relógio do processo num instante, só o `Date` — temporizadores, banco e rede seguem de
+ * verdade. A API roda neste mesmo processo, então ela e o teste leem o mesmo instante parado, e
+ * "a 1 segundo de vencer" deixa de depender de quanto o pedido demora.
+ */
+async function comRelogioParado<T>(acao: (agora: number) => Promise<T>): Promise<T> {
+  const agora = Math.floor(Date.now() / 1000);
+  vi.useFakeTimers({ toFake: ['Date'], now: agora * 1000 });
+  try {
+    return await acao(agora);
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+/**
+ * Pedido HTTP montado à mão, com os cabeçalhos exatamente como dados — inclusive vazios, que
+ * bibliotecas de cliente costumam descartar.
+ */
+async function pedidoCru(
+  caminho: string,
+  cabecalhos: http.OutgoingHttpHeaders,
+  corpo = '',
+): Promise<{ status: number; corpo: string; cookies: string[] }> {
+  const servidorHttp = servidor() as http.Server;
+  if (!servidorHttp.listening) {
+    await new Promise<void>((pronto) => servidorHttp.listen(0, '127.0.0.1', pronto));
+  }
+  const { port } = servidorHttp.address() as AddressInfo;
+  return new Promise((resolver, rejeitar) => {
+    const pedido = http.request(
+      { host: '127.0.0.1', port, path: caminho, method: 'POST', headers: cabecalhos, agent: false },
+      (resposta) => {
+        let lido = '';
+        resposta.setEncoding('utf8');
+        resposta.on('data', (trecho: string) => (lido += trecho));
+        resposta.on('end', () =>
+          resolver({
+            status: resposta.statusCode ?? 0,
+            corpo: lido,
+            cookies: resposta.headers['set-cookie'] ?? [],
+          }),
+        );
+      },
+    );
+    pedido.on('error', rejeitar);
+    pedido.end(corpo);
+  });
 }
 
 const TETO_DA_SESSAO = 12 * 60 * 60;
@@ -796,6 +849,51 @@ describe('Sessão em cookie (LACUNA-018)', () => {
   });
 });
 
+describe('Cookie com nome quase igual ao da sessão', () => {
+  // Pedido cru, byte a byte: o cliente de teste comum reescreve o caractere antes de mandar, e o
+  // teste passaria sem nunca ter posto o NBSP na frente da API.
+  const CASOS = [
+    ['NBSP na frente do nome', (token: string) => `\u00a0oficina_sessao=${token}`],
+    ['NBSP depois do nome', (token: string) => `oficina_sessao\u00a0=${token}`],
+    ['NBSP na frente do valor', (token: string) => `oficina_sessao=\u00a0${token}`],
+    ['NBSP depois de outro cookie', (token: string) => `tema=1;\u00a0oficina_sessao=${token}`],
+    // Tabulação vertical e avanço de página não chegam por HTTP: o Node recusa o cabeçalho antes.
+    // Estão no teste de unidade de `lerCookieDeSessao`.
+  ] as const;
+
+  test.each(CASOS)(
+    '%s: não é a sessão, em rota protegida nem na renovação',
+    async (_caso, montar) => {
+      const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+      const cabecalhos = { cookie: montar(token), 'content-length': 0 };
+      const protegida = await pedidoCru('/ensaio/protegida', cabecalhos);
+      expect(protegida.status).toBe(401);
+      const renovacao = await pedidoCru('/autenticacao/renovar', cabecalhos);
+      expect(renovacao.status).toBe(401);
+      expect(renovacao.cookies).toEqual([]);
+    },
+  );
+
+  test('o pedido cru chega como foi escrito: o mesmo token no cookie certo abre a rota', async () => {
+    const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    const resposta = await pedidoCru('/ensaio/protegida', {
+      cookie: ` \t${cookieCom(token)}`,
+      'content-length': 0,
+    });
+    expect(resposta.status).toBe(201);
+  });
+
+  test('cookie plantado com nome quase igual não derruba a sessão verdadeira', async () => {
+    const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    const resposta = await pedidoCru('/ensaio/protegida', {
+      cookie: `\u00a0oficina_sessao=plantado.x.y; ${cookieCom(token)}`,
+      'content-length': 0,
+    });
+    expect(resposta.status).toBe(201);
+    expect(JSON.parse(resposta.corpo)).toMatchObject({ empresaId: OFICINA_A });
+  });
+});
+
 describe('Renovação da sessão (LACUNA-017, só a renovação)', () => {
   test('renovar devolve cookie novo e prazo novo', async () => {
     // Emitido há dez minutos: faltam cinco para vencer.
@@ -860,19 +958,45 @@ describe('Renovação da sessão (LACUNA-017, só a renovação)', () => {
   });
 
   test('renovar com cookie expirado é recusado com 401', async () => {
-    // Assinatura certa, usuário que existe: a única coisa errada é o prazo, vencido há 1 s.
-    const vencido = tokenAssinado(usuarioDaA, 901, -1);
-    const resposta = await pedirRenovacao({ Cookie: cookieCom(vencido) });
-    expect(resposta.status).toBe(401);
-    expect(resposta.body).toEqual({
-      codigo: 'SEG_NAO_AUTENTICADO',
-      correlacao: expect.any(String),
+    // Relógio parado: os três pedidos acontecem no mesmo instante, e só o vencimento muda.
+    await comRelogioParado(async () => {
+      // Assinatura certa, usuário que existe: a única coisa errada é o prazo, vencido há 1 s.
+      const vencido = tokenAssinado(usuarioDaA, 901, -1);
+      const resposta = await pedirRenovacao({ Cookie: cookieCom(vencido) });
+      expect(resposta.status).toBe(401);
+      expect(resposta.body).toEqual({
+        codigo: 'SEG_NAO_AUTENTICADO',
+        correlacao: expect.any(String),
+      });
+      expect(cookiesDa(resposta)).toEqual([]);
+      // No segundo exato do vencimento já não vale: o prazo é o primeiro instante fora.
+      const noInstante = await pedirRenovacao({
+        Cookie: cookieCom(tokenAssinado(usuarioDaA, 900, 0)),
+      });
+      expect(noInstante.status).toBe(401);
+      // O mesmo token a 1 s de vencer renova: quem recusou acima foi o vencimento.
+      const vigente = await pedirRenovacao({
+        Cookie: cookieCom(tokenAssinado(usuarioDaA, 899, 1)),
+      });
+      expect(vigente.status).toBe(200);
+      tokenNoCookie(vigente);
     });
-    expect(cookiesDa(resposta)).toEqual([]);
-    // O mesmo token, ainda dentro do prazo, renova: quem recusou acima foi o vencimento.
-    const vigente = await pedirRenovacao({ Cookie: cookieCom(tokenAssinado(usuarioDaA, 899, 1)) });
-    expect(vigente.status).toBe(200);
-    tokenNoCookie(vigente);
+  });
+
+  test('o relógio parado está parado de verdade: 1,5 s reais depois, o token de 1 s ainda vale', async () => {
+    // É o que tira o acaso dos testes de vencimento acima e abaixo. Se o relógio da API andasse
+    // durante a espera, este token estaria vencido e a resposta seria 401.
+    await comRelogioParado(async () => {
+      const aUmSegundo = tokenAssinado(usuarioDaA, 899, 1);
+      await new Promise((pronto) => setTimeout(pronto, 1500));
+      expect((await chamarRotaProtegida({ token: aUmSegundo })).status).toBe(201);
+      const renovacao = await pedirRenovacao({ Cookie: cookieCom(aUmSegundo) });
+      expect(renovacao.status).toBe(200);
+      tokenNoCookie(renovacao);
+    });
+    // Solto o relógio, o mesmo token — assinado há mais de 1,5 s — está vencido.
+    const depois = tokenAssinado(usuarioDaA, 901, -1);
+    expect((await chamarRotaProtegida({ token: depois })).status).toBe(401);
   });
 
   test('cookie com assinatura de outro segredo não renova', async () => {
@@ -1041,6 +1165,127 @@ describe('Teto absoluto da sessão: 12 horas contadas da entrada (ADR-0021)', ()
     const adiantado = tokenAssinado(usuarioDaA, 0, 300, -3600);
     expect((await chamarRotaProtegida({ token: adiantado })).status).toBe(401);
     expect((await pedirRenovacao({ Cookie: cookieCom(adiantado) })).status).toBe(401);
+  });
+});
+
+describe('Tipo de conteúdo da entrada: só JSON, também direto na API (ADR-0021)', () => {
+  const credenciais = () => ({ email: EMAIL_DA_A, senha: SENHA_DA_A });
+  const TIPO_NAO_ACEITO = { codigo: 'API_TIPO_NAO_ACEITO', correlacao: expect.any(String) };
+
+  /** Credenciais certas em toda linha: se o tipo não fosse conferido, cada uma abriria sessão. */
+  const RECUSADOS: ReadonlyArray<readonly [string, string | undefined, () => string]> = [
+    [
+      'formulário comum',
+      'application/x-www-form-urlencoded',
+      () => new URLSearchParams(credenciais()).toString(),
+    ],
+    ['JSON dito como texto', 'text/plain', () => JSON.stringify(credenciais())],
+    [
+      'JSON dito como texto com charset',
+      'text/plain; charset=utf-8',
+      () => JSON.stringify(credenciais()),
+    ],
+    [
+      'formulário com arquivo',
+      'multipart/form-data; boundary=x',
+      () => '--x\r\ncontent-disposition: form-data; name="email"\r\n\r\na\r\n--x--\r\n',
+    ],
+    ['JSON com sufixo no tipo', 'application/jsonx', () => JSON.stringify(credenciais())],
+    ['JSON de outra família', 'application/vnd.api+json', () => JSON.stringify(credenciais())],
+    ['JSON só no parâmetro', 'text/plain; application/json', () => JSON.stringify(credenciais())],
+    ['sem tipo nenhum', undefined, () => JSON.stringify(credenciais())],
+    ['tipo vazio', '', () => JSON.stringify(credenciais())],
+  ];
+
+  test.each(RECUSADOS)(
+    '%s é recusado com 415, sem Origin e sem trabalho nenhum',
+    async (_caso, tipo, montar) => {
+      const leitura = vi.spyOn(aplicacao.get(LeituraDeAutenticacao), 'porEmail');
+      const servico = vi.spyOn(aplicacao.get(AutenticacaoService), 'entrar');
+      try {
+        const corpo = montar();
+        const resposta = await pedidoCru(
+          '/autenticacao/entrar',
+          {
+            ...(tipo === undefined ? {} : { 'content-type': tipo }),
+            'content-length': Buffer.byteLength(corpo),
+          },
+          corpo,
+        );
+        expect(resposta.status).toBe(415);
+        expect(JSON.parse(resposta.corpo)).toEqual(TIPO_NAO_ACEITO);
+        expect(resposta.cookies).toEqual([]);
+        expect(servico).not.toHaveBeenCalled();
+        expect(leitura).not.toHaveBeenCalled();
+      } finally {
+        leitura.mockRestore();
+        servico.mockRestore();
+      }
+    },
+  );
+
+  test.each([
+    'application/json',
+    'application/json; charset=utf-8',
+    'Application/JSON',
+    'application/json ;charset=utf-8',
+  ])('%s segue: abre sessão', async (tipo) => {
+    const corpo = JSON.stringify(credenciais());
+    const resposta = await pedidoCru(
+      '/autenticacao/entrar',
+      { 'content-type': tipo, 'content-length': Buffer.byteLength(corpo) },
+      corpo,
+    );
+    expect(resposta.status).toBe(200);
+    expect(resposta.cookies).toHaveLength(1);
+    tokensEmitidos.push(/^oficina_sessao=([^;]+);/.exec(resposta.cookies[0]!)![1]!);
+  });
+
+  test('a renovação não tem corpo e não exige tipo de conteúdo', async () => {
+    const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    const resposta = await pedidoCru('/autenticacao/renovar', {
+      cookie: cookieCom(token),
+      'content-length': 0,
+    });
+    expect(resposta.status).toBe(200);
+    tokensEmitidos.push(/^oficina_sessao=([^;]+);/.exec(resposta.cookies[0]!)![1]!);
+  });
+});
+
+describe('Origin vazio: o comportamento de hoje, preso para que mudá-lo seja decisão', () => {
+  // Pedido cru: cliente de teste comum descarta cabeçalho vazio antes de mandar.
+  const comOrigem = async (origem: string, caminho: string, cookie?: string) => {
+    const corpo = caminho.endsWith('entrar')
+      ? JSON.stringify({ email: EMAIL_DA_A, senha: SENHA_DA_A })
+      : '';
+    return pedidoCru(
+      caminho,
+      {
+        origin: origem,
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(corpo),
+        ...(cookie === undefined ? {} : { cookie }),
+      },
+      corpo,
+    );
+  };
+
+  test.each([
+    ['vazio', ''],
+    ['só espaços', '   '],
+  ])('Origin %s em entrar e em renovar', async (_caso, origem) => {
+    const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    const entrada = await comOrigem(origem, '/autenticacao/entrar');
+    const renovacao = await comOrigem(origem, '/autenticacao/renovar', cookieCom(token));
+    // Recusado, e não tratado como ausente: para a guarda, cabeçalho presente que não é a origem
+    // do sistema é outra origem. (Só há 403 se o cabeçalho chegou: sem Origin, os dois são 200.)
+    expect({ entrar: entrada.status, renovar: renovacao.status }).toEqual({
+      entrar: 403,
+      renovar: 403,
+    });
+    expect(JSON.parse(entrada.corpo)).toMatchObject({ codigo: 'SEG_ORIGEM_RECUSADA' });
+    expect(JSON.parse(renovacao.corpo)).toMatchObject({ codigo: 'SEG_ORIGEM_RECUSADA' });
+    expect([...entrada.cookies, ...renovacao.cookies]).toEqual([]);
   });
 });
 
@@ -1242,14 +1487,19 @@ describe('Guarda de acesso', () => {
   });
 
   test('token expirado é recusado', async () => {
-    // Tudo certo menos o prazo, vencido há 1 s.
-    const resposta = await chamarRotaProtegida({ token: tokenAssinado(usuarioDaA, 901, -1) });
-    expect(resposta.status).toBe(401);
-    expect((resposta.body as { codigo: string }).codigo).toBe('SEG_NAO_AUTENTICADO');
-    // O mesmo token a 1 s de vencer abre: quem recusou acima foi o vencimento.
-    expect((await chamarRotaProtegida({ token: tokenAssinado(usuarioDaA, 899, 1) })).status).toBe(
-      201,
-    );
+    // Relógio parado: os três pedidos acontecem no mesmo instante, e só o vencimento muda.
+    await comRelogioParado(async () => {
+      // Tudo certo menos o prazo, vencido há 1 s.
+      const resposta = await chamarRotaProtegida({ token: tokenAssinado(usuarioDaA, 901, -1) });
+      expect(resposta.status).toBe(401);
+      expect((resposta.body as { codigo: string }).codigo).toBe('SEG_NAO_AUTENTICADO');
+      // No segundo exato do vencimento também.
+      const noInstante = await chamarRotaProtegida({ token: tokenAssinado(usuarioDaA, 900, 0) });
+      expect(noInstante.status).toBe(401);
+      // O mesmo token a 1 s de vencer abre: quem recusou acima foi o vencimento.
+      const vigente = await chamarRotaProtegida({ token: tokenAssinado(usuarioDaA, 899, 1) });
+      expect(vigente.status).toBe(201);
+    });
   });
 
   test.each([

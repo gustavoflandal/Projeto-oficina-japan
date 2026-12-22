@@ -8,8 +8,9 @@ import {
   Post,
   Req,
   Res,
+  UnsupportedMediaTypeException,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { ErroDeNegocio } from '../comum/erro';
 import { CONFIGURACAO, Configuracao } from '../config/configuracao';
@@ -32,6 +33,18 @@ const entrada = z.strictObject({
   senha: z.string().min(1).max(200),
 });
 
+/**
+ * ADR-0021: a entrada só aceita `application/json`. Formulário de outra página só consegue mandar
+ * os três tipos simples; sem esta recusa a API os aceitaria — o Express lê `urlencoded` por conta
+ * própria — e a exigência valeria só no repasse do frontend. Comparação pelo tipo inteiro: o que
+ * vem depois do `;` é parâmetro e não conta.
+ */
+function ehJson(requisicao: Request): boolean {
+  const tipo = requisicao.headers['content-type'];
+  if (tipo === undefined) return false;
+  return tipo.split(';')[0]!.trim().toLowerCase() === 'application/json';
+}
+
 @Controller('autenticacao')
 export class AutenticacaoController {
   constructor(
@@ -47,9 +60,12 @@ export class AutenticacaoController {
   @HttpCode(200)
   @Publica('Entrada no sistema com email e senha: é aqui que o token nasce')
   async entrar(
+    @Req() requisicao: Request,
     @Body() corpo: unknown,
     @Res({ passthrough: true }) resposta: Response,
   ): Promise<SessaoAberta> {
+    // Antes de olhar o corpo: o que não é JSON não chega nem a ser conferido como entrada.
+    if (!ehJson(requisicao)) throw new UnsupportedMediaTypeException();
     const lido = entrada.safeParse(corpo);
     // Sem detalhe do zod na exceção: ele repete o valor recebido, e o valor pode ser a senha.
     if (!lido.success) throw new BadRequestException();

@@ -77,6 +77,36 @@ describe('Cookie de sessão', () => {
       expect(lerCookieDeSessao(cabecalho)).toBeNull();
     });
 
+    test('espaço e tabulação em volta do par são do formato do cabeçalho, e só eles', () => {
+      expect(lerCookieDeSessao(`tema=escuro;  oficina_sessao=${TOKEN}`)).toBe(TOKEN);
+      expect(lerCookieDeSessao(`tema=escuro;\toficina_sessao=${TOKEN} `)).toBe(TOKEN);
+    });
+
+    test.each([
+      ['espaço não separável (NBSP)', '\u00a0'],
+      ['tabulação vertical', '\u000b'],
+      ['avanço de página', '\u000c'],
+      ['próxima linha (NEL)', '\u0085'],
+      ['espaço de largura total', '\u3000'],
+      ['marca de ordem de bytes', '\ufeff'],
+    ])('nome com %s na frente ou atrás é OUTRO cookie: não é a sessão', (_caso, caractere) => {
+      // Para o navegador, `\u00a0oficina_sessao` é um nome diferente: um endereço vizinho consegue
+      // gravá-lo sem esbarrar no cookie verdadeiro, nem num futuro prefixo `__Host-`. Aparar esses
+      // caracteres faria o cookie plantado valer como sessão.
+      expect(lerCookieDeSessao(`${caractere}oficina_sessao=${TOKEN}`)).toBeNull();
+      expect(lerCookieDeSessao(`oficina_sessao${caractere}=${TOKEN}`)).toBeNull();
+      expect(lerCookieDeSessao(`tema=escuro; ${caractere}oficina_sessao=${TOKEN}`)).toBeNull();
+      // Nem em volta do valor: o valor é o token, inteiro, ou não é nada.
+      expect(lerCookieDeSessao(`oficina_sessao=${caractere}${TOKEN}`)).toBeNull();
+      expect(lerCookieDeSessao(`oficina_sessao=${TOKEN}${caractere}`)).toBeNull();
+    });
+
+    test('o cookie plantado com nome parecido não derruba nem substitui o verdadeiro', () => {
+      expect(lerCookieDeSessao(`\u00a0oficina_sessao=plantado.x.y; oficina_sessao=${TOKEN}`)).toBe(
+        TOKEN,
+      );
+    });
+
     test('cookie de sessão repetido não vale nenhum: não há como saber qual é o do servidor', () => {
       // Um endereço vizinho no mesmo domínio consegue plantar um cookie com o mesmo nome. Escolher
       // "o primeiro" seria deixar quem plantou escolher a sessão.

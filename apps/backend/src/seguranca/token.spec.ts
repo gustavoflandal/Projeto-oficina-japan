@@ -175,11 +175,23 @@ describe('Renovação com teto absoluto da sessão (ADR-0021)', () => {
     expect(renovarTokenDeAcesso(velho, SEGREDO, DOZE_HORAS)).toBeNull();
     // No segundo exato do teto também: o teto é o primeiro instante fora.
     expect(renovarTokenDeAcesso(daSessaoIniciadaHa(DOZE_HORAS), SEGREDO, DOZE_HORAS)).toBeNull();
-    // Um segundo antes, renova — por um segundo.
-    const noFim = renovarTokenDeAcesso(daSessaoIniciadaHa(DOZE_HORAS - 1), SEGREDO, DOZE_HORAS);
+    // Um segundo antes, renova — por um segundo. O relógio é o do teste, parado: com o relógio de
+    // verdade, a virada do segundo entre assinar e renovar decidiria o resultado.
+    const instante = agora();
+    const noUltimoSegundo = jwt.sign(
+      {
+        emp: acesso.empresaId,
+        ini: instante - (DOZE_HORAS - 1),
+        iat: instante - 60,
+        exp: instante + 300,
+      },
+      SEGREDO,
+      { subject: acesso.usuarioId, issuer: 'oficina' },
+    );
+    const noFim = renovarTokenDeAcesso(noUltimoSegundo, SEGREDO, DOZE_HORAS, instante);
     expect(noFim).not.toBeNull();
-    expect(noFim!.expiraEmSegundos).toBeLessThanOrEqual(1);
-    expect(noFim!.expiraEmSegundos).toBeGreaterThan(0);
+    expect(noFim!.expiraEmSegundos).toBe(1);
+    expect(renovarTokenDeAcesso(noUltimoSegundo, SEGREDO, DOZE_HORAS, instante + 1)).toBeNull();
   });
 
   it('perto do teto o token renovado vence NO teto, não quinze minutos depois', () => {

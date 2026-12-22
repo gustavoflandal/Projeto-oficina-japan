@@ -229,6 +229,26 @@ describe('repasse da entrada para a API', () => {
         },
       );
 
+      test.each([
+        ['vazio', ''],
+        ['só espaços', '   '],
+      ])(
+        'Origin %s é recusado com 403: cabeçalho presente que não é a origem do sistema',
+        async (_caso, origem) => {
+          // Comportamento de hoje, preso: tratar vazio como ausente passa a ser decisão explícita.
+          const { requisicao } = pedidoCom({}, caminho);
+          const ler = requisicao.headers.get.bind(requisicao.headers);
+          // O construtor de Headers apara o valor; o servidor HTTP entrega o vazio como veio.
+          vi.spyOn(requisicao.headers, 'get').mockImplementation((nome) =>
+            nome.toLowerCase() === 'origin' ? origem.trim() : ler(nome),
+          );
+          const buscar = vi.fn();
+          const resposta = await repassar(requisicao, { apiUrl, origemPublica, buscar });
+          expect(resposta.status).toBe(403);
+          expect(buscar).not.toHaveBeenCalled();
+        },
+      );
+
       test('Origin certo não salva Sec-Fetch-Site de outro sítio, nem o contrário', async () => {
         await recusado({ origin: origemPublica, 'sec-fetch-site': 'cross-site' });
         await recusado({
@@ -353,6 +373,10 @@ describe('repasse da entrada para a API', () => {
       ['com o cookie de sessão vazio', 'oficina_sessao='],
       ['com o cookie de sessão repetido', `oficina_sessao=${TOKEN}; oficina_sessao=${TOKEN}`],
       ['com valor que não tem forma de token', 'oficina_sessao=a b'],
+      ['com NBSP na frente do nome', `\u00a0oficina_sessao=${TOKEN}`],
+      ['com NBSP depois do nome', `oficina_sessao\u00a0=${TOKEN}`],
+      ['com NBSP na frente do valor', `oficina_sessao=\u00a0${TOKEN}`],
+      ['com tabulação vertical na frente do nome', `tema=1; \u000boficina_sessao=${TOKEN}`],
     ])('pedido %s é 401 sem chamar a API: não há sessão para renovar', async (_caso, cookie) => {
       const buscar = vi.fn();
       const resposta = await repassarRenovacao(pedidoDeRenovacao(cookie), {
