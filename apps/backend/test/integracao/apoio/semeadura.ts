@@ -1,0 +1,26 @@
+/**
+ * Semeadura das tabelas reais, feita por papel que ignora RLS (superusuário do teste): prepara
+ * as oficinas por fora do mecanismo que o teste afirma.
+ */
+import type { Pool } from 'pg';
+
+/** Resumo com o formato do argon2id. Não é senha de ninguém. */
+export const HASH_DE_TESTE =
+  '$argon2id$v=19$m=65536,t=3,p=4$c2FsZGV0ZXN0ZQ$aGFzaGRldGVzdGVkZXRlc3RlZGV0ZXN0ZQ';
+
+export interface OficinaDeTeste {
+  readonly id: string;
+  readonly nome: string;
+  readonly idiomaPadrao?: 'pt-BR' | 'ja';
+}
+
+/** Parâmetros do catálogo de parâmetros: 10 %, 外税, truncar, janelas de 90, 60 e 30 dias. */
+export async function semearOficina(pool: Pool, oficina: OficinaDeTeste): Promise<void> {
+  await pool.query(
+    `insert into plataforma.empresa
+       (id, nome, taxa_hora_iene, imposto_pontos_base, imposto_modo, imposto_arredondamento,
+        idioma_padrao, shaken_janelas_dias)
+     values ($1, $2, 8800, 1000, 'SOTOZEI', 'TRUNCAR', $3, '{90,60,30}')`,
+    [oficina.id, oficina.nome, oficina.idiomaPadrao ?? 'pt-BR'],
+  );
+}

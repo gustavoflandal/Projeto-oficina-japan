@@ -2,6 +2,7 @@ import {
   carregarConfiguracao,
   carregarConfiguracaoDeMigracao,
   ErroDeConfiguracao,
+  segredosDa,
 } from './configuracao';
 
 const semTz = {
@@ -159,5 +160,18 @@ describe('Separação entre a API e o migrador', () => {
 
   test.each([undefined, 'America/Sao_Paulo'])('a migração rejeita o fuso %s', (TZ) => {
     expect(() => carregarConfiguracaoDeMigracao({ ...valido, TZ })).toThrow(/TZ/);
+  });
+});
+
+describe('Segredos do processo, para a máscara do log (RG-015)', () => {
+  const base = { porta: 3100, segredoDoToken: 's'.repeat(32), ambiente: 'local' as const };
+
+  it('lista o segredo do token e a senha do banco, como veio e decodificada', () => {
+    const segredos = segredosDa({ ...base, bancoUrl: 'postgres://app:p%40ss%2Fw0rd@db:5432/x' });
+    expect(segredos).toEqual(['s'.repeat(32), 'p%40ss%2Fw0rd', 'p@ss/w0rd']);
+  });
+
+  it('endereço sem senha não põe texto vazio na lista', () => {
+    expect(segredosDa({ ...base, bancoUrl: 'postgres://app@db:5432/x' })).toEqual(['s'.repeat(32)]);
   });
 });

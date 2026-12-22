@@ -128,3 +128,14 @@ export function carregarConfiguracaoDeMigracao(fonte: NodeJS.ProcessEnv): Config
     workerSenha: lido.OFICINA_WORKER_SENHA,
   });
 }
+
+/**
+ * Os valores do processo que não podem aparecer em log em hipótese alguma (RG-015): o segredo do
+ * token e a senha do endereço do banco, como veio e decodificada.
+ */
+export function segredosDa(configuracao: Configuracao): string[] {
+  const senhaDoBanco = new URL(configuracao.bancoUrl).password;
+  return [configuracao.segredoDoToken, senhaDoBanco, decodeURIComponent(senhaDoBanco)].filter(
+    (segredo) => segredo !== '',
+  );
+}

@@ -1,20 +1,33 @@
 /**
  * Migrador do banco. Roda com o usuário dono do banco, nunca com oficina_app ou oficina_worker.
- * Não exige superusuário (serviço gerenciado não dá): basta ser dono do banco e ter CREATEROLE.
+ * Não exige superusuário (serviço gerenciado não dá). O usuário de BANCO_URL_MIGRACAO precisa:
+ *
+ * - ser dono do banco;
+ * - ter o atributo CREATEROLE;
+ * - se oficina_app ou oficina_worker já existirem e não tiverem sido criados por ele, ter
+ *   ADMIN OPTION sobre eles (`GRANT oficina_app TO <usuário> WITH ADMIN OPTION`, dado por um
+ *   administrador). No PostgreSQL 16, CREATEROLE sozinho só altera papel que o próprio usuário
+ *   criou. Sem isso o migrador para, nomeando o papel.
  *
  * 1. Garante os papéis de conexão oficina_app (API) e oficina_worker (tarefas em segundo plano):
- *    sem superusuário e sem BYPASSRLS, para que a RLS valha para eles (RG-001).
+ *    sem superusuário e sem BYPASSRLS, para que a RLS valha para eles (RG-001). A senha vai ao
+ *    servidor já como verificador SCRAM-SHA-256, nunca em claro (RG-015).
  * 2. Aplica as migrações pendentes, uma transação por arquivo.
  *    Os dois passos correm sob a mesma trava consultiva, um de cada vez.
  * 3. Recusa seguir se uma migração já aplicada foi alterada: migração só anda para frente.
  *
  * O processo lê o ambiente uma única vez, por carregarConfiguracaoDeMigracao, antes de qualquer
  * operação. É ela que exige JST (RG-004) e nomeia a variável ausente.
+ *
+ * [DEBITO: migração que sumiu da pasta, ou arquivo novo com versão menor que a última aplicada,
+ *  passa em silêncio: o migrador só compara o que está na pasta com o que está registrado —
+ *  sessão-alvo: antes da primeira implantação]
  */
 import { join } from 'node:path';
 import { escapeIdentifier, escapeLiteral, Pool, PoolClient } from 'pg';
 import { carregarConfiguracaoDeMigracao } from '../config/configuracao';
 import { lerMigracoes, Migracao } from './migracoes';
+import { verificadorScram } from './verificador-scram';
 
 export const PAPEIS_DE_CONEXAO = ['oficina_app', 'oficina_worker'] as const;
 const TRAVA_MIGRACAO = 4_712_026; // identificador fixo da trava consultiva do migrador
@@ -82,35 +95,78 @@ async function tirarPrivilegiosIndevidos(
 }
 
 /**
+ * Falha ao criar ou alterar um papel, com o papel e a causa provável. O PostgreSQL diz só
+ * "permission denied to alter role", sem dizer qual; a mensagem dele não repete o comando.
+ */
+function falhaNoPapel(acao: string, papel: string, causaProvavel: string, erro: unknown): Error {
+  return new Error(
+    `Não foi possível ${acao} ${papel}: ${(erro as Error).message}. Causa provável: ${causaProvavel}`,
+  );
+}
+
+/**
  * Cria cada papel recebido ou, se já existe, redefine a senha e tira privilégio indevido: sempre
  * com login, sem superusuário e sem BYPASSRLS. Papel é objeto do cluster, não do banco: chamar
  * isto altera o papel para todos os bancos. Por isso recebe a lista de papéis, e os testes passam
  * descartáveis.
+ *
+ * RG-015 [INVIOLÁVEL]: a senha não vai em claro em comando nenhum. O servidor grava no log o
+ * comando que falha, e o log de um banco gerenciado fica no painel do provedor. Vai o verificador
+ * SCRAM-SHA-256, que o PostgreSQL guarda como veio.
  */
 export async function garantirPapeis(pool: Pool, senhas: SenhasDosPapeis): Promise<void> {
+  // Tudo é conferido e calculado antes de abrir conexão: senha ruim não deixa papel pela metade.
+  const verificadores = new Map<string, string>();
   for (const [papel, senha] of Object.entries(senhas)) {
     if (senha.length < TAMANHO_MINIMO_SENHA) {
       throw new Error(
         `A senha de ${papel} precisa ter ao menos ${TAMANHO_MINIMO_SENHA} caracteres`,
       );
     }
+    try {
+      verificadores.set(papel, verificadorScram(senha));
+    } catch (erro) {
+      throw new Error(`A senha de ${papel} não serve: ${(erro as Error).message}`);
+    }
   }
   await sobTrava(pool, async (cliente) => {
-    for (const [papel, senha] of Object.entries(senhas)) {
+    for (const [papel, verificador] of verificadores) {
+      const senhaCifrada = escapeLiteral(verificador);
       const existente = await cliente.query<AtributosDoPapel>(
         `select ${PRIVILEGIOS_INDEVIDOS.map(([coluna]) => coluna).join(', ')} from pg_roles where rolname = $1`,
         [papel],
       );
       if (existente.rowCount === 0) {
-        await cliente.query(
-          `create role ${escapeIdentifier(papel)} login nosuperuser nobypassrls nocreatedb nocreaterole noreplication inherit password ${escapeLiteral(senha)}`,
-        );
+        try {
+          await cliente.query(
+            `create role ${escapeIdentifier(papel)} login nosuperuser nobypassrls nocreatedb nocreaterole noreplication inherit password ${senhaCifrada}`,
+          );
+        } catch (erro) {
+          throw falhaNoPapel(
+            'criar o papel',
+            papel,
+            'o usuário de BANCO_URL_MIGRACAO não tem o atributo CREATEROLE.',
+            erro,
+          );
+        }
         continue;
       }
       await tirarPrivilegiosIndevidos(cliente, papel, existente.rows[0]);
-      await cliente.query(
-        `alter role ${escapeIdentifier(papel)} login inherit password ${escapeLiteral(senha)}`,
-      );
+      try {
+        await cliente.query(
+          `alter role ${escapeIdentifier(papel)} login inherit password ${senhaCifrada}`,
+        );
+      } catch (erro) {
+        throw falhaNoPapel(
+          'redefinir a senha do papel',
+          papel,
+          'o papel já existia e o usuário de BANCO_URL_MIGRACAO não tem CREATEROLE ou não tem ' +
+            'ADMIN OPTION sobre ele. No PostgreSQL 16, CREATEROLE só altera papel que o próprio ' +
+            `usuário criou. Peça a um administrador: GRANT ${escapeIdentifier(papel)} TO ` +
+            '<usuário do migrador> WITH ADMIN OPTION.',
+          erro,
+        );
+      }
     }
   });
 }

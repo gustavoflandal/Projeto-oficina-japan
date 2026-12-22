@@ -98,3 +98,8 @@ pulado. No Windows, use PowerShell 7 (ou Git Bash) e `curl.exe`.
 10. Remover, mover ou renomear arquivo fora do escopo sem confirmação.
 11. Marcar como aceita uma decisão que o dono do projeto não afirmou.
 12. Rebaixar pendência a "não crítica" para encerrar uma sessão.
+13. Consulta de dado de oficina por instrução preparada com nome, ou por função PL/pgSQL chamada
+    sem contexto de oficina. Nos dois casos o PostgreSQL guarda o plano na conexão; reexecutado
+    sem contexto, o plano guardado pode devolver **zero linhas sem erro**, em vez de falhar —
+    justamente o erro que a RG-001 quer ver. Consulta de dado de oficina vai sempre como texto,
+    sem nome, dentro da unidade de trabalho.

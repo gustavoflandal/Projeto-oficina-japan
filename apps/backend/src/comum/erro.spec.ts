@@ -48,6 +48,34 @@ describe('Formato de erro da API', () => {
     );
   });
 
+  it.each([
+    ['corpo acima do teto', 'entity.too.large', 413, 'API_CORPO_GRANDE_DEMAIS'],
+    ['parâmetros demais', 'parameters.too.many', 413, 'API_CORPO_GRANDE_DEMAIS'],
+    ['codificação não aceita', 'encoding.unsupported', 415, 'API_TIPO_NAO_ACEITO'],
+    ['conjunto de caracteres não aceito', 'charset.unsupported', 415, 'API_TIPO_NAO_ACEITO'],
+    ['pedido interrompido', 'request.aborted', 400, 'API_DADO_INVALIDO'],
+    ['tamanho declarado diferente do enviado', 'request.size.invalid', 400, 'API_DADO_INVALIDO'],
+  ])(
+    'erro do leitor de corpo (%s) é recusa ao cliente, não erro interno',
+    (_caso, type, status, codigo) => {
+      // O leitor de corpo do Express não lança HttpException: lança Error com `type`.
+      const erro = Object.assign(new Error('request entity too large'), { type, status: 599 });
+      expect(montarErro(erro, 'abcdef12')).toEqual({
+        status,
+        corpo: { codigo, correlacao: 'abcdef12' },
+      });
+    },
+  );
+
+  it('erro qualquer que traga `status` ou `type` desconhecido continua sendo erro interno', () => {
+    // A situação não é lida do erro: um erro do driver com status=200 não vira resposta 200.
+    const comStatus = Object.assign(new Error('x'), { status: 200, expose: true });
+    const comTipo = Object.assign(new Error('x'), { type: 'entity.verify.failed', status: 403 });
+    expect(montarErro(comStatus, 'abcdef12').status).toBe(500);
+    expect(montarErro(comTipo, 'abcdef12').status).toBe(500);
+    expect(montarErro({ type: 'entity.too.large' }, 'abcdef12').status).toBe(500);
+  });
+
   it('RG-008: o corpo não leva texto de interface, só código para o i18n traduzir', () => {
     const corpos = [
       montarErro(new NotFoundException('Texto fixo em português'), 'abcdef12').corpo,
@@ -72,7 +100,7 @@ describe('Formato de erro da API', () => {
 });
 
 /** Passa a exceção pelo filtro, dentro de uma correlação, e devolve o que saiu. */
-function filtrar(excecao: unknown, correlacao = 'abcdef12') {
+function filtrar(excecao: unknown, correlacao = 'abcdef12', segredos: readonly string[] = []) {
   const enviado: { status?: number; corpo?: unknown } = {};
   const resposta = {
     status(status: number) {
@@ -82,7 +110,7 @@ function filtrar(excecao: unknown, correlacao = 'abcdef12') {
   };
   const host = { switchToHttp: () => ({ getResponse: () => resposta }) };
   executarComCorrelacao(correlacao, () =>
-    new FiltroDeErro().catch(excecao, host as unknown as ArgumentsHost),
+    new FiltroDeErro(segredos).catch(excecao, host as unknown as ArgumentsHost),
   );
   return enviado;
 }
@@ -122,5 +150,46 @@ describe('Registro dos erros', () => {
       'status=500 codigo=API_ERRO_INTERNO correlacao=abcdef12: quebrou',
       excecao.stack,
     );
+  });
+
+  describe('RG-015: credencial nunca chega ao log, nem em erro não tratado', () => {
+    const RESUMO = '$argon2id$v=19$m=65536,t=3,p=4$c2FsZGV0ZXN0ZQ$aGFzaGRldGVzdGVkZXRlc3Rl';
+    const TOKEN =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJlbXAiOiJhIiwic3ViIjoiYiJ9.c2lnbmF0dXJlLWRlLXRlc3Rl';
+
+    /** Tudo o que o filtro mandou ao registro, mensagem e pilha, num texto só. */
+    const registradoComoErro = (): string => falhas.mock.calls.flat().map(String).join('\n');
+
+    it('falha de conexão do banco: o endereço com a senha não vai para a mensagem nem para a pilha', () => {
+      const excecao = new Error(
+        'connect ECONNREFUSED postgres://oficina_app:S3nhaDoBanco@db.interno:5432/oficina',
+      );
+      expect(excecao.stack).toContain('S3nhaDoBanco');
+      const { corpo } = filtrar(excecao);
+      expect(JSON.stringify(corpo)).not.toContain('S3nhaDoBanco');
+      expect(registradoComoErro()).not.toContain('S3nhaDoBanco');
+      expect(registradoComoErro()).toContain('ECONNREFUSED');
+      expect(registradoComoErro()).toContain('correlacao=abcdef12');
+    });
+
+    it('resumo de senha e token na mensagem de erro não vão para o log', () => {
+      filtrar(new Error(`linha (${RESUMO}) recusada; cabecalho Bearer ${TOKEN}`));
+      expect(registradoComoErro()).not.toContain('$argon2');
+      expect(registradoComoErro()).not.toContain('aGFzaGRldGVzdGVkZXRlc3Rl');
+      expect(registradoComoErro()).not.toContain('eyJ');
+    });
+
+    it('segredo conhecido do processo some mesmo sem formato reconhecível', () => {
+      filtrar(new Error('algo citou 9f8e7d6c5b4a39281706 no meio'), 'abcdef12', [
+        '9f8e7d6c5b4a39281706',
+      ]);
+      expect(registradoComoErro()).not.toContain('9f8e7d6c5b4a39281706');
+      expect(registradoComoErro()).toContain('algo citou');
+    });
+
+    it('valor lançado que não é Error também passa pela máscara', () => {
+      filtrar('senha=Segredo123');
+      expect(registradoComoErro()).not.toContain('Segredo123');
+    });
   });
 });

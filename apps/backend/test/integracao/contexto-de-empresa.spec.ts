@@ -2,7 +2,8 @@
  * Isolamento entre oficinas (RG-001 [INVIOLÁVEL]) — focos de revisão 1 e 2 do plano da fundação.
  *
  * PostgreSQL real. A tabela de ensaio é criada aqui, no schema `ensaio`, e some com o banco do
- * teste: esta bateria não depende das tabelas de negócio (migração 0002).
+ * teste. A auditoria é a tabela real, `plataforma.auditoria`, criada pela migração 0002. O
+ * isolamento das tabelas reais, uma a uma, está em isolamento-das-tabelas.spec.ts.
  *
  * Três cuidados sem os quais os testes passariam sem provar nada:
  * 1. O papel dono (e todo superusuário) ignora RLS. As consultas de aplicação rodam em conexão do
@@ -28,6 +29,7 @@ import {
   derrubarPapeisDescartaveis,
   nomeDePapelDescartavel,
 } from './apoio/papeis-de-teste';
+import { semearOficina } from './apoio/semeadura';
 
 const OFICINA_A = '0a000000-0000-4000-8000-00000000000a';
 const OFICINA_B = '0b000000-0000-4000-8000-00000000000b';
@@ -104,34 +106,10 @@ beforeAll(async () => {
     grant select, insert, update, delete on ensaio.ordem to oficina_app;
   `);
 
-  // [DEBITO: a tabela plataforma.auditoria ainda não tem migração nem tarefa no plano da fundação.
-  //  Esta é a forma do chassi, sem a chave estrangeira para a empresa, só para provar que a
-  //  auditoria da unidade de trabalho grava na mesma transação e fica isolada por oficina.]
-  await dono.query(`
-    create table plataforma.auditoria (
-      id            bigint generated always as identity primary key,
-      empresa_id    uuid not null,
-      momento       timestamptz not null default now(),
-      autor_id      uuid,
-      autor_sistema text,
-      origem        text not null check (origem in ('TELA', 'APLICATIVO', 'INTEGRACAO', 'TAREFA')),
-      requisito     text not null check (requisito ~ '^(RG|RN|RF|RNF)-([A-Z]+-)?\\d{3}$'),
-      entidade      text not null check (entidade ~ '^[a-z_]+\\.[a-z_]+$'),
-      entidade_id   uuid not null,
-      acao          text not null check (acao ~ '^[A-Z_]+$'),
-      antes         jsonb,
-      depois        jsonb,
-      justificativa text,
-      correlacao    text not null,
-      constraint autor_unico check ((autor_id is null) <> (autor_sistema is null)),
-      constraint antes_ou_depois check (antes is not null or depois is not null)
-    );
-    alter table plataforma.auditoria enable row level security;
-    alter table plataforma.auditoria force row level security;
-    create policy isolamento_por_empresa on plataforma.auditoria
-      using (${POLITICA_ESTRITA}) with check (${POLITICA_ESTRITA});
-    grant select, insert on plataforma.auditoria to oficina_app;
-  `);
+  // A auditoria é a tabela real da migração 0002, não uma cópia: é contra ela que a unidade de
+  // trabalho grava em produção. Ela exige que a oficina exista.
+  await semearOficina(dono, { id: OFICINA_A, nome: 'Oficina A' });
+  await semearOficina(dono, { id: OFICINA_B, nome: 'Oficina B' });
 
   poolDeUmaConexao = poolComoAplicacao(1);
   unidade = new UnidadeDeTrabalho(poolDeUmaConexao);
@@ -139,7 +117,8 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   // O dono é superusuário e ignora RLS: prepara as duas oficinas por fora do mecanismo testado.
-  await dono.query('truncate ensaio.ordem, plataforma.auditoria');
+  // A auditoria é só de inclusão, nem o dono trunca: os testes dela usam oficinas próprias.
+  await dono.query('truncate ensaio.ordem');
   await dono.query('insert into ensaio.ordem (empresa_id, descricao) values ($1, $2), ($3, $4)', [
     OFICINA_A,
     'troca de óleo da A',
@@ -470,22 +449,39 @@ describe('Auditoria na mesma transação da mudança', () => {
     depois: { descricao: 'troca de óleo da A' },
   };
 
+  // A tabela de auditoria não é limpa entre os testes — ela não deixa, nem para o dono. Cada
+  // teste ganha duas oficinas novas e confere só as linhas delas.
+  let oficinaA: string;
+  let oficinaB: string;
+  let daA: ContextoDeEmpresa;
+  let daB: ContextoDeEmpresa;
+
+  beforeEach(async () => {
+    oficinaA = randomUUID();
+    oficinaB = randomUUID();
+    await semearOficina(dono, { id: oficinaA, nome: 'Oficina A da auditoria' });
+    await semearOficina(dono, { id: oficinaB, nome: 'Oficina B da auditoria' });
+    daA = { ...contextoDaOficinaA, empresaId: oficinaA };
+    daB = { ...contextoDaOficinaB, empresaId: oficinaB };
+  });
+
   async function auditoriaVistaPeloDono(): Promise<Record<string, unknown>[]> {
     const { rows } = await dono.query(
       `select empresa_id, autor_id, autor_sistema, origem, requisito, entidade, entidade_id, acao,
               antes, depois, justificativa, correlacao
-         from plataforma.auditoria order by id`,
+         from plataforma.auditoria where empresa_id = any($1) order by id`,
+      [[oficinaA, oficinaB]],
     );
     return rows;
   }
 
   test('grava a oficina, o autor, a origem e a correlação do contexto', async () => {
     await executarComCorrelacao('corr-de-teste-1', () =>
-      unidade.emTransacao(contextoDaOficinaA, (_c, transacao) => transacao.auditar(registro)),
+      unidade.emTransacao(daA, (_c, transacao) => transacao.auditar(registro)),
     );
     expect(await auditoriaVistaPeloDono()).toEqual([
       {
-        empresa_id: OFICINA_A,
+        empresa_id: oficinaA,
         autor_id: USUARIO_DA_A,
         autor_sistema: null,
         origem: 'TELA',
@@ -502,12 +498,12 @@ describe('Auditoria na mesma transação da mudança', () => {
   });
 
   test('autor de sistema é gravado pelo nome, e sem requisição a correlação é interna', async () => {
-    await unidade.emTransacao(contextoDaOficinaB, (_c, transacao) =>
+    await unidade.emTransacao(daB, (_c, transacao) =>
       transacao.auditar({ ...registro, antes: { x: 1 }, justificativa: 'ajuste' }),
     );
     const [linha] = await auditoriaVistaPeloDono();
     expect(linha).toMatchObject({
-      empresa_id: OFICINA_B,
+      empresa_id: oficinaB,
       autor_id: null,
       autor_sistema: 'teste-de-isolamento',
       origem: 'TAREFA',
@@ -519,7 +515,7 @@ describe('Auditoria na mesma transação da mudança', () => {
 
   test('a auditoria some junto com a mudança quando a transação falha', async () => {
     await expect(
-      unidade.emTransacao(contextoDaOficinaA, async (_c, transacao) => {
+      unidade.emTransacao(daA, async (_c, transacao) => {
         await transacao.auditar(registro);
         throw new Error('falhou depois de auditar');
       }),
@@ -528,21 +524,21 @@ describe('Auditoria na mesma transação da mudança', () => {
   });
 
   test('uma oficina não lê a auditoria da outra', async () => {
-    await unidade.emTransacao(contextoDaOficinaA, (_c, transacao) => transacao.auditar(registro));
+    await unidade.emTransacao(daA, (_c, transacao) => transacao.auditar(registro));
     const contar = async (c: PoolClient): Promise<number> =>
       (await c.query('select 1 from plataforma.auditoria')).rowCount ?? -1;
-    expect(await unidade.emTransacao(contextoDaOficinaA, contar)).toBe(1);
-    expect(await unidade.emTransacao(contextoDaOficinaB, contar)).toBe(0);
+    expect(await unidade.emTransacao(daA, contar)).toBe(1);
+    expect(await unidade.emTransacao(daB, contar)).toBe(0);
   });
 
   test('recusa requisito fora do padrão e registro sem antes nem depois', async () => {
     await expect(
-      unidade.emTransacao(contextoDaOficinaA, (_c, transacao) =>
+      unidade.emTransacao(daA, (_c, transacao) =>
         transacao.auditar({ ...registro, requisito: 'regra 1' }),
       ),
     ).rejects.toBeInstanceOf(ContextoInvalido);
     await expect(
-      unidade.emTransacao(contextoDaOficinaA, (_c, transacao) =>
+      unidade.emTransacao(daA, (_c, transacao) =>
         transacao.auditar({ ...registro, depois: undefined }),
       ),
     ).rejects.toBeInstanceOf(ContextoInvalido);
