@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client, Pool } from 'pg';
@@ -669,6 +669,108 @@ describe('Migração 0003: papel do usuário (ADR-0020)', () => {
         [OFICINA],
       ),
     ).rejects.toThrow(/null value in column "papel"/);
+  });
+});
+
+/**
+ * Em produção toda migração depois da primeira roda sobre banco com linha gravada. Os casos acima
+ * aplicam sobre banco vazio; este prende a propriedade do migrador sobre banco POVOADO, com
+ * migrações de ensaio — não com a pasta real, para não depender de quais arquivos ela tem.
+ *
+ * O que este caso NÃO faz: não exercita migração real nenhuma. Uma migração real que só funcione
+ * em banco vazio não é acusada aqui.
+ */
+describe('Migrador sobre banco que já tem linha gravada', () => {
+  const TABELAS = `create schema ensaio;
+     create table ensaio.peca (id int primary key, nome text not null);
+     create table ensaio.vazia (id int primary key);`;
+  // O caminho que funciona com linha gravada, partido em duas migrações: a segunda só passa se a
+  // primeira já rodou, e a primeira só preenche alguma coisa se as linhas estavam lá.
+  const COLUNA_PREENCHIDA = `alter table ensaio.peca add column codigo text;
+     update ensaio.peca set codigo = 'P-' || id;`;
+  const COLUNA_OBRIGATORIA = 'alter table ensaio.peca alter column codigo set not null;';
+  // O caminho que só funciona em tabela vazia, nas duas tabelas: a diferença é só a linha.
+  const SO_EM_TABELA_VAZIA = (tabela: string): string =>
+    `alter table ensaio.${tabela} add column lote text not null;`;
+
+  let bancoPovoado: BancoDeTeste;
+  let povoado: Pool;
+  const pastas: string[] = [];
+
+  function pastaDeEnsaio(arquivos: Record<string, string>): string {
+    const pasta = mkdtempSync(join(tmpdir(), 'oficina-migracoes-'));
+    pastas.push(pasta);
+    for (const [nome, sql] of Object.entries(arquivos)) writeFileSync(join(pasta, nome), sql);
+    return pasta;
+  }
+
+  async function colunasDe(tabela: string): Promise<Record<string, string>> {
+    const { rows } = await povoado.query<{ column_name: string; is_nullable: string }>(
+      `select column_name::text, is_nullable::text from information_schema.columns
+        where table_schema = 'ensaio' and table_name = $1`,
+      [tabela],
+    );
+    return Object.fromEntries(rows.map((linha) => [linha.column_name, linha.is_nullable]));
+  }
+
+  async function versoesRegistradas(): Promise<string[]> {
+    const { rows } = await povoado.query<{ versao: string }>(
+      'select versao from plataforma.migracao order by 1',
+    );
+    return rows.map((linha) => linha.versao);
+  }
+
+  beforeAll(async () => {
+    bancoPovoado = await criarBancoDeTeste('oficina_teste_migrador_povoado');
+    povoado = new Pool({ connectionString: bancoPovoado.url });
+    expect(
+      await aplicarMigracoes(povoado, { pasta: pastaDeEnsaio({ '0001_tabelas.sql': TABELAS }) }),
+    ).toEqual(['0001_tabelas.sql']);
+    // O dado que a oficina gravou entre uma implantação e a seguinte.
+    await povoado.query(`insert into ensaio.peca (id, nome) values (1, 'filtro'), (2, 'correia')`);
+  });
+
+  afterAll(async () => {
+    for (const pasta of pastas) rmSync(pasta, { recursive: true, force: true });
+    if (povoado !== undefined) await povoado.end();
+    if (bancoPovoado !== undefined) await bancoPovoado.derrubar();
+  });
+
+  test('migrações pendentes são aplicadas em ordem sobre as linhas que já existem, e as linhas ficam', async () => {
+    const pasta = pastaDeEnsaio({
+      '0001_tabelas.sql': TABELAS,
+      '0002_coluna_preenchida.sql': COLUNA_PREENCHIDA,
+      '0003_coluna_obrigatoria.sql': COLUNA_OBRIGATORIA,
+    });
+    expect(await aplicarMigracoes(povoado, { pasta })).toEqual([
+      '0002_coluna_preenchida.sql',
+      '0003_coluna_obrigatoria.sql',
+    ]);
+    const { rows } = await povoado.query('select id, nome, codigo from ensaio.peca order by id');
+    expect(rows).toEqual([
+      { id: 1, nome: 'filtro', codigo: 'P-1' },
+      { id: 2, nome: 'correia', codigo: 'P-2' },
+    ]);
+    expect((await colunasDe('peca')).codigo).toBe('NO');
+    expect(await versoesRegistradas()).toEqual(['0001', '0002', '0003']);
+  });
+
+  test('migração que só funciona em tabela vazia falha na povoada, é desfeita e não fica registrada', async () => {
+    const antes = await versoesRegistradas();
+    const pasta = pastaDeEnsaio({ '0004_so_em_vazia.sql': SO_EM_TABELA_VAZIA('peca') });
+    await expect(aplicarMigracoes(povoado, { pasta })).rejects.toThrow(
+      /0004_so_em_vazia: column "lote" of relation "peca" contains null values/,
+    );
+    expect(await colunasDe('peca')).not.toHaveProperty('lote');
+    expect(await versoesRegistradas()).toEqual(antes);
+    const { rows } = await povoado.query('select count(*)::int as linhas from ensaio.peca');
+    expect(rows).toEqual([{ linhas: 2 }]);
+  });
+
+  test('o controle: a mesma instrução passa na tabela vazia — o que decide é a linha gravada', async () => {
+    const pasta = pastaDeEnsaio({ '0005_na_vazia.sql': SO_EM_TABELA_VAZIA('vazia') });
+    expect(await aplicarMigracoes(povoado, { pasta })).toEqual(['0005_na_vazia.sql']);
+    expect((await colunasDe('vazia')).lote).toBe('NO');
   });
 });
 
