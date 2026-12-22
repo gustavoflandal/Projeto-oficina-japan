@@ -76,12 +76,13 @@ function pastaComAsMigracoesE(extras: Record<string, string>): string {
  * dela. A pasta inteira não serve para quem afirma a lista do que foi aplicado — migração que
  * vier depois mudaria a lista.
  */
-function pastaAte(ultima: '0002' | '0003'): string {
+function pastaAte(ultima: '0002' | '0003' | '0004'): string {
   const pasta = pastaTemporaria();
   const arquivos = [
     '0001_fundacao.sql',
     '0002_oficina_e_usuario.sql',
     '0003_papel_do_usuario.sql',
+    '0004_cliente_e_veiculo.sql',
   ].filter((arquivo) => arquivo.slice(0, 4) <= ultima);
   for (const arquivo of arquivos) {
     cpSync(join(pastaPadraoDeMigracoes(), arquivo), join(pasta, arquivo));
@@ -787,21 +788,35 @@ describe('Migrador sobre banco que já tem linha gravada', () => {
 /**
  * As migrações REAIS sobre banco povoado. O bloco acima prende o migrador; este prende as
  * migrações: toda a que vier depois da 0002 roda, em produção, sobre oficina, usuário e
- * auditoria já gravados, e uma que só funcione em banco vazio tem de cair aqui.
+ * auditoria já gravados — e toda a que vier depois da 0004, sobre cliente e veículo também. Uma
+ * que só funcione em banco vazio tem de cair aqui.
  *
  * Aplica a pasta real inteira, de propósito, e por isso afirma só duas coisas: que não falha e
  * que as linhas semeadas continuam lá. Nada de lista de arquivos nem de retrato do contrato —
  * essas mudam a cada migração nova, e este caso tem de continuar valendo para a próxima.
  *
- * Limite: só estão povoadas as tabelas que existem na 0002. Migração que quebre sobre linha de
- * tabela criada depois não é acusada aqui.
+ * Quem aplica é um dono COMUM, sem superusuário e sem BYPASSRLS, como em produção gerenciada
+ * (ADR-0013). Superusuário ignora a RLS; o dono não, porque as tabelas têm FORCE. Uma migração
+ * que leia ou preencha linha de tabela de oficina sem contexto passa com superusuário e falha em
+ * produção — aqui ela falha também. Quem semeia e confere é o superusuário, por fora da RLS.
+ *
+ * A semeadura é por etapa, com as colunas que existiam quando o dado foi gravado: as tabelas da
+ * 0002 depois da 0002, as da 0004 depois da 0004. Tabela criada por migração posterior entra
+ * aqui, numa etapa nova, na sessão que a criar.
  */
-describe('Migrações reais sobre banco que já tem oficina, usuário e auditoria', () => {
+describe('Migrações reais sobre banco que já tem oficina, usuário, auditoria, cliente e veículo', () => {
   const OFICINA = '0b000000-0000-4000-8000-000000000001';
   const USUARIO = '0b000000-0000-4000-8000-000000000002';
+  const CLIENTE = '0b000000-0000-4000-8000-000000000003';
+  const VEICULO = '0b000000-0000-4000-8000-000000000004';
+  const BANCO = 'oficina_teste_migracoes_povoado';
+  const DONO_COMUM = `${PREFIXO_DE_PAPEL_DESCARTAVEL}dono_migracoes_povoado`;
 
   let bancoComDado: BancoDeTeste;
+  /** Superusuário: semeia e confere, por fora da RLS. Nunca aplica migração. */
   let comDado: Pool;
+  /** O dono comum do banco: é com ele, e só com ele, que as migrações são aplicadas. */
+  let comoDonoComum: Pool;
 
   async function linhasSemeadas(): Promise<Record<string, number>> {
     const { rows } = await comDado.query<{ tabela: string; linhas: number }>(
@@ -823,18 +838,50 @@ describe('Migrações reais sobre banco que já tem oficina, usuário e auditori
     return Object.fromEntries(rows.map((linha) => [linha.tabela, linha.linhas]));
   }
 
+  /** As tabelas da 0004 só existem depois dela: contadas à parte. */
+  async function linhasSemeadasDaOficina(): Promise<Record<string, number>> {
+    const { rows } = await comDado.query<{ tabela: string; linhas: number }>(
+      `select 'oficina.cliente' as tabela, count(*)::int as linhas
+         from oficina.cliente where id = $1
+       union all
+       select 'oficina.veiculo', count(*)::int from oficina.veiculo where id = $2`,
+      [CLIENTE, VEICULO],
+    );
+    return Object.fromEntries(rows.map((linha) => [linha.tabela, linha.linhas]));
+  }
+
   beforeAll(async () => {
-    bancoComDado = await criarBancoDeTeste('oficina_teste_migracoes_povoado');
+    bancoComDado = await criarBancoDeTeste(BANCO);
     comDado = new Pool({ connectionString: bancoComDado.url });
+    await comDado.query(`drop role if exists ${DONO_COMUM}`);
+    await comDado.query(
+      `create role ${DONO_COMUM} nologin nosuperuser nobypassrls nocreatedb nocreaterole`,
+    );
+    await comDado.query(`alter database ${BANCO} owner to ${DONO_COMUM}`);
+    comoDonoComum = new Pool({
+      connectionString: bancoComDado.url,
+      options: `-c role=${DONO_COMUM}`,
+    });
   });
 
   afterAll(async () => {
+    if (comoDonoComum !== undefined) await comoDonoComum.end();
     if (comDado !== undefined) await comDado.end();
     if (bancoComDado !== undefined) await bancoComDado.derrubar();
+    // Depois do banco: o papel era dono dele. O bloco "Resíduo no cluster" confere que saiu.
+    await pool.query(`drop role if exists ${DONO_COMUM}`);
+  });
+
+  test('a premissa: quem aplica as migrações não é superusuário nem tem BYPASSRLS', async () => {
+    const { rows } = await comoDonoComum.query(
+      `select current_user::text as papel, rolsuper, rolbypassrls
+         from pg_roles where rolname = current_user`,
+    );
+    expect(rows).toEqual([{ papel: DONO_COMUM, rolsuper: false, rolbypassrls: false }]);
   });
 
   test('toda migração depois da 0002 aplica sobre as linhas já gravadas, e elas continuam lá', async () => {
-    await aplicarMigracoes(comDado, { pasta: pastaAte('0002') });
+    await aplicarMigracoes(comoDonoComum, { pasta: pastaAte('0002') });
     // Semeadura com as colunas da 0002, que é o que existia quando o dado foi gravado.
     await comDado.query(
       `insert into plataforma.empresa
@@ -868,13 +915,55 @@ describe('Migrações reais sobre banco que já tem oficina, usuário e auditori
       'plataforma.assinatura': 1,
       'plataforma.auditoria': 1,
     });
+    // O dono comum tem as tabelas povoadas e FORCE: sem contexto, nem ele lê.
+    await expect(comoDonoComum.query('select count(*) from plataforma.auditoria')).rejects.toThrow(
+      /unrecognized configuration parameter "app\.empresa_id"/,
+    );
+
+    // Até a 0004, que cria cliente e veículo sobre o que a 0002 e a 0003 deixaram gravado.
+    await aplicarMigracoes(comoDonoComum, { pasta: pastaAte('0004') });
+    expect(await linhasSemeadas()).toEqual(antes);
+    // Semeadura com as colunas da 0004.
+    await comDado.query(
+      `insert into oficina.cliente (id, empresa_id, nome, nome_normalizado, telefone,
+                                    telefone_normalizado)
+       values ($2, $1, 'Gustavo Silva', 'GUSTAVOSILVA', '090-1234-5678', '09012345678')`,
+      [OFICINA, CLIENTE],
+    );
+    await comDado.query(
+      `insert into oficina.veiculo (id, empresa_id, cliente_id, placa, placa_normalizada, modelo,
+                                    ano, quilometragem, vencimento_shaken)
+       values ($3, $1, $2, '品川 300 あ 12-34', '品川300あ1234', 'Toyota Corolla', 2019, 82000,
+               '2027-03-31')`,
+      [OFICINA, CLIENTE, VEICULO],
+    );
+    const daOficinaAntes = await linhasSemeadasDaOficina();
+    expect(daOficinaAntes).toEqual({ 'oficina.cliente': 1, 'oficina.veiculo': 1 });
 
     // A pasta real, inteira. O que foi aplicado não é afirmado: só que aplicar não falha.
-    await aplicarMigracoes(comDado, opcoes);
+    await aplicarMigracoes(comoDonoComum, opcoes);
 
     expect(await linhasSemeadas()).toEqual(antes);
+    expect(await linhasSemeadasDaOficina()).toEqual(daOficinaAntes);
     // E o banco ficou em dia: aplicar de novo não tem o que fazer.
-    expect(await aplicarMigracoes(comDado, opcoes)).toEqual([]);
+    expect(await aplicarMigracoes(comoDonoComum, opcoes)).toEqual([]);
+  });
+
+  test('a restrição do ID de requisito foi trocada sobre a auditoria já gravada: a linha antiga fica e a regra de módulo entra', async () => {
+    const { rows } = await comDado.query(
+      `insert into plataforma.auditoria
+         (empresa_id, autor_sistema, origem, requisito, entidade, entidade_id, acao, depois,
+          correlacao)
+       values ($1, 'teste', 'TAREFA', 'RN-02-009', 'oficina.cliente', $2, 'ARQUIVAR', '{}', 'corr')
+       returning requisito`,
+      [OFICINA, CLIENTE],
+    );
+    expect(rows).toEqual([{ requisito: 'RN-02-009' }]);
+    const antigas = await comDado.query(
+      `select requisito from plataforma.auditoria where entidade_id = $1`,
+      [USUARIO],
+    );
+    expect(antigas.rows).toEqual([{ requisito: 'RG-001' }]);
   });
 });
 
