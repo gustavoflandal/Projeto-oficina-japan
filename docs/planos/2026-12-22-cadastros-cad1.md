@@ -1,0 +1,462 @@
+# Cadastros (CAD-1) — plano de implementação
+
+> **Para executores agênticos:** SUB-SKILL OBRIGATÓRIA: use `superpowers:subagent-driven-development`
+> ou `superpowers:executing-plans` para implementar este plano tarefa a tarefa. Os passos usam
+> caixa de seleção (`- [ ]`) para acompanhamento.
+
+**Objetivo:** entregar o cadastro de clientes e de veículos operável de tela, com papel de dono e
+de mecânico cobrado, sobre uma sessão que sobrevive a recarregar a página.
+
+**Arquitetura:** as tabelas novas vão para o schema `oficina`, criado vazio pela migração `0001` à
+espera desta sessão, com RLS `ENABLE` + `FORCE` e a política estrita de `empresa_id`. A busca e a
+unicidade comparam uma **forma normalizada** do texto, calculada na aplicação e gravada em coluna
+própria, para que o índice sirva de guarda final. O papel do usuário é lido do banco a cada
+pedido, dentro da unidade de trabalho, nunca do token.
+
+**Stack:** a mesma da fundação. Nenhuma dependência nova. Sem Redis.
+
+**Especificação:** `docs/04-requisitos/00-documento-mestre.md` (DOC-00, vence em conflito),
+`docs/04-requisitos/modulos/doc-02-clientes.md` e `doc-03-veiculos.md`. Decisões: ADR-0004,
+ADR-0018, ADR-0019, ADR-0020.
+
+**Divisão:** a sessão fecha como **CAD-1A** ao fim da Task 7, com o cliente inteiro de ponta a
+ponta. **CAD-1B** são as Tasks 8 e 9, o veículo. Cada metade fecha com relatório e pull request
+próprios.
+
+## Restrições globais
+
+Valem para toda tarefa, sem repetição nos passos:
+
+- `RG-001` Toda tabela de dado de oficina tem coluna de oficina, não nula, e política RLS
+  **estrita**: `empresa_id = current_setting('app.empresa_id')::uuid`. Sem `missing_ok`, sem
+  `nullif`, sem `coalesce`, sem `IS NULL OR`, sem `USING (true)`. Sem contexto, a consulta
+  **falha**; não devolve vazio. `[INVIOLÁVEL]`
+- **Proibição 13 do DOC-00 §7:** consulta de dado de oficina vai como texto, sem nome de instrução
+  preparada, dentro da unidade de trabalho. Instrução nomeada guarda o plano na conexão e,
+  reexecutada sem contexto, devolve **zero linhas sem erro**. `[INVIOLÁVEL]`
+- `RG-002` Ano e quilometragem são inteiros. Ponto flutuante em medida é proibido. `[INVIOLÁVEL]`
+- `RG-004` Data operacional em JST. Vencimento de shaken é `date`, nunca `timestamp`.
+  `[INVIOLÁVEL]`
+- `RG-008` Nenhuma string de interface fixa no código, inclusive mensagem de erro e de aviso.
+- `RG-010` Identificador interno não aparece para o usuário.
+- `RG-011` Estado nunca é comunicado só por cor. "Vencido" e os avisos saem em texto.
+- `RG-015` Nenhuma credencial, chave ou token no repositório. `[INVIOLÁVEL]`
+- **Apagar não existe** nesta sessão, para nenhum papel e em nenhuma tabela. Remover da operação
+  é arquivar (RN-02-007, RN-03-010). Rota, serviço ou SQL de `delete` em cliente ou veículo é
+  defeito. `[INVIOLÁVEL]`
+- **Toda rota declara o papel que exige.** Rota sem declaração é negada pela guarda. Rota nova sem
+  teste de recusa do mecânico é defeito, não omissão (ADR-0020).
+- Código, identificadores, tabelas e colunas em português do Brasil. No código o inquilino se
+  chama `empresa` e representa a oficina.
+- Teste de integração contra PostgreSQL real. Simulação de PostgreSQL é proibida. Zero teste
+  pulado, em duas execuções seguidas.
+
+## Foco de revisão
+
+Cinco coisas que a especificação implica, que nenhum passo abaixo exercita por si, e que mordem
+quem usa. Cada uma tem um teste atribuído à tarefa dona:
+
+1. **Falsificação de pedido entre sítios, assim que a sessão virar cookie.** Hoje o token vai no
+   corpo e some ao recarregar; por isso `repassar-entrada.ts` registra que pedido forjado de outra
+   página "não ganha nada". Cookie o navegador manda sozinho. → Task 4.
+2. **Busca com entrada que o normalizador não previu:** texto vazio, só espaço de largura total,
+   `%` e `_` (curinga do `LIKE`), e texto de 10 000 caracteres. → Task 1 e Task 6.
+3. **Papel exigido numa rota e esquecido na irmã.** Editar e arquivar moram lado a lado; quem
+   esquece a declaração abre justamente o que o ADR-0020 fecha. → Task 3.
+4. **Arquivado reaparecendo pela porta dos fundos:** no aviso de duplicata, na contagem de
+   veículos do cliente e no seletor de cliente do cadastro de veículo. → Task 6 e Task 8.
+5. **Placa repetida por concorrência.** Dois cadastros simultâneos da mesma placa passam juntos
+   pela conferência em aplicação; só o índice único segura — e só se ele for sobre a forma
+   normalizada, não sobre a coluna crua. → Task 5.
+
+---
+
+### Task 1: Forma normalizada de texto e heurística de placa
+
+**Arquivos:**
+- Criar: `apps/backend/src/comum/forma-normalizada.ts`
+- Teste: `apps/backend/src/comum/forma-normalizada.spec.ts`
+
+**Interfaces:**
+- Consome: nada. Módulo puro, sem dependência.
+- Produz:
+  - `normalizarTexto(texto: string): string` — nome, leitura e telefone (RN-02-004)
+  - `normalizarTelefone(texto: string): string` — `normalizarTexto` descartando também `-`, `(`, `)` (RN-02-006)
+  - `normalizarPlaca(texto: string): string` — RN-03-003
+  - `pareceLeitura(texto: string): boolean` — RN-02-003
+  - `parecePlacaJaponesa(texto: string): boolean` — RN-03-005
+
+- [ ] **Passo 1: escrever o teste que falha**
+
+Casos exatos, da especificação:
+
+```ts
+describe('normalizarTexto', () => {
+  it.each([
+    ['やまだ', 'ヤマダ'],            // hiragana vira katakana
+    ['ﾔﾏﾀﾞ', 'ヤマダ'],              // kana de meia largura vira largura total
+    ['Ｇｕｓｔａｖｏ', 'GUSTAVO'],   // latino de largura total vira meia, maiúsculo
+    ['gustavo silva', 'GUSTAVOSILVA'], // espaço sai
+    ['　山田　', '山田'],            // espaço de largura total sai
+    ['１２３', '123'],
+  ])('normaliza %s em %s', (entrada, esperado) => {
+    expect(normalizarTexto(entrada)).toBe(esperado);
+  });
+});
+
+describe('normalizarPlaca', () => {
+  it('iguala as duas grafias da mesma placa', () => {
+    expect(normalizarPlaca('品川 300 あ 12-34')).toBe(normalizarPlaca('品川300あ1234'));
+  });
+  it('NÃO iguala hiragana e katakana, porque na placa o kana é identificador', () => {
+    expect(normalizarPlaca('品川300あ1234')).not.toBe(normalizarPlaca('品川300ア1234'));
+  });
+});
+
+describe('pareceLeitura', () => {
+  it.each([['ヤマダタロウ', true], ['グスタボ・シルバ', true], ['ヤマダ タロウ', true],
+           ['山田', false], ['Gustavo', false], ['', false]])(
+    '%s', (entrada, esperado) => expect(pareceLeitura(entrada)).toBe(esperado));
+});
+
+describe('parecePlacaJaponesa', () => {
+  it.each([
+    ['品川 300 あ 12-34', true],
+    ['なにわ 500 た 12-34', true],   // região em hiragana
+    ['つくば 300 さ 1', true],       // número de um dígito
+    ['品川 3A0 さ 1234', true],      // letra na classificação
+    ['品川 3B0 さ 1234', false],     // B não está em ACFHKLMPXY
+    ['品川 300 ん 1234', false],     // ん não é usado em placa
+    ['仮 12345', false],
+    ['ABC-1234', false],             // placa brasileira
+  ])('%s', (entrada, esperado) => expect(parecePlacaJaponesa(entrada)).toBe(esperado));
+});
+```
+
+Mais os casos do **Foco de revisão 2**: `''`, `'　'`, `'%'`, `'_'` e um texto de 10 000
+caracteres não lançam exceção em nenhuma das cinco funções.
+
+- [ ] **Passo 2: rodar e ver falhar**
+
+Rode: `pnpm --filter backend test forma-normalizada`
+Esperado: FALHA, módulo não encontrado.
+
+- [ ] **Passo 3: implementar as cinco funções**
+
+A normalização é sobre a forma Unicode NFKC, que já resolve largura total e kana de meia largura;
+o que sobra é retirar espaço e separador, pôr latino em maiúscula e, só em `normalizarTexto`,
+converter hiragana em katakana somando `0x60` ao ponto de código no bloco `\u3041`–`\u3096`.
+
+`parecePlacaJaponesa` confere, sobre o texto sem espaço: região de um ou mais caracteres em kanji
+ou hiragana; classificação de um a três caracteres, o primeiro algarismo e os demais algarismo ou
+letra de `ACFHKLMPXY`; um hiragana fora de `お`, `し`, `へ`, `ん`; e de um a quatro algarismos.
+
+- [ ] **Passo 4: rodar e ver passar**
+
+Rode: `pnpm --filter backend test forma-normalizada`
+Esperado: PASSA, zero pulados.
+
+- [ ] **Passo 5: commit**
+
+```bash
+git add apps/backend/src/comum/forma-normalizada.ts apps/backend/src/comum/forma-normalizada.spec.ts
+git commit -m "forma normalizada de texto e heurística de placa japonesa"
+```
+
+---
+
+### Task 2: Migração 0003 — papel do usuário
+
+**Arquivos:**
+- Criar: `apps/backend/migracoes/0003_papel_do_usuario.sql`
+- Modificar: `apps/backend/src/seguranca/cadastro-de-usuario.ts`, `apps/backend/src/seguranca/declaracoes.ts` (só para exportar o tipo `Papel`)
+- Teste: `apps/backend/src/banco/migrar.integracao.spec.ts` (caso novo), `apps/backend/src/seguranca/cadastro-de-usuario.integracao.spec.ts`
+
+**Interfaces:**
+- Consome: o migrador `aplicarMigracoes(pool, { pasta, registrar? })` da FND-1, sem alteração.
+- Produz: coluna `plataforma.usuario.papel`, e o tipo `Papel = 'dono' | 'mecanico'` exportado de
+  `apps/backend/src/seguranca/declaracoes.ts` (a Task 3 o consome).
+
+- [ ] **Passo 1: escrever o teste que falha**
+
+- `papel é obrigatório e restrito`: inserir usuário com `papel` fora de `('dono','mecanico')` é
+  recusado pelo banco.
+- `o primeiro usuário da oficina nasce dono`: cadastrar o primeiro usuário de uma oficina grava
+  `papel = 'dono'`, mesmo que a chamada peça mecânico.
+- `o segundo usuário nasce com o papel pedido`.
+- `a coluna não tem valor padrão`: `information_schema.columns.column_default` é nulo, para que
+  cadastro novo seja obrigado a declarar o papel.
+
+- [ ] **Passo 2: rodar e ver falhar**
+
+Rode: `pnpm --filter backend test:integration cadastro-de-usuario`
+Esperado: FALHA, coluna `papel` não existe.
+
+- [ ] **Passo 3: escrever a migração**
+
+`alter table plataforma.usuario add column papel text not null default 'dono' check (papel in ('dono', 'mecanico'))`,
+seguido de `alter column papel drop default`. O padrão existe só para a linha que já estiver
+gravada — que é, por definição, o primeiro usuário de uma oficina — e sai em seguida.
+
+A migração não mexe na política RLS de `plataforma.usuario`, que já é estrita.
+
+- [ ] **Passo 4: fazer o primeiro usuário nascer dono**
+
+Em `cadastro-de-usuario.ts`, dentro da mesma transação do cadastro: se a oficina ainda não tem
+usuário, grava `dono` qualquer que seja o papel pedido. Consulta como texto, dentro da unidade de
+trabalho (proibição 13).
+
+- [ ] **Passo 5: rodar e ver passar**
+
+Rode: `pnpm --filter backend test:integration cadastro-de-usuario migrar`
+Esperado: PASSA, zero pulados.
+
+- [ ] **Passo 6: commit**
+
+---
+
+### Task 3: Guarda lendo o papel no banco e exigência de papel por rota
+
+**Arquivos:**
+- Modificar: `apps/backend/src/seguranca/declaracoes.ts`, `apps/backend/src/seguranca/guarda-de-acesso.ts`
+- Teste: `apps/backend/src/seguranca/guarda-de-acesso.integracao.spec.ts`
+
+**Interfaces:**
+- Consome: `Papel` da Task 2; `UnidadeDeTrabalho` e `contextoDoAcesso(acesso)` já existentes.
+- Produz: `Autenticada(exigePapel?: Papel)`. Sem argumento, exige só token válido; com `'dono'`,
+  recusa o mecânico. `DeclaracaoDeAcesso` ganha o campo `exigePapel?: Papel`.
+
+- [ ] **Passo 1: escrever o teste que falha**
+
+```gherkin
+Cenário: mecânico recusado em rota de dono
+Cenário: dono aceito na mesma rota
+Cenário: rota sem exigência de papel aceita os dois
+Cenário: usuário cujo registro sumiu do banco é recusado
+Cenário: a leitura do papel acontece dentro do contexto de oficina
+```
+
+O último se prova desligando o contexto: a consulta do papel **falha**, e a guarda nega. Prova que
+a leitura não escapou da unidade de trabalho.
+
+E o **Foco de revisão 3**: um teste que varre as rotas registradas no Nest e falha se alguma rota
+de escrita em cliente ou veículo não declarar papel. Enquanto essas rotas não existirem, o teste
+vale sobre as rotas já registradas e passa a cobrir as novas sozinho.
+
+- [ ] **Passo 2: rodar e ver falhar**
+
+Rode: `pnpm --filter backend test:integration guarda-de-acesso`
+Esperado: FALHA, `Autenticada` não aceita argumento.
+
+- [ ] **Passo 3: tornar a guarda assíncrona e fazê-la ler o papel**
+
+`canActivate` passa a devolver `Promise<boolean>`. Depois de validar o token, abre a unidade de
+trabalho com `contextoDoAcesso(acesso)` e lê o papel por consulta em texto. Papel ausente, usuário
+inexistente ou consulta que falha: nega.
+
+Atualizar o comentário do topo de `declaracoes.ts`, que ainda diz que a permissão está em aberto
+na LACUNA-012 e que todo usuário vê tudo. Fechada pelo ADR-0020.
+
+- [ ] **Passo 4: rodar e ver passar**
+- [ ] **Passo 5: commit**
+
+---
+
+### Task 4: Sessão em cookie HttpOnly com renovação
+
+**Arquivos:**
+- Modificar: `apps/backend/src/seguranca/autenticacao.controller.ts`, `autenticacao.service.ts`, `guarda-de-acesso.ts`, `apps/frontend/src/servidor/repassar-entrada.ts`, `apps/frontend/src/entrada/entrar.ts`
+- Teste: `apps/backend/src/seguranca/autenticacao.integracao.spec.ts`, `apps/frontend/src/servidor/repassar-entrada.spec.ts`
+
+**Interfaces:**
+- Consome: `emitirTokenDeAcesso`, `lerTokenDeAcesso`, `VALIDADE_DO_ACESSO_SEGUNDOS`.
+- Produz: cookie `oficina_sessao`, e a rota `POST /autenticacao/renovar`. `SessaoAberta` deixa de
+  trazer `tokenDeAcesso`; mantém `expiraEmSegundos` e `idioma`, que a tela usa.
+
+- [ ] **Passo 1: escrever o teste que falha**
+
+- `a entrada devolve o token em cookie, não no corpo`: a resposta tem `Set-Cookie` com
+  `HttpOnly`, `Secure`, `SameSite=Strict` e `Path=/`, e o corpo **não** contém o token.
+- `a guarda aceita o token vindo do cookie`.
+- `renovar devolve cookie novo e prazo novo`, e **exige** cookie válido.
+- `renovar com cookie expirado é recusado com 401`.
+- **Foco de revisão 1:** pedido com `Origin` de outro sítio é recusado antes de qualquer trabalho,
+  em `renovar` e em `entrar`. Pedido sem `Origin` (navegação direta) continua aceito, porque o
+  cookie é `SameSite=Strict` e não acompanha pedido de outra página.
+
+- [ ] **Passo 2: rodar e ver falhar**
+- [ ] **Passo 3: emitir e ler o cookie**
+
+O cookie é escrito pela API e repassado pelo servidor do frontend. `Secure` sai só quando o
+ambiente é de desenvolvimento, e a decisão vem da configuração tipada, não de `process.env` solto.
+
+- [ ] **Passo 4: conferir a origem**
+
+Em `repassar-entrada.ts` e nas duas rotas, recusar quando `Origin` existe e não é a origem
+esperada, que vem da configuração. O teto de 4096 bytes do corpo, já implantado, continua valendo.
+
+- [ ] **Passo 5: tirar o token da memória da aba**
+
+`entrar.ts` e a tela param de guardar o token; a sessão passa a viver no cookie. O que sobra no
+cliente é só o prazo, para a tela saber quando pedir renovação.
+
+- [ ] **Passo 6: rodar e ver passar**
+- [ ] **Passo 7: commit**
+
+Fecha a LACUNA-018 e a parte de renovação da LACUNA-017. A revogação continua aberta: sem registro
+de sessão no banco, token roubado vale até expirar. Anotar `[DEBITO: revogação de token — sessão
+de endurecimento da entrada]`.
+
+---
+
+### Task 5: Migração 0004 — cliente e veículo
+
+**Arquivos:**
+- Criar: `apps/backend/migracoes/0004_cliente_e_veiculo.sql`
+- Modificar: `apps/backend/src/banco/contrato-de-tabelas.ts`
+- Teste: `apps/backend/src/banco/contrato-de-tabelas.integracao.spec.ts`, `apps/backend/src/banco/isolamento.integracao.spec.ts`
+
+**Interfaces:**
+- Produz: `oficina.cliente` e `oficina.veiculo`, e as duas entradas novas em
+  `CONTRATO_DE_TABELAS` com `isolamento: 'empresa_id'` e privilégios `['SELECT','INSERT','UPDATE']`
+  para `oficina_app` — **sem `DELETE`**, porque apagar não existe nesta sessão.
+
+- [ ] **Passo 1: escrever o teste que falha**
+
+- O contrato de tabelas não acusa nenhuma tabela sem RLS forçado, política permissiva, coluna de
+  oficina ausente, concessão fora do contrato ou coluna em ponto flutuante.
+- Isolamento: oficina A não enxerga cliente nem veículo da oficina B; sem contexto, a consulta
+  **falha**.
+- `oficina_app` não tem `DELETE` em `oficina.cliente` nem em `oficina.veiculo`.
+- **Foco de revisão 5:** duas inserções simultâneas da mesma placa normalizada na mesma oficina —
+  uma passa, a outra é recusada pelo índice único.
+- O vencimento do shaken é `date`: `information_schema.columns.data_type` é `date`, não
+  `timestamp`.
+
+- [ ] **Passo 2: rodar e ver falhar**
+- [ ] **Passo 3: escrever a migração**
+
+Ambas as tabelas com `empresa_id uuid not null`, RLS `ENABLE` + `FORCE` e a política estrita, no
+molde exato da `0002`. Colunas de forma normalizada (`nome_normalizado`, `leitura_normalizada`,
+`telefone_normalizado`, `placa_normalizada`) gravadas pela aplicação, porque a normalização de
+kana não existe no PostgreSQL sem extensão.
+
+Índices: único em `(empresa_id, placa_normalizada)`; de busca em `(empresa_id, nome_normalizado)`,
+`(empresa_id, leitura_normalizada)` e `(empresa_id, telefone_normalizado)`.
+
+`oficina.cliente` leva `unique (empresa_id, id)`, no molde de `plataforma.usuario`, e
+`oficina.veiculo` referencia `(empresa_id, cliente_id)` contra essa restrição. Chave estrangeira
+só em `cliente_id` deixaria ligar veículo de uma oficina a cliente de outra, que é a RG-001
+furada por dentro.
+
+- [ ] **Passo 4: rodar e ver passar**
+- [ ] **Passo 5: commit**
+
+---
+
+### Task 6: Backend do cliente
+
+**Arquivos:**
+- Criar: `apps/backend/src/cadastro/cliente.service.ts`, `cliente.controller.ts`, `cliente.module.ts`, `cliente.repositorio.ts`
+- Teste: `apps/backend/src/cadastro/cliente.integracao.spec.ts`
+
+**Interfaces:**
+- Consome: Task 1 (normalização), Task 3 (`Autenticada('dono')`), Task 5 (tabelas), `UnidadeDeTrabalho`.
+- Produz: `POST /clientes`, `PATCH /clientes/:id`, `GET /clientes?busca=`, `GET /clientes/:id`,
+  `POST /clientes/:id/arquivar` e `POST /clientes/:id/desarquivar` (as duas últimas com
+  `Autenticada('dono')`).
+
+- [ ] **Passo 1: escrever o teste que falha**
+
+Os treze cenários do DOC-02 §5, transcritos literalmente pela skill `testes-gherkin`. Mais o
+**Foco de revisão 4**: cliente arquivado não aparece no aviso de duplicata nem na contagem de
+veículos. E o **Foco de revisão 2** aplicado à rota: `busca=%`, `busca=_`, busca vazia e busca de
+10 000 caracteres não derrubam a rota nem devolvem a tabela inteira.
+
+- [ ] **Passo 2: rodar e ver falhar**
+- [ ] **Passo 3: implementar**
+
+Toda consulta em texto, dentro da unidade de trabalho. O `LIKE` da busca escapa `%` e `_` da
+entrada. Nenhuma rota de `DELETE`.
+
+- [ ] **Passo 4: rodar e ver passar**
+- [ ] **Passo 5: commit**
+
+---
+
+### Task 7: Frontend do cliente
+
+**Arquivos:**
+- Criar: `apps/frontend/src/app/clientes/page.tsx`, `lista-de-clientes.tsx`, `ficha-do-cliente.tsx`, `formulario-de-cliente.tsx`
+- Modificar: `apps/frontend/src/i18n/textos.ts`
+- Teste: `apps/frontend/src/app/clientes/lista-de-clientes.spec.tsx`, `formulario-de-cliente.spec.tsx`
+
+**Interfaces:**
+- Consome: as rotas da Task 6; `textos()` e `formato` do i18n da FND-2.
+- Produz: a rota `/clientes`, para onde a entrada passa a levar (DOC-02 §6).
+
+- [ ] **Passo 1: escrever o teste que falha**
+
+- A lista mostra nome, leitura, telefone e a contagem de veículos, e **não** mostra identificador
+  interno (RG-010) nem cliente arquivado.
+- O botão de arquivar não aparece para o mecânico.
+- **Não existe botão de apagar em lugar nenhum da tela** (RN-02-007).
+- O aviso de duplicata aparece como texto.
+- O teste `sem-texto-fixo.spec.ts`, já existente, continua passando: nenhuma string nova fixa no
+  código (RG-008).
+
+- [ ] **Passo 2: rodar e ver falhar**
+- [ ] **Passo 3: implementar as telas e os textos em pt-BR e ja**
+- [ ] **Passo 4: rodar e ver passar**
+- [ ] **Passo 5: commit**
+
+**Fim da CAD-1A.** Bateria completa duas vezes, relatório em
+`docs/relatorios/SESSAO-CAD-1A-relatorio.md`, pull request.
+
+---
+
+### Task 8: Backend do veículo
+
+**Arquivos:**
+- Criar: `apps/backend/src/cadastro/veiculo.service.ts`, `veiculo.controller.ts`, `veiculo.repositorio.ts`
+- Modificar: `apps/backend/src/cadastro/cliente.module.ts`
+- Teste: `apps/backend/src/cadastro/veiculo.integracao.spec.ts`
+
+**Interfaces:**
+- Consome: Task 1, Task 3, Task 5, e o repositório de cliente da Task 6.
+- Produz: `POST /veiculos`, `PATCH /veiculos/:id`, `GET /veiculos?busca=`, `GET /veiculos/:id`,
+  `POST /veiculos/:id/arquivar`, `POST /veiculos/:id/desarquivar` (as duas últimas só para o dono),
+  e no corpo da resposta de gravação a lista de avisos (placa estranha, quilometragem menor).
+
+- [ ] **Passo 1: escrever o teste que falha**
+
+Os quinze cenários do DOC-03 §5, literalmente. "Vencido" se apura contra a data de hoje em JST, e
+o teste fixa a data para não depender do dia em que roda.
+
+- [ ] **Passo 2 a 5:** falhar, implementar, passar, commit.
+
+---
+
+### Task 9: Frontend do veículo
+
+**Arquivos:**
+- Criar: `apps/frontend/src/app/veiculos/page.tsx`, `lista-de-veiculos.tsx`, `ficha-do-veiculo.tsx`, `formulario-de-veiculo.tsx`
+- Modificar: `apps/frontend/src/i18n/textos.ts`, `ficha-do-cliente.tsx` (lista de veículos do cliente)
+- Teste: `apps/frontend/src/app/veiculos/lista-de-veiculos.spec.tsx`, `formulario-de-veiculo.spec.tsx`
+
+**Interfaces:**
+- Consome: as rotas da Task 8.
+- Produz: a rota `/veiculos`.
+
+- [ ] **Passo 1: escrever o teste que falha**
+
+- A lista mostra placa como foi digitada, modelo, cliente e a data do vencimento, com "vencido" em
+  **texto** (RG-011), e não mostra a janela de 90/60/30 dias, que é DOC-06.
+- O aviso de placa estranha aparece em texto e **não** impede gravar.
+- **Foco de revisão 4:** o seletor de cliente do cadastro de veículo não oferece cliente
+  arquivado.
+- Sem botão de apagar.
+
+- [ ] **Passo 2 a 5:** falhar, implementar, passar, commit.
+
+**Fim da CAD-1B.** Relatório em `docs/relatorios/SESSAO-CAD-1B-relatorio.md`, pull request.
