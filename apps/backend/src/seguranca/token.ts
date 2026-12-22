@@ -5,9 +5,13 @@
  *
  * Diferença para o chassi: não há sessão nem origem no token, porque aqui ainda não existe tabela
  * de sessão.
- * [DEBITO: LACUNA-017 — renovação e revogação de sessão. Sem elas o usuário entra de novo a cada
- *  15 minutos e um token emitido vale até vencer — sessão-alvo: sessão de endurecimento da
- *  autenticação, antes da primeira tela]
+ * A renovação existe (`POST /autenticacao/renovar`): troca um token ainda válido por outro de prazo
+ * cheio. É a metade feita da LACUNA-017, que continua aberta.
+ * [DEBITO: revogação de token — sessão de endurecimento da entrada. Sem registro de sessão no
+ *  banco, nada mata um token emitido; e, como a renovação não tem teto, um token roubado não vale
+ *  só até vencer: vale enquanto for renovado e o usuário existir na oficina. Um teto de duração
+ *  da sessão pede um dado a mais aqui dentro (o instante da entrada) e uma decisão de quanto
+ *  tempo — antes da ASS-1]
  */
 import * as jwt from 'jsonwebtoken';
 
