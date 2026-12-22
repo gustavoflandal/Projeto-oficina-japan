@@ -118,6 +118,62 @@ describe('entrar', () => {
     });
   });
 
+  describe('código de correlação para o suporte (RG-010)', () => {
+    const CODIGO = '0f6f1c2a-9e4b-4c1d-8a77-5d2e9b3c1a10';
+    const comCabecalho = (status: number, correlacao: string, corpo: unknown = {}): Response =>
+      new Response(JSON.stringify(corpo), {
+        status,
+        headers: { 'content-type': 'application/json', 'x-correlacao': correlacao },
+      });
+
+    test.each([403, 404, 429, 500, 503])(
+      'indisponibilidade %i leva o código que a API devolveu no cabeçalho',
+      async (status) => {
+        expect(await entrarCom(() => comCabecalho(status, CODIGO))).toStrictEqual({
+          situacao: 'INDISPONIVEL',
+          correlacao: CODIGO,
+        });
+      },
+    );
+
+    test('resposta 200 malformada também leva o código: é falha que o suporte precisa achar', async () => {
+      expect(await entrarCom(() => comCabecalho(200, CODIGO, { tokenDeAcesso: '' }))).toStrictEqual(
+        { situacao: 'INDISPONIVEL', correlacao: CODIGO },
+      );
+    });
+
+    test.each([401, 400, 413])(
+      'recusa %i não leva código nenhum: continua sendo só a situação',
+      async (status) => {
+        expect(await entrarCom(() => comCabecalho(status, CODIGO))).toStrictEqual({
+          situacao: 'RECUSADA',
+        });
+      },
+    );
+
+    test('o código vem do cabeçalho; o que estiver no corpo do erro não chega à tela', async () => {
+      const resultado = await entrarCom(() =>
+        json(500, { codigo: 'API_ERRO_INTERNO', correlacao: CODIGO, mensagem: 'texto da API' }),
+      );
+      expect(resultado).toStrictEqual({ situacao: 'INDISPONIVEL' });
+    });
+
+    test.each([
+      ['curto demais', 'abc'],
+      ['longo demais', 'a'.repeat(65)],
+      ['com marcação', '<b>abcdefgh</b>'],
+      ['com espaço', 'ligue para 0120 000 000'],
+      ['com letra fora do ASCII', 'código-do-suporte'],
+    ])('código %s é descartado: só o formato de código vai para a tela', async (_caso, valor) => {
+      const resposta = new Response('{}', { status: 500 });
+      // O construtor de Headers recusa parte destes valores; um intermediário não recusaria.
+      Object.defineProperty(resposta, 'headers', {
+        value: { get: (nome: string) => (nome === 'x-correlacao' ? valor : null) },
+      });
+      expect(await entrarCom(() => resposta)).toStrictEqual({ situacao: 'INDISPONIVEL' });
+    });
+  });
+
   test('rede fora do ar é indisponibilidade, não erro solto na tela', async () => {
     const resultado = await entrarCom(() => {
       throw new TypeError('fetch failed');

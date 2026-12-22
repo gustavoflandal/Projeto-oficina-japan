@@ -4,10 +4,11 @@ import { dicionarioPt } from '../../i18n/dicionario-pt';
 import { t } from '../../i18n/textos';
 import { SITUACOES_DA_TELA, TelaDeEntrada, type SituacaoDaTela } from './tela-de-entrada';
 
-function desenhar(situacao: SituacaoDaTela, email = '', senha = ''): string {
+function desenhar(situacao: SituacaoDaTela, email = '', senha = '', correlacao?: string): string {
   return renderToStaticMarkup(
     <TelaDeEntrada
       situacao={situacao}
+      correlacao={correlacao}
       email={email}
       senha={senha}
       textos={t}
@@ -111,6 +112,38 @@ describe('tela de entrada', () => {
       expect(html).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}/i);
       expect(html).not.toContain(situacao);
     }
+  });
+
+  describe('código para o suporte (RG-010)', () => {
+    const CODIGO = '0f6f1c2a-9e4b-4c1d-8a77-5d2e9b3c1a10';
+
+    test('indisponível com código: a frase do dicionário e o código, dentro do aviso', () => {
+      const html = desenhar('INDISPONIVEL', 'dono@oficina.example', '', CODIGO);
+      const aviso = /<div role="alert"[^>]*>(.*?)<\/div>/.exec(html)?.[1] ?? '';
+      expect(textoVisivel(aviso)).toBe(
+        [
+          dicionarioPt['entrar.erro.indisponivel'],
+          dicionarioPt['entrar.erro.codigo-para-o-suporte'],
+          CODIGO,
+        ].join(' '),
+      );
+      expect(html.split(CODIGO)).toHaveLength(2);
+    });
+
+    test('indisponível sem código: só a frase, sem falar em código', () => {
+      const html = desenhar('INDISPONIVEL', 'dono@oficina.example');
+      expect(textoVisivel(html)).toContain(dicionarioPt['entrar.erro.indisponivel']);
+      expect(textoVisivel(html)).not.toContain(dicionarioPt['entrar.erro.codigo-para-o-suporte']);
+    });
+
+    test.each(SITUACOES_DA_TELA.filter((situacao) => situacao !== 'INDISPONIVEL'))(
+      'em %s o código não aparece, mesmo que sobre de uma tentativa anterior',
+      (situacao) => {
+        const html = desenhar(situacao, 'dono@oficina.example', '', CODIGO);
+        expect(html).not.toContain(CODIGO);
+        expect(textoVisivel(html)).not.toContain(dicionarioPt['entrar.erro.codigo-para-o-suporte']);
+      },
+    );
   });
 
   test('a senha digitada não aparece em lugar nenhum além do próprio campo', () => {

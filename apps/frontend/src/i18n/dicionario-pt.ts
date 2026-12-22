@@ -16,6 +16,8 @@ export const dicionarioPt = {
   // Uma só frase para email que não existe e para senha errada: a tela não revela qual foi.
   'entrar.erro.recusada': 'Email ou senha incorretos.',
   'entrar.erro.indisponivel': 'Não foi possível entrar agora. Tente de novo em instantes.',
+  // Vem antes do código de correlação, que não identifica oficina nem pessoa (RG-010).
+  'entrar.erro.codigo-para-o-suporte': 'Se continuar, informe este código ao suporte:',
 
   'falha.titulo': 'Algo deu errado.',
   'falha.tentar-de-novo': 'Tentar de novo',

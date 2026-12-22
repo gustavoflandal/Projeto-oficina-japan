@@ -26,6 +26,13 @@ const AVISO_DE_FALHA: Partial<Record<SituacaoDaTela, ChaveDeTexto>> = {
 
 export interface PropriedadesDaTelaDeEntrada {
   readonly situacao: SituacaoDaTela;
+  /**
+   * Código de correlação da tentativa que falhou. Só aparece na indisponibilidade: é o que o dono
+   * da oficina informa ao suporte (RG-010). Na recusa não há código, por construção.
+   * [PREMISSA: a correlação não é "identificador interno" para a RG-010 — não identifica oficina
+   *  nem pessoa, e existe para ser dita ao suporte. O DOC-00 não diz isso com todas as letras]
+   */
+  readonly correlacao?: string | undefined;
   readonly email: string;
   readonly senha: string;
   readonly textos: (chave: ChaveDeTexto) => string;
@@ -40,6 +47,7 @@ const CAMPO =
 
 export function TelaDeEntrada({
   situacao,
+  correlacao,
   email,
   senha,
   textos,
@@ -89,12 +97,18 @@ export function TelaDeEntrada({
               onChange={(evento) => aoMudarSenha(evento.target.value)}
             />
             {avisoDeFalha === undefined ? null : (
-              <p
+              <div
                 role="alert"
                 className="mt-5 rounded-lg border-l-4 border-alerta bg-alerta/10 px-4 py-3 text-base font-medium text-alerta"
               >
-                {textos(avisoDeFalha)}
-              </p>
+                <p>{textos(avisoDeFalha)}</p>
+                {situacao !== 'INDISPONIVEL' || correlacao === undefined ? null : (
+                  <p className="mt-2 text-sm font-normal text-tinta">
+                    {textos('entrar.erro.codigo-para-o-suporte')}{' '}
+                    <span className="select-all break-all font-mono">{correlacao}</span>
+                  </p>
+                )}
+              </div>
             )}
             <button
               type="submit"

@@ -3,9 +3,16 @@
  *
  * A API não revela se um email existe: email inexistente e senha errada têm a mesma resposta.
  * Aqui isso é mantido por construção — a recusa não carrega nada além de si mesma. O corpo da
- * resposta de erro nem é lido, então nenhum código, campo ou correlação consegue mudar a tela.
+ * resposta de erro nem é lido, então nenhum código, campo ou texto da API consegue mudar a tela.
+ *
+ * A indisponibilidade leva uma coisa só além de si mesma: o código de correlação, lido do
+ * cabeçalho e aceito apenas no formato de código. É o que o dono da oficina informa ao suporte
+ * (RG-010); sem ele, "não foi possível entrar agora" não deixa pista nenhuma para quem atende.
+ * Quando a falha é do caminho — sem rede, ou a API fora do ar — não há código: nenhum registro
+ * foi feito para ele apontar.
  */
 import { idiomaDaApi } from '../i18n/idioma';
+import { CABECALHO_DE_CORRELACAO, lerCorrelacao } from './correlacao';
 import type { Sessao } from '../sessao/sessao-em-memoria';
 
 /** Mesma origem da página: quem leva o pedido até a API é o servidor do frontend. */
@@ -20,7 +27,7 @@ export type ResultadoDaEntrada =
   | { readonly situacao: 'ENTROU'; readonly sessao: Sessao }
   | { readonly situacao: 'FALTA_PREENCHER' }
   | { readonly situacao: 'RECUSADA' }
-  | { readonly situacao: 'INDISPONIVEL' };
+  | { readonly situacao: 'INDISPONIVEL'; readonly correlacao?: string };
 
 export interface DependenciasDaEntrada {
   readonly buscar: typeof fetch;
@@ -58,13 +65,19 @@ export async function entrar(
       body: JSON.stringify({ email: credenciais.email, senha: credenciais.senha }),
       cache: 'no-store',
     });
-    // 400 é dado que a API recusou pelo formato. Para quem digitou, é a mesma recusa.
-    if (resposta.status === 401 || resposta.status === 400) return RECUSADA;
-    if (resposta.status !== 200) return INDISPONIVEL;
-    const sessao = lerSessao(await resposta.json(), inicio);
-    return sessao === null ? INDISPONIVEL : { situacao: 'ENTROU', sessao };
+    // 400 é dado que a API recusou pelo formato, e 413 pelo tamanho. Para quem digitou, é a
+    // mesma recusa.
+    if ([401, 400, 413].includes(resposta.status)) return RECUSADA;
+    const correlacao = lerCorrelacao(resposta.headers.get(CABECALHO_DE_CORRELACAO));
+    const indisponivel: ResultadoDaEntrada =
+      correlacao === undefined ? INDISPONIVEL : { situacao: 'INDISPONIVEL', correlacao };
+    if (resposta.status !== 200) return indisponivel;
+    // Resposta que não é JSON também é falha com código: o cabeçalho já foi lido.
+    const corpo: unknown = await resposta.json().catch(() => null);
+    const sessao = lerSessao(corpo, inicio);
+    return sessao === null ? indisponivel : { situacao: 'ENTROU', sessao };
   } catch {
-    // Sem rede, ou resposta que não é JSON. O motivo não vai para a tela.
+    // Sem rede. O motivo não vai para a tela.
     return INDISPONIVEL;
   }
 }

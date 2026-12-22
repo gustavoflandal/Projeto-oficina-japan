@@ -20,6 +20,7 @@ export function FormularioDeEntrada(): ReactElement {
   const [situacao, definirSituacao] = useState<SituacaoDaTela>('PARADA');
   const [email, definirEmail] = useState('');
   const [senha, definirSenha] = useState('');
+  const [correlacao, definirCorrelacao] = useState<string | undefined>(undefined);
   // Antes da entrada não há usuário, logo não há idioma de usuário. Depois, vale o dele.
   const [textos, definirTextos] = useState<(chave: ChaveDeTexto) => string>(() => t);
 
@@ -38,12 +39,15 @@ export function FormularioDeEntrada(): ReactElement {
       const doUsuario = textosEm(resultado.sessao.idioma);
       definirTextos(() => doUsuario);
     }
+    // O código vale só para a tentativa que falhou agora; o de uma tentativa anterior some.
+    definirCorrelacao(resultado.situacao === 'INDISPONIVEL' ? resultado.correlacao : undefined);
     definirSituacao(resultado.situacao);
   }
 
   return (
     <TelaDeEntrada
       situacao={situacao}
+      correlacao={correlacao}
       email={email}
       senha={senha}
       textos={textos}
