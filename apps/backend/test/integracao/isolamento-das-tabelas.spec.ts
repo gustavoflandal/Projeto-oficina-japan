@@ -1160,13 +1160,43 @@ describe('Placa única por oficina, pela forma normalizada', () => {
     // Traço de pontuação (Pd).
     ...[0x2d, 0x58a, 0x5be, 0x1400, 0x1806, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015],
     ...[0x2e17, 0x2e1a, 0x2e3a, 0x2e3b, 0x2e40, 0x2e5d, 0x301c, 0x3030, 0x30a0],
-    ...[0xfe31, 0xfe32, 0xfe58, 0xfe63, 0xff0d, 0x10ead],
+    ...[0xfe31, 0xfe32, 0xfe58, 0xfe63, 0xff0d, 0x10d6e, 0x10ead],
     // Menos matemático, ・, ー, as formas de meia largura dos dois, e o ヶ pequeno.
     ...[0x2212, 0x30fb, 0x30fc, 0xff65, 0xff70, 0x30f6],
     // Letra latina minúscula.
     ...Array.from({ length: 26 }, (_, n) => 0x61 + n),
   ];
   const nomeDe = (ponto: number) => `U+${ponto.toString(16).toUpperCase().padStart(4, '0')}`;
+
+  /**
+   * Fecha a classe. A normalização tira espaço e traço POR CLASSE (\s e \p{Pd}); a restrição do
+   * banco e a lista acima são POR PONTO DE CÓDIGO. Este caso afirma que as duas dizem o mesmo no
+   * Unicode que o Node em execução conhece.
+   *
+   * SE ESTE CASO FALHAR depois de uma atualização do Node: o Unicode ganhou um espaço ou um
+   * traço. Não é defeito de quem atualizou, e a saída é barata —
+   *   1. acrescente o ponto de código à lista NUNCA_NA_FORMA, acima;
+   *   2. escreva uma migração NOVA que troque a restrição veiculo_placa_normalizada_na_forma por
+   *      uma com o caractere a mais (drop constraint + add constraint, numa instrução só; é CHECK,
+   *      e passa para o dono do banco sobre tabela povoada).
+   * A migração 0004 NÃO se edita: o migrador recusa migração aplicada que mudou de conteúdo.
+   * Enquanto isso não for feito, nada quebra em produção: a restrição só fica atrás da
+   * normalização, e nunca recusa forma legítima.
+   */
+  test('todo espaço (\\s) e todo traço de pontuação (\\p{Pd}) que este Node conhece está na lista', () => {
+    const daClasse: number[] = [];
+    for (let ponto = 0; ponto <= 0x10ffff; ponto += 1) {
+      if (ponto >= 0xd800 && ponto <= 0xdfff) continue;
+      if (/[\s\p{Pd}]/u.test(String.fromCodePoint(ponto))) daClasse.push(ponto);
+    }
+    const naLista = new Set(NUNCA_NA_FORMA);
+    expect(
+      daClasse.filter((ponto) => !naLista.has(ponto)).map(nomeDe),
+      `fora da lista, no Unicode ${process.versions.unicode} do Node ${process.version}`,
+    ).toEqual([]);
+    // E a classe não está vazia por engano de expressão: o hífen e o espaço comum estão nela.
+    expect(daClasse).toEqual(expect.arrayContaining([0x20, 0x2d, 0x3000, 0x2015]));
+  });
 
   test('a premissa: normalizarPlaca não produz nenhum desses caracteres, com o Unicode inteiro varrido', () => {
     const produzidos = new Set<number>();

@@ -112,19 +112,21 @@ create table oficina.veiculo (
     --      U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF;
     --   2. traço de pontuação, categoria Pd: o hífen, U+058A, U+05BE, U+1400, U+1806, U+2010 a
     --      U+2015, U+2E17, U+2E1A, U+2E3A, U+2E3B, U+2E40, U+2E5D, U+301C, U+3030, U+30A0, U+FE31,
-    --      U+FE32, U+FE58, U+FE63, U+FF0D, U+10EAD;
+    --      U+FE32, U+FE58, U+FE63, U+FF0D, U+10D6E, U+10EAD;
     --   3. o menos matemático U+2212, ・ U+30FB, ー U+30FC e as formas de meia largura U+FF65 e
     --      U+FF70;
     --   4. o ヶ pequeno U+30F6, dobrado em ケ;
     --   5. letra latina minúscula, a a z.
-    -- A lista de Pd é a do Unicode de hoje: traço que o Unicode criar depois não entra aqui
-    -- sozinho, e a normalização, que é por classe, o tira do mesmo jeito.
+    -- As listas de espaço e de Pd são as do Unicode 17: caractere que o Unicode criar depois não
+    -- entra aqui sozinho, e a normalização, que é por classe, o tira do mesmo jeito. O teste de
+    -- isolamento compara as listas com as classes do Node em execução e falha quando divergirem;
+    -- a correção é uma migração nova que troque esta restrição, nunca a edição desta.
     constraint veiculo_placa_normalizada_na_forma check (
       placa_normalizada !~ (
         '[-a-z'
         '\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF'
         '\u058A\u05BE\u1400\u1806\u2010-\u2015\u2E17\u2E1A\u2E3A\u2E3B\u2E40\u2E5D'
-        '\u301C\u3030\u30A0\uFE31\uFE32\uFE58\uFE63\uFF0D\U00010EAD'
+        '\u301C\u3030\u30A0\uFE31\uFE32\uFE58\uFE63\uFF0D\U00010D6E\U00010EAD'
         '\u2212\u30FB\u30FC\uFF65\uFF70\u30F6]'
       )
     ),
