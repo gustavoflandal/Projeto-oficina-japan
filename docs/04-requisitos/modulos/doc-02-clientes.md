@@ -40,10 +40,10 @@ mesma pessoa (RN-02-011).
 
 ## 4. Regras
 
-Forma de busca: a **forma normalizada** de um texto é o texto sem espaço (de meia e de largura
-total), com letra latina em maiúscula, dígito e letra de largura total convertidos para meia
-largura, kana de meia largura convertido para largura total e hiragana convertido para katakana.
-Vale para nome, leitura e telefone, e é usada só para comparar, procurar e ordenar.
+Forma de busca: a **forma normalizada** de um texto é o texto depois do NFKC, sem espaço (de meia
+e de largura total), sem separador como o DOC-03 §4 define por classe, com letra latina em
+maiúscula, `ヶ` dobrado em `ケ` e hiragana convertido para katakana. Vale para nome, leitura e
+telefone, e é usada só para comparar, procurar e ordenar.
 
 | ID | Regra | Classificação |
 | --- | --- | --- |
@@ -53,7 +53,7 @@ Vale para nome, leitura e telefone, e é usada só para comparar, procurar e ord
 | RN-02-004 | A busca por nome casa trecho, não só começo, e procura no nome **e** na leitura, comparando pela forma normalizada. Quem digita `やまだ` acha quem está gravado como `ヤマダタロウ`. | comum |
 | RN-02-004a | Termo de busca cuja forma normalizada fica vazia — vazio, só espaço, ou só separadores como `ー` — é tratado como busca ausente: a lista sai sem filtro, e o aviso de duplicata da RN-02-011 não mostra ninguém. Nunca vira `LIKE '%%'` casando a oficina inteira por acidente. | comum |
 | RN-02-005 | A lista ordena pela forma normalizada da leitura quando ela existe e pela do nome quando não existe, com ordenação binária do banco sobre essa forma, para dar o mesmo resultado em qualquer máquina. | comum |
-| RN-02-006 | A busca por telefone compara pela forma normalizada, descartando também parênteses e todos os separadores `-`, `－`, `−`, `‐`, `–`, `—`, `ー` e `・` dos dois lados. O `ー` entra porque é o que sai do teclado japonês quando se digita hífen. | comum |
+| RN-02-006 | A busca por telefone compara pela forma normalizada, descartando também parênteses. Os separadores já saem da forma normalizada de todo texto, por classe, como o DOC-03 §4 define. O `ー` entra porque é o que sai do teclado japonês quando se digita hífen. | comum |
 | RN-02-007 | **Apagar cliente não existe na v1, para nenhum papel.** Remover da operação é arquivar. `[LACUNA-001]` | `[INVIOLÁVEL]` |
 | RN-02-008 | Cliente arquivado sai da busca e da lista do balcão e continua ligado aos veículos e ao histórico. | `[INVIOLÁVEL]` |
 | RN-02-009 | Só o dono arquiva e desarquiva cliente (ADR-0020). | `[INVIOLÁVEL]` |

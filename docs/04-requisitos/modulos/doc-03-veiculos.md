@@ -42,14 +42,35 @@ são clientes diferentes do SaaS, e o isolamento é da RG-001.
 
 ## 4. Regras
 
-**Forma normalizada da placa:** sem espaço (de meia e de largura total); sem nenhum dos
-separadores `-`, `－`, `−`, `‐`, `–`, `—`, `ー` e `・`; com dígito e letra latina de largura total
-convertidos para meia largura, letra latina em maiúscula, e kana de meia largura convertido para
-largura total.
+**Separador, definido por classe e não por lista.** É separador, e sai da forma normalizada de
+qualquer texto deste sistema:
 
-O `・` entra nessa lista porque a chapa preenche com ele o número de menos de quatro algarismos:
-`品川 300 あ ・・12` e `品川 300 あ 12` são a mesma placa, e deixar o `・` passar deixaria o mesmo
-carro ser cadastrado duas vezes, furando a RN-03-003 por dentro.
+1. todo caractere de categoria Unicode `Pd` (traço de pontuação) — isso abrange `-`, `‐`, `‑`,
+   `‒`, `–`, `—`, `―`, `－` e qualquer outro que venha a existir;
+2. mais este conjunto fechado, que separa igual mas não é `Pd`: `−` (U+2212, sinal de menos
+   matemático, categoria `Sm`), `・` (U+30FB, categoria `Po`) e `ー` (U+30FC, prolongador,
+   categoria `Lm`).
+
+As formas de meia largura `･` e `ｰ` caem nas anteriores pelo NFKC, que é o primeiro passo da
+normalização.
+
+*Por que classe e não lista:* a lista enumerada falhou três vezes seguidas na mesma semana — U+2010
+e U+2212, depois U+2013 e U+2014, depois U+2015 e U+2012, este último o que o Windows japonês
+produz ao converter travessão. Enumerar caractere a caractere num sistema que recebe texto de
+teclado japonês, de planilha e de corretor automático é escolher descobrir o próximo em produção.
+
+O `・` é separador porque a chapa preenche com ele o número de menos de quatro algarismos:
+`品川 300 あ ・・12` e `品川 300 あ 12` são a mesma placa, e deixá-lo passar deixaria o mesmo carro
+ser cadastrado duas vezes, furando a RN-03-003 por dentro.
+
+**Forma normalizada da placa:** NFKC, depois sem espaço (de meia e de largura total), sem
+separador como definido acima, com letra latina em maiúscula, e com `ヶ` (U+30F6) dobrado em `ケ`
+(U+30B1).
+
+*Por que a dobra do `ヶ`:* a cidade se escreve `袖ケ浦` com o `ケ` grande e a chapa traz `袖ヶ浦` com
+o pequeno. São dois caracteres diferentes para a mesma região, as duas grafias circulam, e sem a
+dobra o mesmo carro entra duas vezes. Na placa o `ケ` só aparece em nome de região — a posição do
+uso é hiragana ou letra latina — então dobrar não confunde placa nenhuma.
 
 Ao contrário da leitura do nome do cliente (RN-02-004), **hiragana e katakana não são igualados
 aqui**: na placa o kana é parte do identificador, não leitura de um nome. `品川 300 あ 12-34` e
@@ -121,6 +142,17 @@ Cenário: número preenchido com ponto é a mesma placa
 
 Cenário: recusar placa que é só separador
   Quando o balcão cadastra um veículo com placa "・・"
+  Então o cadastro é recusado
+
+Cenário: as duas grafias de 袖ケ浦 são a mesma placa
+  Dado um veículo com placa "袖ヶ浦 300 さ 12-34"
+  Quando o balcão cadastra outro veículo com placa "袖ケ浦 300 さ 12-34"
+  Então o cadastro é recusado
+  E a mensagem diz que a placa já existe nesta oficina
+
+Cenário: travessão do teclado japonês não cria placa nova
+  Dado um veículo com placa "品川 300 あ 12-34"
+  Quando o balcão cadastra outro veículo com placa "品川300あ12―34"
   Então o cadastro é recusado
 
 Cenário: aceitar região com katakana no meio sem avisar
