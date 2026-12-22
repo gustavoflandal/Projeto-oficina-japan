@@ -157,9 +157,12 @@ automático fica fora.
 ## 8. Deixado para quem constrói
 
 - Modelagem de nome de cliente: japonês usa kanji + kana, e brasileiro usa alfabeto latino.
-  Decidir se há campo de leitura (furigana) ou campo único.
+  Decidir se há campo de leitura (furigana) ou campo único. **Decidido pelo ADR-0018:** campo
+  de nome em qualquer escrita mais campo de leitura em kana, opcional.
 - Formato da placa japonesa (região + classificação + kana + número) — validar ou aceitar livre.
-- Estrutura de permissão dentro da oficina (dono x mecânico), se houver na v1.
+  **Decidido pelo ADR-0019:** aceita livre, com aviso que não bloqueia.
+- Estrutura de permissão dentro da oficina (dono x mecânico), se houver na v1. **Decidido pelo
+  ADR-0020:** dois papéis, cobrados desde a CAD-1.
 - Organização de repositório, documentação e pasta `.claude`, seguindo o padrão já usado nos
   outros projetos (referência: Aferi).
 - Nome do produto e identidade visual dentro do portfólio.

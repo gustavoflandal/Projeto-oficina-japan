@@ -16,8 +16,8 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 | LACUNA-008 | Conta Paddle aberta e aprovada para vendedor brasileiro, e disponibilidade de sandbox | Sessão de assinatura. Sem sandbox não se constrói nem testa o checkout | Aberta |
 | LACUNA-009 | Oficina-piloto nomeada e comprometida | Ordem das telas e validação contra operação real | Aberta |
 | LACUNA-010 | Nome do produto e identidade visual dentro do portfólio | Marca, domínio, checkout | Aberta |
-| LACUNA-011 | Modelagem do nome do cliente: kanji, kana e alfabeto latino; campo de leitura (furigana) | Modelo de dados do cadastro de cliente | Aberta |
-| LACUNA-012 | Estrutura de permissão dentro da oficina (dono × mecânico) na v1 | Autenticação e telas | Aberta |
+| LACUNA-011 | Modelagem do nome do cliente: kanji, kana e alfabeto latino; campo de leitura (furigana) | Modelo de dados do cadastro de cliente | **Fechada pelo ADR-0018** em 22/12/2026 |
+| LACUNA-012 | Estrutura de permissão dentro da oficina (dono × mecânico) na v1 | Autenticação e telas | **Fechada pelo ADR-0020** em 22/12/2026 |
 | LACUNA-013 | Backup, retenção e procedimento de restauração | Entrada em produção | Aberta |
 | LACUNA-014 | A rota de entrada (`POST /autenticacao/entrar`) não tem limite de tentativas, bloqueio temporário nem proteção contra negação de serviço. A tabela de credencial do chassi, que guarda falhas e bloqueio, não foi copiada. Ver o detalhe abaixo | **Entrada em produção** | Aberta |
 | LACUNA-015 | O DOC-00 não tem ID de requisito para autenticação. Os erros e a auditoria da FND-2 citam `RG-001` de forma provisória. A auditoria é só de inclusão: linha gravada com o ID provisório não pode ser corrigida depois, então o ID definitivo precisa existir antes de o cadastro de usuário rodar com dado real (`[DEBITO]` em `cadastro-de-usuario.ts`) | Matriz requisito → arquivo → teste da autenticação; **primeiro cadastro de usuário real** | Aberta |

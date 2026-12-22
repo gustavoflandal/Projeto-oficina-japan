@@ -29,6 +29,8 @@ Esqueleto conceitual. Campos e tipos exatos ficam para a sessão FND-2 e seguint
 
 ## Em aberto
 
-- `[LACUNA-011]` Nome de cliente em kanji, kana e alfabeto latino; existência de campo de leitura.
-- `[LACUNA-012]` Permissão dentro do inquilino.
+- ~~`[LACUNA-011]`~~ Nome de cliente: campo de nome em qualquer escrita e campo de leitura em
+  kana, opcional, com busca nos dois (ADR-0018). Detalhe no DOC-02.
+- ~~`[LACUNA-012]`~~ Permissão dentro do inquilino: papel de dono e de mecânico na coluna
+  `plataforma.usuario.papel`, lido no banco a cada pedido (ADR-0020). Migração `0003`.
 - Orçamento: entidade separada ou estado da OS. Decisão do construtor na sessão OS-1A.

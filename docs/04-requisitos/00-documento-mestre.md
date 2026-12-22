@@ -15,8 +15,8 @@ interface em português e japonês. Visão em `docs/00-visao/visao-do-produto.md
 | Doc | Módulo | Fase | Estado |
 | --- | --- | --- | --- |
 | DOC-01 | Fundação, inquilino, usuário e idioma | 1 | Rascunho |
-| DOC-02 | Clientes | 1 | Rascunho |
-| DOC-03 | Veículos | 1 | Rascunho |
+| DOC-02 | Clientes | 1 | Rascunho para revisão |
+| DOC-03 | Veículos | 1 | Rascunho para revisão |
 | DOC-04 | Catálogo de serviços e peças | 1 | Rascunho |
 | DOC-05 | Ordem de serviço e orçamento | 1 | Rascunho |
 | DOC-06 | Aviso de shaken | 1 | Rascunho |

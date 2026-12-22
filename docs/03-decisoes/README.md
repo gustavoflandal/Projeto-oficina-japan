@@ -24,6 +24,9 @@ vale. ADR não se apaga: substitui-se.
 | 0015 | Stack herdada do portfólio | Aceita (leitura a confirmar) |
 | 0016 | Imposto de consumo exibido no orçamento | Aceita |
 | 0017 | Modelo de IA conforme a complexidade | Aceita |
+| 0018 | Nome do cliente com campo de leitura opcional | Aceita |
+| 0019 | Placa aceita livre, com aviso quando não parece japonesa | Aceita |
+| 0020 | Dois papéis dentro da oficina: dono e mecânico | Aceita |
 
 ## Leitura a confirmar
 
