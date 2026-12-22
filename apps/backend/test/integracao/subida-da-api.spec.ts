@@ -61,7 +61,8 @@ function ambiente(bancoUrl: string): NodeJS.ProcessEnv {
 }
 
 async function subir(bancoUrl: string): Promise<INestApplication> {
-  const aplicacao = await criarAplicacao(ambiente(bancoUrl));
+  // O registro fica calado: as recusas daqui são provocadas.
+  const aplicacao = await criarAplicacao(ambiente(bancoUrl), () => false);
   abertas.push(aplicacao);
   await aplicacao.init();
   return aplicacao;

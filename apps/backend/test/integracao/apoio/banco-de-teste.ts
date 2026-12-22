@@ -36,6 +36,30 @@ async function comoAdministrador(sql: string[]): Promise<void> {
   }
 }
 
+/**
+ * Espera as conexões do teste terminarem de fechar antes de derrubar o banco. `pool.end()` volta
+ * quando o cliente mandou o encerramento, não quando o servidor o processou; derrubar com
+ * `force` nesse intervalo faz o servidor responder 57P01 a um cliente que já não tem quem ouça o
+ * erro, e a bateria termina com "Unhandled Error" sem teste nenhum ter falhado. Passado o prazo,
+ * a derrubada segue com `force` do mesmo jeito: sobra de conexão não pode prender o banco.
+ */
+async function esperarConexoesFecharem(nome: string): Promise<void> {
+  const cliente = new Client({ connectionString: urlDoAdministrador() });
+  await cliente.connect();
+  try {
+    for (let tentativa = 0; tentativa < 100; tentativa += 1) {
+      const { rows } = await cliente.query<{ abertas: number }>(
+        'select count(*)::int as abertas from pg_stat_activity where datname = $1',
+        [nome],
+      );
+      if (rows[0]!.abertas === 0) return;
+      await new Promise((resolver) => setTimeout(resolver, 20));
+    }
+  } finally {
+    await cliente.end();
+  }
+}
+
 export async function criarBancoDeTeste(nome: string): Promise<BancoDeTeste> {
   if (!NOME_VALIDO.test(nome)) {
     throw new Error(`Nome de banco de teste fora do padrão oficina_teste_*: ${nome}`);
@@ -45,5 +69,11 @@ export async function criarBancoDeTeste(nome: string): Promise<BancoDeTeste> {
   await comoAdministrador([derrubar, `create database ${banco}`]);
   const url = new URL(urlDoAdministrador());
   url.pathname = `/${nome}`;
-  return { url: url.toString(), derrubar: () => comoAdministrador([derrubar]) };
+  return {
+    url: url.toString(),
+    async derrubar() {
+      await esperarConexoesFecharem(nome);
+      await comoAdministrador([derrubar]);
+    },
+  };
 }

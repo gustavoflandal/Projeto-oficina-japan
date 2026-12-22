@@ -18,6 +18,7 @@ import {
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { correlacaoAtual } from './correlacao';
+import { mascararCredenciais } from './mascara';
 
 export interface CorpoDeErro {
   codigo: string;
@@ -84,6 +85,9 @@ export function montarErro(
 export class FiltroDeErro implements ExceptionFilter {
   private readonly registro = new Logger('FiltroDeErro');
 
+  /** `segredos`: valores do processo que não podem aparecer no log em hipótese alguma. */
+  constructor(private readonly segredos: readonly string[]) {}
+
   catch(excecao: unknown, host: ArgumentsHost): void {
     const resposta = host.switchToHttp().getResponse<Response>();
     const correlacao = correlacaoAtual() ?? 'sem-correlacao';
@@ -95,6 +99,10 @@ export class FiltroDeErro implements ExceptionFilter {
   /**
    * Toda resposta de erro fica no registro, para a correlação citada ao suporte achar algo. No 4xx
    * não vão a mensagem nem os detalhes da exceção, que podem repetir dado do cliente.
+   *
+   * RG-015 [INVIOLÁVEL]: no 5xx a mensagem e a pilha vêm de fora — do banco, do driver — e podem
+   * carregar o endereço de conexão com a senha, um resumo de senha ou um token. Passam pela
+   * máscara antes de ir ao registro. A pilha repete a mensagem na primeira linha.
    */
   private registrar(excecao: unknown, status: number, corpo: CorpoDeErro): void {
     const requisito = excecao instanceof ErroDeNegocio ? ` requisito=${excecao.requisito}` : '';
@@ -104,6 +112,10 @@ export class FiltroDeErro implements ExceptionFilter {
       return;
     }
     const erro = excecao instanceof Error ? excecao : new Error(String(excecao));
-    this.registro.error(`${linha}: ${erro.message}`, erro.stack);
+    const limpar = (texto: string): string => mascararCredenciais(texto, this.segredos);
+    this.registro.error(
+      `${linha}: ${limpar(erro.message)}`,
+      erro.stack === undefined ? undefined : limpar(erro.stack),
+    );
   }
 }

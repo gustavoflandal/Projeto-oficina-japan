@@ -3,8 +3,9 @@
  */
 import { Logger } from '@nestjs/common';
 import { subirAplicacao } from './aplicacao';
+import { mascararCredenciais } from './comum/mascara';
 
 subirAplicacao(process.env).catch((erro: Error) => {
-  new Logger('Subida').fatal(erro.message);
+  new Logger('Subida').fatal(mascararCredenciais(erro.message));
   process.exit(1);
 });

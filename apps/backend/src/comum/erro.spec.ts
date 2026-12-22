@@ -72,7 +72,7 @@ describe('Formato de erro da API', () => {
 });
 
 /** Passa a exceção pelo filtro, dentro de uma correlação, e devolve o que saiu. */
-function filtrar(excecao: unknown, correlacao = 'abcdef12') {
+function filtrar(excecao: unknown, correlacao = 'abcdef12', segredos: readonly string[] = []) {
   const enviado: { status?: number; corpo?: unknown } = {};
   const resposta = {
     status(status: number) {
@@ -82,7 +82,7 @@ function filtrar(excecao: unknown, correlacao = 'abcdef12') {
   };
   const host = { switchToHttp: () => ({ getResponse: () => resposta }) };
   executarComCorrelacao(correlacao, () =>
-    new FiltroDeErro().catch(excecao, host as unknown as ArgumentsHost),
+    new FiltroDeErro(segredos).catch(excecao, host as unknown as ArgumentsHost),
   );
   return enviado;
 }
@@ -122,5 +122,46 @@ describe('Registro dos erros', () => {
       'status=500 codigo=API_ERRO_INTERNO correlacao=abcdef12: quebrou',
       excecao.stack,
     );
+  });
+
+  describe('RG-015: credencial nunca chega ao log, nem em erro não tratado', () => {
+    const RESUMO = '$argon2id$v=19$m=65536,t=3,p=4$c2FsZGV0ZXN0ZQ$aGFzaGRldGVzdGVkZXRlc3Rl';
+    const TOKEN =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJlbXAiOiJhIiwic3ViIjoiYiJ9.c2lnbmF0dXJlLWRlLXRlc3Rl';
+
+    /** Tudo o que o filtro mandou ao registro, mensagem e pilha, num texto só. */
+    const registradoComoErro = (): string => falhas.mock.calls.flat().map(String).join('\n');
+
+    it('falha de conexão do banco: o endereço com a senha não vai para a mensagem nem para a pilha', () => {
+      const excecao = new Error(
+        'connect ECONNREFUSED postgres://oficina_app:S3nhaDoBanco@db.interno:5432/oficina',
+      );
+      expect(excecao.stack).toContain('S3nhaDoBanco');
+      const { corpo } = filtrar(excecao);
+      expect(JSON.stringify(corpo)).not.toContain('S3nhaDoBanco');
+      expect(registradoComoErro()).not.toContain('S3nhaDoBanco');
+      expect(registradoComoErro()).toContain('ECONNREFUSED');
+      expect(registradoComoErro()).toContain('correlacao=abcdef12');
+    });
+
+    it('resumo de senha e token na mensagem de erro não vão para o log', () => {
+      filtrar(new Error(`linha (${RESUMO}) recusada; cabecalho Bearer ${TOKEN}`));
+      expect(registradoComoErro()).not.toContain('$argon2');
+      expect(registradoComoErro()).not.toContain('aGFzaGRldGVzdGVkZXRlc3Rl');
+      expect(registradoComoErro()).not.toContain('eyJ');
+    });
+
+    it('segredo conhecido do processo some mesmo sem formato reconhecível', () => {
+      filtrar(new Error('algo citou 9f8e7d6c5b4a39281706 no meio'), 'abcdef12', [
+        '9f8e7d6c5b4a39281706',
+      ]);
+      expect(registradoComoErro()).not.toContain('9f8e7d6c5b4a39281706');
+      expect(registradoComoErro()).toContain('algo citou');
+    });
+
+    it('valor lançado que não é Error também passa pela máscara', () => {
+      filtrar('senha=Segredo123');
+      expect(registradoComoErro()).not.toContain('Segredo123');
+    });
   });
 });
