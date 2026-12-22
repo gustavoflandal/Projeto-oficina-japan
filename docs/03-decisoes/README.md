@@ -3,7 +3,7 @@
 Um arquivo por decisão, no modelo de `docs/_modelos/adr-modelo.md`. Decisão não registrada não
 vale. ADR não se apaga: substitui-se.
 
-Último número usado: **0020**.
+Último número usado: **0021**.
 
 | ADR | Decisão | Estado |
 | --- | --- | --- |
@@ -27,6 +27,7 @@ vale. ADR não se apaga: substitui-se.
 | 0018 | Nome do cliente com campo de leitura opcional | Aceita |
 | 0019 | Placa aceita livre, com aviso quando não parece japonesa | Aceita |
 | 0020 | Dois papéis dentro da oficina: dono e mecânico | Aceita |
+| 0021 | Sessão em cookie HttpOnly emitido pela API | Aceita (leitura a confirmar) |
 
 ## Leitura a confirmar
 
