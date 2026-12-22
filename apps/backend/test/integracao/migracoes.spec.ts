@@ -55,10 +55,37 @@ function poolComo(papel: string): Pool {
   return new Pool({ connectionString: banco.url, options: `-c role=${papel}`, max: 1 });
 }
 
-function pastaComAsMigracoesE(extras: Record<string, string>): string {
+/** Toda pasta temporária que este arquivo cria, para remover ao final: nada sobra em /tmp. */
+const pastasTemporarias: string[] = [];
+
+function pastaTemporaria(): string {
   const pasta = mkdtempSync(join(tmpdir(), 'oficina-migracoes-'));
+  pastasTemporarias.push(pasta);
+  return pasta;
+}
+
+function pastaComAsMigracoesE(extras: Record<string, string>): string {
+  const pasta = pastaTemporaria();
   cpSync(pastaPadraoDeMigracoes(), pasta, { recursive: true });
   for (const [nome, sql] of Object.entries(extras)) writeFileSync(join(pasta, nome), sql);
+  return pasta;
+}
+
+/**
+ * As migrações reais até a versão dada, e só elas: o banco como estava antes da 0003, e depois
+ * dela. A pasta inteira não serve para quem afirma a lista do que foi aplicado — migração que
+ * vier depois mudaria a lista.
+ */
+function pastaAte(ultima: '0002' | '0003'): string {
+  const pasta = pastaTemporaria();
+  const arquivos = [
+    '0001_fundacao.sql',
+    '0002_oficina_e_usuario.sql',
+    '0003_papel_do_usuario.sql',
+  ].filter((arquivo) => arquivo.slice(0, 4) <= ultima);
+  for (const arquivo of arquivos) {
+    cpSync(join(pastaPadraoDeMigracoes(), arquivo), join(pasta, arquivo));
+  }
   return pasta;
 }
 
@@ -77,6 +104,10 @@ afterAll(async () => {
   // Se a preparação falhou, não há o que desfazer; o erro que importa é o dela.
   if (pool !== undefined) await pool.end();
   if (banco !== undefined) await banco.derrubar();
+});
+
+afterAll(() => {
+  for (const pasta of pastasTemporarias) rmSync(pasta, { recursive: true, force: true });
 });
 
 describe('Migrador (foco de revisão 4)', () => {
@@ -594,23 +625,6 @@ describe('Migração 0003: papel do usuário (ADR-0020)', () => {
   let bancoAntigo: BancoDeTeste;
   let antigo: Pool;
 
-  /**
-   * As migrações até a versão dada, e só elas: o banco como estava antes da 0003, e depois dela.
-   * A pasta inteira não serve — migração que vier depois mudaria o que este teste aplica.
-   */
-  function pastaAte(ultima: '0002' | '0003'): string {
-    const pasta = mkdtempSync(join(tmpdir(), 'oficina-migracoes-'));
-    const arquivos = [
-      '0001_fundacao.sql',
-      '0002_oficina_e_usuario.sql',
-      '0003_papel_do_usuario.sql',
-    ].filter((arquivo) => arquivo.slice(0, 4) <= ultima);
-    for (const arquivo of arquivos) {
-      cpSync(join(pastaPadraoDeMigracoes(), arquivo), join(pasta, arquivo));
-    }
-    return pasta;
-  }
-
   beforeAll(async () => {
     bancoAntigo = await criarBancoDeTeste('oficina_teste_migracao_0003');
     antigo = new Pool({ connectionString: bancoAntigo.url });
@@ -695,11 +709,8 @@ describe('Migrador sobre banco que já tem linha gravada', () => {
 
   let bancoPovoado: BancoDeTeste;
   let povoado: Pool;
-  const pastas: string[] = [];
-
   function pastaDeEnsaio(arquivos: Record<string, string>): string {
-    const pasta = mkdtempSync(join(tmpdir(), 'oficina-migracoes-'));
-    pastas.push(pasta);
+    const pasta = pastaTemporaria();
     for (const [nome, sql] of Object.entries(arquivos)) writeFileSync(join(pasta, nome), sql);
     return pasta;
   }
@@ -731,7 +742,6 @@ describe('Migrador sobre banco que já tem linha gravada', () => {
   });
 
   afterAll(async () => {
-    for (const pasta of pastas) rmSync(pasta, { recursive: true, force: true });
     if (povoado !== undefined) await povoado.end();
     if (bancoPovoado !== undefined) await bancoPovoado.derrubar();
   });
@@ -771,6 +781,100 @@ describe('Migrador sobre banco que já tem linha gravada', () => {
     const pasta = pastaDeEnsaio({ '0005_na_vazia.sql': SO_EM_TABELA_VAZIA('vazia') });
     expect(await aplicarMigracoes(povoado, { pasta })).toEqual(['0005_na_vazia.sql']);
     expect((await colunasDe('vazia')).lote).toBe('NO');
+  });
+});
+
+/**
+ * As migrações REAIS sobre banco povoado. O bloco acima prende o migrador; este prende as
+ * migrações: toda a que vier depois da 0002 roda, em produção, sobre oficina, usuário e
+ * auditoria já gravados, e uma que só funcione em banco vazio tem de cair aqui.
+ *
+ * Aplica a pasta real inteira, de propósito, e por isso afirma só duas coisas: que não falha e
+ * que as linhas semeadas continuam lá. Nada de lista de arquivos nem de retrato do contrato —
+ * essas mudam a cada migração nova, e este caso tem de continuar valendo para a próxima.
+ *
+ * Limite: só estão povoadas as tabelas que existem na 0002. Migração que quebre sobre linha de
+ * tabela criada depois não é acusada aqui.
+ */
+describe('Migrações reais sobre banco que já tem oficina, usuário e auditoria', () => {
+  const OFICINA = '0b000000-0000-4000-8000-000000000001';
+  const USUARIO = '0b000000-0000-4000-8000-000000000002';
+
+  let bancoComDado: BancoDeTeste;
+  let comDado: Pool;
+
+  async function linhasSemeadas(): Promise<Record<string, number>> {
+    const { rows } = await comDado.query<{ tabela: string; linhas: number }>(
+      `select 'plataforma.empresa' as tabela, count(*)::int as linhas
+         from plataforma.empresa where id = $1
+       union all
+       select 'plataforma.usuario', count(*)::int from plataforma.usuario where id = $2
+       union all
+       select 'plataforma.usuario_login', count(*)::int
+         from plataforma.usuario_login where usuario_id = $2
+       union all
+       select 'plataforma.assinatura', count(*)::int
+         from plataforma.assinatura where empresa_id = $1
+       union all
+       select 'plataforma.auditoria', count(*)::int
+         from plataforma.auditoria where entidade_id = $2`,
+      [OFICINA, USUARIO],
+    );
+    return Object.fromEntries(rows.map((linha) => [linha.tabela, linha.linhas]));
+  }
+
+  beforeAll(async () => {
+    bancoComDado = await criarBancoDeTeste('oficina_teste_migracoes_povoado');
+    comDado = new Pool({ connectionString: bancoComDado.url });
+  });
+
+  afterAll(async () => {
+    if (comDado !== undefined) await comDado.end();
+    if (bancoComDado !== undefined) await bancoComDado.derrubar();
+  });
+
+  test('toda migração depois da 0002 aplica sobre as linhas já gravadas, e elas continuam lá', async () => {
+    await aplicarMigracoes(comDado, { pasta: pastaAte('0002') });
+    // Semeadura com as colunas da 0002, que é o que existia quando o dado foi gravado.
+    await comDado.query(
+      `insert into plataforma.empresa
+         (id, nome, imposto_pontos_base, imposto_modo, imposto_arredondamento, idioma_padrao,
+          shaken_janelas_dias)
+       values ($1, 'Oficina em produção', 1000, 'SOTOZEI', 'TRUNCAR', 'pt-BR', '{90,60,30}')`,
+      [OFICINA],
+    );
+    await comDado.query(
+      `insert into plataforma.usuario (id, empresa_id, email, senha_hash)
+       values ($2, $1, 'dono@oficina-em-producao.jp', '$argon2id$resumo-de-ensaio')`,
+      [OFICINA, USUARIO],
+    );
+    await comDado.query(
+      `insert into plataforma.assinatura (empresa_id, situacao, referencia_externa)
+       values ($1, 'ATIVA', 'sub_em_producao')`,
+      [OFICINA],
+    );
+    await comDado.query(
+      `insert into plataforma.auditoria
+         (empresa_id, autor_sistema, origem, requisito, entidade, entidade_id, acao, depois,
+          correlacao)
+       values ($1, 'teste', 'TAREFA', 'RG-001', 'plataforma.usuario', $2, 'CRIAR', '{}', 'corr')`,
+      [OFICINA, USUARIO],
+    );
+    const antes = await linhasSemeadas();
+    expect(antes).toEqual({
+      'plataforma.empresa': 1,
+      'plataforma.usuario': 1,
+      'plataforma.usuario_login': 1,
+      'plataforma.assinatura': 1,
+      'plataforma.auditoria': 1,
+    });
+
+    // A pasta real, inteira. O que foi aplicado não é afirmado: só que aplicar não falha.
+    await aplicarMigracoes(comDado, opcoes);
+
+    expect(await linhasSemeadas()).toEqual(antes);
+    // E o banco ficou em dia: aplicar de novo não tem o que fazer.
+    expect(await aplicarMigracoes(comDado, opcoes)).toEqual([]);
   });
 });
 
