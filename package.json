@@ -1,0 +1,21 @@
+{
+  "name": "oficina-japan",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Oficina Japan — gestão para oficinas mecânicas de brasileiros no Japão",
+  "packageManager": "pnpm@9.0.0",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "pnpm -r --workspace-concurrency=1 run build",
+    "lint": "pnpm -r run lint && prettier --check \"apps/*/src/**/*.{ts,tsx}\" \"apps/backend/test/**/*.ts\"",
+    "format": "prettier --write \"apps/*/src/**/*.{ts,tsx}\" \"apps/backend/test/**/*.ts\"",
+    "test": "pnpm -r run test",
+    "test:integration": "pnpm --filter @oficina/backend run test:integration",
+    "migrar": "pnpm --filter @oficina/backend run migrar"
+  },
+  "devDependencies": {
+    "prettier": "3.9.6"
+  }
+}

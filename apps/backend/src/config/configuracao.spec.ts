@@ -1,0 +1,163 @@
+import {
+  carregarConfiguracao,
+  carregarConfiguracaoDeMigracao,
+  ErroDeConfiguracao,
+} from './configuracao';
+
+const semTz = {
+  OFICINA_AMBIENTE: 'local',
+  OFICINA_PORTA: '3100',
+  BANCO_URL: 'postgres://oficina_app:senha-do-app@127.0.0.1:5432/oficina_dev',
+  BANCO_URL_MIGRACAO: 'postgres://postgres:senha-do-dono@127.0.0.1:5432/oficina_dev',
+  SEGREDO_DO_TOKEN: 'segredo-de-teste-com-32-caracteres!!',
+  OFICINA_APP_SENHA: 'senha-de-teste-do-app',
+  OFICINA_WORKER_SENHA: 'senha-de-teste-do-worker',
+};
+const valido = { ...semTz, TZ: 'Asia/Tokyo' };
+
+function problemasDe(
+  fonte: NodeJS.ProcessEnv,
+  carregar: (fonte: NodeJS.ProcessEnv) => unknown = carregarConfiguracao,
+): readonly string[] {
+  try {
+    carregar(fonte);
+  } catch (erro) {
+    if (erro instanceof ErroDeConfiguracao) return erro.problemas;
+    throw erro;
+  }
+  throw new Error('era esperado ErroDeConfiguracao');
+}
+
+describe('Configuração', () => {
+  test('carrega uma configuração completa', () => {
+    const configuracao = carregarConfiguracao(valido);
+    expect(configuracao).toEqual({
+      bancoUrl: valido.BANCO_URL,
+      porta: 3100,
+      segredoDoToken: valido.SEGREDO_DO_TOKEN,
+      ambiente: 'local',
+    });
+    expect(Object.isFrozen(configuracao)).toBe(true);
+    expect(carregarConfiguracao({ ...valido, OFICINA_AMBIENTE: 'producao' }).ambiente).toBe(
+      'producao',
+    );
+  });
+
+  test('variável ausente derruba a carga nomeando a variável', () => {
+    expect(() => carregarConfiguracao({})).toThrow(/BANCO_URL/);
+  });
+
+  test('variável vazia é tratada como ausente', () => {
+    expect(() => carregarConfiguracao({ BANCO_URL: '' })).toThrow(/BANCO_URL/);
+    expect(problemasDe({ ...valido, BANCO_URL: '   ' })).toEqual(['BANCO_URL ausente']);
+  });
+
+  test('não existe valor padrão para o segredo do token', () => {
+    expect(() => carregarConfiguracao({ BANCO_URL: 'postgres://x' })).toThrow(/SEGREDO_DO_TOKEN/);
+  });
+
+  test('lista todas as variáveis ausentes de uma vez', () => {
+    expect(problemasDe({})).toEqual([
+      'TZ ausente',
+      'OFICINA_AMBIENTE ausente',
+      'OFICINA_PORTA ausente',
+      'BANCO_URL ausente',
+      'SEGREDO_DO_TOKEN ausente',
+    ]);
+  });
+
+  test('fuso diferente de Asia/Tokyo derruba a carga', () => {
+    expect(() => carregarConfiguracao({ ...valido, TZ: 'America/Sao_Paulo' })).toThrow(/TZ/);
+    expect(problemasDe({ ...valido, TZ: ' Asia/Tokyo ' })).toEqual(['TZ deve ser Asia/Tokyo']);
+  });
+
+  test('fuso ausente derruba a carga', () => {
+    expect(() => carregarConfiguracao({ ...semTz })).toThrow(/TZ/);
+  });
+
+  test('rejeita ambiente fora de local e producao', () => {
+    expect(problemasDe({ ...valido, OFICINA_AMBIENTE: 'homologacao' })).toEqual([
+      'OFICINA_AMBIENTE deve ser um de: local, producao',
+    ]);
+  });
+
+  test.each(['0', '70000', '31,5', '1e3'])('rejeita a porta %s', (porta) => {
+    expect(problemasDe({ ...valido, OFICINA_PORTA: porta })).toEqual([
+      'OFICINA_PORTA deve ser um número inteiro entre 1 e 65535',
+    ]);
+  });
+
+  test('rejeita segredo do token com menos de 32 caracteres', () => {
+    expect(problemasDe({ ...valido, SEGREDO_DO_TOKEN: 'x'.repeat(31) })).toEqual([
+      'SEGREDO_DO_TOKEN deve ter ao menos 32 caracteres',
+    ]);
+  });
+
+  test('rejeita endereço de banco malformado ou com outro protocolo', () => {
+    const esperado = 'deve ser um endereço postgres: ou postgresql:';
+    expect(problemasDe({ ...valido, BANCO_URL: 'mysql://x' })).toEqual([`BANCO_URL ${esperado}`]);
+    expect(
+      problemasDe({ ...valido, BANCO_URL_MIGRACAO: 'nada' }, carregarConfiguracaoDeMigracao),
+    ).toEqual([`BANCO_URL_MIGRACAO ${esperado}`]);
+  });
+
+  test('a mensagem de erro não repete o valor recebido (credencial)', () => {
+    const fonte = {
+      ...valido,
+      BANCO_URL: 'mysql://usuario:senha-vazada@host/banco',
+      SEGREDO_DO_TOKEN: 'token-vazado',
+    };
+    expect(() => carregarConfiguracao(fonte)).toThrow(ErroDeConfiguracao);
+    expect(problemasDe(fonte).join(' ')).not.toMatch(/vazad/);
+  });
+});
+
+describe('Separação entre a API e o migrador', () => {
+  test('a configuração da API não expõe a credencial do papel dono', () => {
+    const c = carregarConfiguracao(valido);
+    expect(Object.keys(c)).not.toContain('bancoUrlMigracao');
+    expect(JSON.stringify(c)).not.toContain(valido.BANCO_URL_MIGRACAO);
+    expect(JSON.stringify(c)).not.toContain(valido.OFICINA_WORKER_SENHA);
+  });
+
+  test('a API sobe sem BANCO_URL_MIGRACAO no ambiente', () => {
+    const { BANCO_URL_MIGRACAO, OFICINA_APP_SENHA, OFICINA_WORKER_SENHA, ...semMigracao } = valido;
+    expect(() => carregarConfiguracao(semMigracao)).not.toThrow();
+  });
+
+  test('a configuração de migração carrega só o que o migrador usa', () => {
+    const configuracao = carregarConfiguracaoDeMigracao(valido);
+    expect(configuracao).toEqual({
+      bancoUrlMigracao: valido.BANCO_URL_MIGRACAO,
+      appSenha: valido.OFICINA_APP_SENHA,
+      workerSenha: valido.OFICINA_WORKER_SENHA,
+    });
+    expect(Object.isFrozen(configuracao)).toBe(true);
+  });
+
+  test('a configuração de migração exige as senhas dos papéis', () => {
+    expect(() => carregarConfiguracaoDeMigracao({ ...valido, OFICINA_APP_SENHA: '' })).toThrow(
+      /OFICINA_APP_SENHA/,
+    );
+    expect(problemasDe({ TZ: 'Asia/Tokyo' }, carregarConfiguracaoDeMigracao)).toEqual([
+      'BANCO_URL_MIGRACAO ausente',
+      'OFICINA_APP_SENHA ausente',
+      'OFICINA_WORKER_SENHA ausente',
+    ]);
+  });
+
+  test('senha de papel só com espaços conta como ausente', () => {
+    expect(() => carregarConfiguracaoDeMigracao({ ...valido, OFICINA_APP_SENHA: '   ' })).toThrow(
+      /OFICINA_APP_SENHA/,
+    );
+  });
+
+  test('a senha de papel chega sem alteração', () => {
+    const fonte = { ...valido, OFICINA_APP_SENHA: ' com espaços ' };
+    expect(carregarConfiguracaoDeMigracao(fonte).appSenha).toBe(' com espaços ');
+  });
+
+  test.each([undefined, 'America/Sao_Paulo'])('a migração rejeita o fuso %s', (TZ) => {
+    expect(() => carregarConfiguracaoDeMigracao({ ...valido, TZ })).toThrow(/TZ/);
+  });
+});

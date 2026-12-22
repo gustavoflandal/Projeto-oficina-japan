@@ -1,0 +1,69 @@
+# Ambiente local do Oficina Japan. Uso: copie .env.exemplo para .env, preencha os campos vazios
+# e rode
+#   docker compose up -d --build --wait
+# Sobem, nesta ordem: o PostgreSQL, o migrador (roda uma vez e termina) e a API.
+# Variável ausente no .env interrompe a subida: todas usam ${VAR:?}.
+
+name: oficina-japan
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
+    restart: unless-stopped
+    environment:
+      # RG-004: data operacional em JST. Fixo de propósito, não vem do .env.
+      TZ: Asia/Tokyo
+      PGTZ: Asia/Tokyo
+      POSTGRES_DB: ${POSTGRES_DB:?defina no .env}
+      POSTGRES_USER: ${POSTGRES_USER:?defina no .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina no .env}
+    ports: ["127.0.0.1:${POSTGRES_PORTA_HOST:?defina no .env}:5432"]
+    volumes: [banco-dados:/var/lib/postgresql/data]
+    healthcheck:
+      # -h: na primeira subida o servidor temporário do initdb só atende por socket; sem TCP o
+      # migrador não pode começar.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Só o migrador recebe a credencial do dono do banco e as senhas dos papéis.
+  migrador:
+    build:
+      context: .
+      target: backend
+    image: oficina-japan-backend:local
+    restart: "no"
+    command: ["node", "dist/banco/migrar.js"]
+    # A imagem tem o healthcheck da API, que não se aplica a um processo que roda e termina.
+    healthcheck:
+      disable: true
+    environment:
+      TZ: Asia/Tokyo
+      BANCO_URL_MIGRACAO: postgres://${POSTGRES_USER:?defina no .env}:${POSTGRES_PASSWORD:?defina no .env}@postgres:5432/${POSTGRES_DB:?defina no .env}
+      OFICINA_APP_SENHA: ${OFICINA_APP_SENHA:?defina no .env}
+      OFICINA_WORKER_SENHA: ${OFICINA_WORKER_SENHA:?defina no .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # A API conecta como oficina_app e não conhece a credencial do dono (RG-001).
+  api:
+    image: oficina-japan-backend:local
+    build:
+      context: .
+      target: backend
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Tokyo
+      OFICINA_AMBIENTE: ${OFICINA_AMBIENTE:?defina no .env}
+      OFICINA_PORTA: ${OFICINA_PORTA:?defina no .env}
+      BANCO_URL: postgres://oficina_app:${OFICINA_APP_SENHA:?defina no .env}@postgres:5432/${POSTGRES_DB:?defina no .env}
+      SEGREDO_DO_TOKEN: ${SEGREDO_DO_TOKEN:?defina no .env}
+    ports: ["127.0.0.1:${OFICINA_PORTA:?defina no .env}:${OFICINA_PORTA:?defina no .env}"]
+    depends_on:
+      migrador:
+        condition: service_completed_successfully
+
+volumes:
+  banco-dados:
