@@ -56,6 +56,7 @@ Pedido ou prompt que cite outra tecnologia: pare, avise e espere a decisão. Nã
 | RG-013 | A assinatura tem três estados: ativa, inadimplente, cancelada. Não existe estado de teste. | comum |
 | RG-014 | Webhook de cobrança é verificado por assinatura e tratado de forma idempotente. | `[INVIOLÁVEL]` |
 | RG-015 | Nenhuma credencial, chave ou token no repositório. | `[INVIOLÁVEL]` |
+| RG-016 | Toda rota declara se é pública ou autenticada e, quando exige papel dentro da oficina, qual. Rota sem declaração é negada. O papel vem do banco a cada pedido, dentro do contexto de oficina, nunca do token. Consulta que falha é falha, nunca recusa disfarçada. | `[INVIOLÁVEL]` |
 
 ## 5. Marcadores
 

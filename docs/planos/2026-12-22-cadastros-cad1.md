@@ -423,6 +423,14 @@ veículos. E o **Foco de revisão 2** aplicado à rota: `busca=%`, `busca=_`, bu
 Toda consulta em texto, dentro da unidade de trabalho. O `LIKE` da busca escapa `%` e `_` da
 entrada. Nenhuma rota de `DELETE`.
 
+**Antes de citar regra de módulo em erro ou auditoria:** `ErroDeNegocio` e `Transacao.auditar`
+recusam `RN-02-009` e todo `RN-02-xxx`, porque a validação em `apps/backend/src/comum/erro.ts:47`
+é `/^(RG|RN|RF|RNF)-([A-Z]+-)?\d{3}$/` e o trecho do meio só aceita letra. Apurado na Task 3 e
+conferido. Alargue para aceitar também algarismo no trecho do meio, com teste que afirme que
+`RN-02-009` e `RN-03-011` passam e que lixo continua recusado. O esquema de ID fica como está: é
+`RN-<número do módulo>-NNN` em 25 regras já escritas, e mudá-lo custaria reescrever os dois
+documentos.
+
 - [ ] **Passo 4: rodar e ver passar**
 - [ ] **Passo 5: commit**
 
@@ -448,6 +456,10 @@ entrada. Nenhuma rota de `DELETE`.
 - O aviso de duplicata aparece como texto.
 - O teste `sem-texto-fixo.spec.ts`, já existente, continua passando: nenhuma string nova fixa no
   código (RG-008).
+- **Os códigos de erro da guarda têm texto nos dois idiomas.** O frontend não traduz nenhum código
+  `SEG_*` hoje, e a Task 3 fez `SEG_SEM_PERMISSAO` passar a aparecer para mecânico de verdade, além
+  de criar `SEG_PAPEL_INVALIDO`. Código de erro sem tradução vira código cru na tela do balcão, que
+  é a RG-008 furada onde mais incomoda. Cubra também `SEG_NAO_AUTENTICADO`.
 
 - [ ] **Passo 2: rodar e ver falhar**
 - [ ] **Passo 3: implementar as telas e os textos em pt-BR e ja**
