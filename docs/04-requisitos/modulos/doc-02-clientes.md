@@ -49,10 +49,10 @@ telefone, e é usada só para comparar, procurar e ordenar.
 | --- | --- | --- |
 | RN-02-001 | Cliente pertence a uma oficina, sob a RG-001 e a proibição 13 do DOC-00 §7: consulta sem contexto de oficina falha. | `[INVIOLÁVEL]` |
 | RN-02-002 | Nome é obrigatório e não fica vazio depois de retirados os espaços das pontas, inclusive espaço de largura total. Aceita qualquer escrita. | comum |
-| RN-02-003 | Leitura é opcional. Preenchida, aceita só kana: hiragana, katakana de meia e de largura total, o prolongador `ー`, o separador `・` e espaço. Kanji e alfabeto latino são recusados, com mensagem que diz o porquê. | comum |
+| RN-02-003 | Leitura é opcional. Preenchida, aceita só kana: hiragana, katakana de meia e de largura total, o prolongador `ー`, o separador `・` e espaço. Kanji e alfabeto latino são recusados, com mensagem que diz o porquê. A leitura é recusada também quando a **forma normalizada** fica vazia — valor só de separadores, como `ー` ou `・・`, que não é leitura de nada. | comum |
 | RN-02-004 | A busca por nome casa trecho, não só começo, e procura no nome **e** na leitura, comparando pela forma normalizada. Quem digita `やまだ` acha quem está gravado como `ヤマダタロウ`. | comum |
 | RN-02-004a | Termo de busca cuja forma normalizada fica vazia — vazio, só espaço, ou só separadores como `ー` — é tratado como busca ausente: a lista sai sem filtro, e o aviso de duplicata da RN-02-011 não mostra ninguém. Nunca vira `LIKE '%%'` casando a oficina inteira por acidente. | comum |
-| RN-02-005 | A lista ordena pela forma normalizada da leitura quando ela existe e pela do nome quando não existe, com ordenação binária do banco sobre essa forma, para dar o mesmo resultado em qualquer máquina. | comum |
+| RN-02-005 | A lista ordena pela forma normalizada da leitura quando ela **não é vazia**, e pela do nome quando é vazia ou ausente, com ordenação binária do banco sobre essa forma, para dar o mesmo resultado em qualquer máquina. Nunca se ordena por texto vazio. | comum |
 | RN-02-006 | A busca por telefone compara pela forma normalizada, descartando também parênteses. Os separadores já saem da forma normalizada de todo texto, por classe, como o DOC-03 §4 define. O `ー` entra porque é o que sai do teclado japonês quando se digita hífen. | comum |
 | RN-02-007 | **Apagar cliente não existe na v1, para nenhum papel.** Remover da operação é arquivar. `[LACUNA-001]` | `[INVIOLÁVEL]` |
 | RN-02-008 | Cliente arquivado sai da busca e da lista do balcão e continua ligado aos veículos e ao histórico. | `[INVIOLÁVEL]` |
@@ -82,6 +82,10 @@ Cenário: recusar leitura escrita em kanji
   Quando o balcão cadastra um cliente com nome "山田太郎" e leitura "山田"
   Então o cadastro é recusado
   E a mensagem diz que a leitura aceita só kana
+
+Cenário: recusar leitura que é só separador
+  Quando o balcão cadastra um cliente com nome "山田太郎" e leitura "ー"
+  Então o cadastro é recusado
 
 Cenário: aceitar leitura de nome estrangeiro com separador
   Quando o balcão cadastra um cliente com nome "Gustavo Silva" e leitura "グスタボ・シルバ"
