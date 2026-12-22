@@ -51,10 +51,10 @@ create table oficina.cliente (
   -- A conferência completa é da aplicação; esta é o piso.
   nome                 text not null
     constraint cliente_nome_preenchido check (btrim(nome, E' \t\n\r\u3000') <> ''),
-  -- [LACUNA: nome só de separadores ("ー", "-") tem forma normalizada VAZIA. A RN-02-002 o aceita
-  --  e a RN-02-005 proíbe ordenar por texto vazio; o DOC-02 não diz qual das duas vence. Por isso
-  --  não há restrição de forma vazia aqui, ao contrário da leitura e da placa.]
-  nome_normalizado     text collate "C" not null,
+  -- RN-02-002: nome só de separadores ("ー", "-") não nomeia ninguém e tem forma normalizada
+  -- vazia. RN-02-005: nunca se ordena por texto vazio. O mesmo piso da leitura e da placa.
+  nome_normalizado     text collate "C" not null
+    constraint cliente_nome_normalizado_preenchido check (nome_normalizado <> ''),
   -- Só kana (ADR-0018); quem confere a escrita é a aplicação. Nula quando não informada.
   leitura              text,
   leitura_normalizada  text collate "C",
@@ -104,11 +104,30 @@ create table oficina.veiculo (
   placa_normalizada text collate "C" not null
     -- RN-03-002: placa só de separadores (・・, -) entraria no índice como texto vazio.
     constraint veiculo_placa_normalizada_preenchida check (placa_normalizada <> '')
-    -- Piso, não a normalização: a forma normalizada nunca tem espaço, hífen, ・, ー nem letra
-    -- latina minúscula. Se a placa crua for gravada aqui por engano, o índice único viraria
-    -- índice da coluna crua, em silêncio, e "品川 300 あ 12-34" e "品川300あ1234" entrariam as duas.
-    constraint veiculo_placa_normalizada_na_forma
-      check (placa_normalizada !~ '[- a-z\u3000\u30FB\u30FC]'),
+    -- Piso, não a normalização. Se a placa crua for gravada aqui por engano, o índice único
+    -- viraria índice da coluna crua, em silêncio, e "品川 300 あ 12-34" e "品川300あ1234" entrariam
+    -- as duas. A restrição recusa, por ponto de código e sem classe que dependa de localidade, o
+    -- que a forma normalizada da placa (DOC-03 §4) nunca contém:
+    --   1. espaço, como o \s do JavaScript: U+0009 a U+000D, U+0020, U+00A0, U+1680, U+2000 a
+    --      U+200A, U+2028, U+2029, U+202F, U+205F, U+3000, U+FEFF;
+    --   2. traço de pontuação, categoria Pd: o hífen, U+058A, U+05BE, U+1400, U+1806, U+2010 a
+    --      U+2015, U+2E17, U+2E1A, U+2E3A, U+2E3B, U+2E40, U+2E5D, U+301C, U+3030, U+30A0, U+FE31,
+    --      U+FE32, U+FE58, U+FE63, U+FF0D, U+10EAD;
+    --   3. o menos matemático U+2212, ・ U+30FB, ー U+30FC e as formas de meia largura U+FF65 e
+    --      U+FF70;
+    --   4. o ヶ pequeno U+30F6, dobrado em ケ;
+    --   5. letra latina minúscula, a a z.
+    -- A lista de Pd é a do Unicode de hoje: traço que o Unicode criar depois não entra aqui
+    -- sozinho, e a normalização, que é por classe, o tira do mesmo jeito.
+    constraint veiculo_placa_normalizada_na_forma check (
+      placa_normalizada !~ (
+        '[-a-z'
+        '\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF'
+        '\u058A\u05BE\u1400\u1806\u2010-\u2015\u2E17\u2E1A\u2E3A\u2E3B\u2E40\u2E5D'
+        '\u301C\u3030\u30A0\uFE31\uFE32\uFE58\uFE63\uFF0D\U00010EAD'
+        '\u2212\u30FB\u30FC\uFF65\uFF70\u30F6]'
+      )
+    ),
   -- Texto livre: é o que o mecânico lê, como "Toyota Corolla".
   modelo            text not null
     constraint veiculo_modelo_preenchido check (btrim(modelo, E' \t\n\r\u3000') <> ''),

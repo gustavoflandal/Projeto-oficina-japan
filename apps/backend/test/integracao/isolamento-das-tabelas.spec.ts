@@ -835,6 +835,8 @@ describe('Veículo só se liga a cliente da mesma oficina: chave estrangeira com
   test('as chaves estrangeiras do veículo são a da oficina e a composta — nenhuma só em cliente_id', async () => {
     const { rows } = await admin.query(
       `select conname::text as nome, confrelid::regclass::text as alvo,
+              confdeltype::text as ao_apagar, confupdtype::text as ao_alterar,
+              condeferrable as adiavel,
               (select array_agg(a.attname::text order by k.ord)
                  from unnest(conkey) with ordinality k(num, ord)
                  join pg_attribute a on a.attrelid = conrelid and a.attnum = k.num) as colunas,
@@ -849,12 +851,20 @@ describe('Veículo só se liga a cliente da mesma oficina: chave estrangeira com
       {
         nome: 'veiculo_cliente_da_mesma_oficina',
         alvo: 'oficina.cliente',
+        // 'a' é NO ACTION: mexer no cliente não propaga para o veículo (cascata moveria ou
+        // apagaria veículo sem passar pela política dele), e a conferência não é adiada.
+        ao_apagar: 'a',
+        ao_alterar: 'a',
+        adiavel: false,
         colunas: ['empresa_id', 'cliente_id'],
         colunas_do_alvo: ['empresa_id', 'id'],
       },
       {
         nome: 'veiculo_empresa_id_fkey',
         alvo: 'plataforma.empresa',
+        ao_apagar: 'a',
+        ao_alterar: 'a',
+        adiavel: false,
         colunas: ['empresa_id'],
         colunas_do_alvo: ['id'],
       },
@@ -1136,13 +1146,76 @@ describe('Placa única por oficina, pela forma normalizada', () => {
     ).rejects.toThrow(/violates check constraint "veiculo_placa_normalizada_preenchida"/);
   });
 
-  test('a placa crua gravada no lugar da normalizada é recusada: o índice não vira índice da coluna crua', async () => {
-    const placa = '品川 303 あ 12-34';
-    const [sql, valores] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_A, placa);
-    valores[4] = placa;
-    await expect(
-      unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql, valores)),
-    ).rejects.toThrow(/violates check constraint "veiculo_placa_normalizada_na_forma"/);
+  /**
+   * O que a forma normalizada da placa NUNCA contém, um a um: todo espaço, todo traço de pontuação
+   * (categoria Pd), o sinal de menos, ・ e ー com as formas de meia largura, o ヶ pequeno (dobrado
+   * em ケ) e a letra latina minúscula. A restrição veiculo_placa_normalizada_na_forma recusa cada
+   * um deles: é o piso que impede a placa crua de ser gravada na coluna do índice único.
+   */
+  const NUNCA_NA_FORMA: number[] = [
+    // Espaço, como o \s do JavaScript.
+    ...[0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f],
+    ...Array.from({ length: 11 }, (_, n) => 0x2000 + n),
+    ...[0x3000, 0xfeff],
+    // Traço de pontuação (Pd).
+    ...[0x2d, 0x58a, 0x5be, 0x1400, 0x1806, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015],
+    ...[0x2e17, 0x2e1a, 0x2e3a, 0x2e3b, 0x2e40, 0x2e5d, 0x301c, 0x3030, 0x30a0],
+    ...[0xfe31, 0xfe32, 0xfe58, 0xfe63, 0xff0d, 0x10ead],
+    // Menos matemático, ・, ー, as formas de meia largura dos dois, e o ヶ pequeno.
+    ...[0x2212, 0x30fb, 0x30fc, 0xff65, 0xff70, 0x30f6],
+    // Letra latina minúscula.
+    ...Array.from({ length: 26 }, (_, n) => 0x61 + n),
+  ];
+  const nomeDe = (ponto: number) => `U+${ponto.toString(16).toUpperCase().padStart(4, '0')}`;
+
+  test('a premissa: normalizarPlaca não produz nenhum desses caracteres, com o Unicode inteiro varrido', () => {
+    const produzidos = new Set<number>();
+    for (let ponto = 0; ponto <= 0x10ffff; ponto += 1) {
+      if (ponto >= 0xd800 && ponto <= 0xdfff) continue;
+      for (const letra of normalizarPlaca(String.fromCodePoint(ponto))) {
+        produzidos.add(letra.codePointAt(0)!);
+      }
+    }
+    expect(NUNCA_NA_FORMA.filter((ponto) => produzidos.has(ponto)).map(nomeDe)).toEqual([]);
+    expect(new Set(NUNCA_NA_FORMA).size).toBe(NUNCA_NA_FORMA.length);
+  });
+
+  test.each(NUNCA_NA_FORMA.map((ponto) => [nomeDe(ponto), ponto] as const))(
+    'a coluna normalizada recusa %s: a placa crua não entra no lugar da forma normalizada',
+    async (_nome, ponto) => {
+      const caractere = String.fromCodePoint(ponto);
+      // No começo, no meio e no fim: a restrição olha o texto inteiro.
+      for (const forma of [
+        `${caractere}品川304あ1234`,
+        `品川304${caractere}あ1234`,
+        `品川304あ1234${caractere}`,
+      ]) {
+        const [sql, valores] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_A, '品川 304 あ 12-34');
+        valores[4] = forma;
+        await expect(
+          emTransacaoDesfeita(app, OFICINA_A, (c) => c.query(sql, valores)),
+        ).rejects.toThrow(/violates check constraint "veiculo_placa_normalizada_na_forma"/);
+      }
+    },
+  );
+
+  test.each([
+    '品川 300 あ 12-34',
+    '袖ヶ浦 300 さ 56-78',
+    'なにわ 500 た 12-34',
+    '品川 3A0 さ 1234',
+    '横浜 300 y 12-34',
+    '品川 300 あ ・・12',
+    '仮 12345',
+    'ＡＢＣ－１２３',
+    'abc-1234',
+    'São Paulo ABC1D23',
+  ])('a forma normalizada de %j é aceita pela restrição', async (placa) => {
+    await emTransacaoDesfeita(admin, null, async (c) => {
+      const [sql, valores] = veiculo(randomUUID(), OFICINA_B, CLIENTE_DA_B, `${placa} 9`);
+      valores[4] = `${normalizarPlaca(placa)}9`;
+      expect((await c.query(sql, valores)).rowCount).toBe(1);
+    });
   });
 
   test('a placa é gravada e devolvida como foi digitada (RN-03-004)', async () => {
@@ -1155,6 +1228,19 @@ describe('Placa única por oficina, pela forma normalizada', () => {
 });
 
 describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
+  test('os veículos de um cliente têm índice por oficina e cliente (ficha e contagem do DOC-02 §6)', async () => {
+    const { rows } = await admin.query(
+      `select pg_get_indexdef(indexrelid) as definicao from pg_index
+        where indexrelid = 'oficina.veiculo_por_cliente'::regclass`,
+    );
+    expect(rows).toEqual([
+      {
+        definicao:
+          'CREATE INDEX veiculo_por_cliente ON oficina.veiculo USING btree (empresa_id, cliente_id)',
+      },
+    ]);
+  });
+
   const tipos = async (tabela: string): Promise<Record<string, string>> => {
     const { rows } = await admin.query<{ coluna: string; tipo: string; nula: string }>(
       `select column_name::text as coluna, data_type::text as tipo, is_nullable::text as nula
@@ -1252,6 +1338,7 @@ describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
   const clienteInvalido: [string, string][] = [
     ['nome em branco', `nome = '   '`],
     ['nome só de espaço de largura total (RN-02-002)', `nome = '\u3000'`],
+    ['nome cuja forma normalizada é vazia (RN-02-002)', `nome = 'ー', nome_normalizado = ''`],
     [
       'leitura cuja forma normalizada é vazia (RN-02-003)',
       `leitura = 'ー', leitura_normalizada = ''`,
