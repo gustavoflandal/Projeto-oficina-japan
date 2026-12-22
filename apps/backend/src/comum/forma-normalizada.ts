@@ -13,11 +13,11 @@ const HIRAGANA = /[\u3041-\u3096]/g;
 const DISTANCIA_ATE_O_KATAKANA = 0x60;
 
 /**
- * Traços e pontos que separam partes de placa e de telefone: `-`, `−`, `‐`, `ー` e `・`. As formas
- * de largura total e de meia largura já chegam aqui convertidas pelo NFKC. O `ー` é o que sai do
- * teclado japonês quando se digita hífen, e o `・` preenche na chapa o número curto.
+ * Traços e pontos que separam partes de placa e de telefone: `-`, `−`, `‐`, `–`, `—`, `ー` e `・`.
+ * As formas de largura total e de meia largura já chegam aqui convertidas pelo NFKC. O `ー` é o que
+ * sai do teclado japonês quando se digita hífen, e o `・` preenche na chapa o número curto.
  */
-const SEPARADORES = /[-\u2212\u2010\u30FC\u30FB]/g;
+const SEPARADORES = /[-\u2212\u2010\u2013\u2014\u30FC\u30FB]/g;
 const PARENTESES = /[()]/g;
 
 /**

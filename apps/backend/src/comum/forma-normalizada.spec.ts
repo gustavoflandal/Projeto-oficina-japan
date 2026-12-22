@@ -38,6 +38,8 @@ describe('normalizarTelefone (RN-02-006)', () => {
     ['090ー1234ー5678', '09012345678'], // o que o teclado japonês dá ao digitar hífen
     ['090ｰ1234ｰ5678', '09012345678'],
     ['090・1234･5678', '09012345678'],
+    ['090–1234–5678', '09012345678'], // U+2013
+    ['090—1234—5678', '09012345678'], // U+2014
   ])('normaliza %s em %s', (entrada, esperado) => {
     expect(normalizarTelefone(entrada)).toBe(esperado);
   });
@@ -61,6 +63,8 @@ describe('normalizarPlaca (RN-03-003)', () => {
     ['kana de meia largura', '品川300ｱ1234', '品川300ア1234'],
     ['sinal de menos U+2212', '品川300あ12−34', '品川300あ1234'],
     ['hífen U+2010', '品川300あ12‐34', '品川300あ1234'],
+    ['travessão curto U+2013', '品川300あ12–34', '品川300あ1234'],
+    ['travessão U+2014', '品川300あ12—34', '品川300あ1234'],
     ['ponto de preenchimento da chapa', '品川 300 あ ・・12', '品川300あ12'],
     ['três pontos de preenchimento', '品川 300 あ ・・・1', '品川300あ1'],
     ['ponto de meia largura', '品川 300 あ ･･12', '品川300あ12'],
