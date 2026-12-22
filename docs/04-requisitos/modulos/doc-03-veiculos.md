@@ -54,6 +54,23 @@ qualquer texto deste sistema:
 As formas de meia largura `･` e `ｰ` caem nas anteriores pelo NFKC, que é o primeiro passo da
 normalização.
 
+**Invisível também sai, e por classe:** todo caractere de categoria Unicode `Cf` (formato — espaço de
+largura zero, juntor e não-juntor, marca de ordem de byte, hífen suave, juntor de palavra) e os
+**seletores de variação** (U+FE00–U+FE0F e U+E0100–U+E01EF). O NFKC não remove nenhum deles.
+
+*Por que importa:* nome copiado de página ou de PDF vem com esses caracteres junto, e sem removê-los
+`山<U+200B>田` não é achado por `山田` — o balcão jura que cadastrou o cliente e ele não aparece. Um
+nome feito só de invisíveis passa a ter forma normalizada vazia, e cai na regra que já existe.
+
+*Por que o seletor de variação vai por faixa e não por classe:* ele é categoria `Mn`, a mesma do
+dakuten (`゛`), e o dakuten **carrega significado** em japonês — `か` e `が` são sons diferentes.
+Remover `Mn` por classe apagaria essa diferença. A faixa é fechada e não cresce.
+
+*Limite conhecido:* existem caracteres invisíveis classificados como **letra**, como U+3164
+(preenchimento hangul). Remover letra por classe é impossível, e enumerá-las traria de volta a lista
+que já falhou três vezes nesta especificação. Nome com um deles no meio não é achado pelo texto
+visível. Fica registrado como residual, não como defeito.
+
 *Por que classe e não lista:* a lista enumerada falhou três vezes seguidas na mesma semana — U+2010
 e U+2212, depois U+2013 e U+2014, depois U+2015 e U+2012, este último o que o Windows japonês
 produz ao converter travessão. Enumerar caractere a caractere num sistema que recebe texto de

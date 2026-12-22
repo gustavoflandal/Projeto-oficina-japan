@@ -42,7 +42,8 @@ mesma pessoa (RN-02-011).
 
 Forma de busca: a **forma normalizada** de um texto é o texto depois do NFKC, sem espaço (de meia
 e de largura total), sem separador como o DOC-03 §4 define por classe, com letra latina em
-maiúscula, `ヶ` dobrado em `ケ` e hiragana convertido para katakana. Vale para nome, leitura e
+maiúscula, `ヶ` dobrado em `ケ`, hiragana convertido para katakana e **invisível removido**, também
+pela definição do DOC-03 §4. Vale para nome, leitura e
 telefone, e é usada só para comparar, procurar e ordenar.
 
 | ID | Regra | Classificação |
