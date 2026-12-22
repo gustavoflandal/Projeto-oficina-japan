@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import { Client, Pool } from 'pg';
 import { ContextoDeEmpresa, UnidadeDeTrabalho } from '../../src/banco/unidade-de-trabalho';
+import { ErroDeNegocio } from '../../src/comum/erro';
 import { CadastroDeUsuario } from '../../src/seguranca/cadastro-de-usuario';
 import type { Papel } from '../../src/seguranca/declaracoes';
 import { BancoMigrado, criarBancoMigrado } from './apoio/banco-migrado';
@@ -100,6 +101,49 @@ describe('Coluna plataforma.usuario.papel (ADR-0020)', () => {
         [oficina, emailNovo(), HASH_DE_TESTE],
       ),
     ).rejects.toThrow(/null value in column "papel"/);
+  });
+});
+
+/**
+ * A tipagem não segura quem chama sem tipo (corpo de requisição, planilha). Sem conferência, o
+ * valor chegaria à restrição usuario_papel_check e subiria como erro cru do PostgreSQL.
+ */
+describe('Papel inválido no cadastro é recusado antes do banco', () => {
+  const INVALIDOS = ['gerente', 'DONO', 'Mecanico', 'mecânico', '', ' dono', null, undefined, 1];
+
+  test.each(INVALIDOS)('papel %j: erro de negócio, e nada é gravado', async (invalido) => {
+    // Oficina vazia e oficina com dono: no primeiro usuário o papel pedido é ignorado, e mesmo
+    // assim valor inválido não passa.
+    const [vazia, comDono] = [await oficinaNova(), await oficinaNova()];
+    await cadastrar(comDono, 'dono');
+    const espiao = vi.spyOn(Client.prototype, 'query');
+    try {
+      for (const oficina of [vazia, comDono]) {
+        const recusa = await cadastro
+          .criar(contextoDa(oficina), {
+            email: emailNovo(),
+            senha: SENHA,
+            papel: invalido as never,
+          })
+          .catch((erro: unknown) => erro);
+        expect(recusa).toBeInstanceOf(ErroDeNegocio);
+        expect(recusa).toMatchObject({ codigo: 'SEG_PAPEL_INVALIDO', opcoes: { campo: 'papel' } });
+        // O erro não repete o valor recebido.
+        if (typeof invalido === 'string' && invalido.trim() !== '') {
+          expect((recusa as Error).message).not.toContain(invalido.trim());
+        }
+      }
+      // Recusado na entrada: nenhuma consulta saiu.
+      expect(espiao).not.toHaveBeenCalled();
+    } finally {
+      espiao.mockRestore();
+    }
+    const { rows } = await admin.query<{ empresa_id: string; total: number }>(
+      `select empresa_id, count(*)::int as total from plataforma.usuario
+        where empresa_id = any($1) group by empresa_id`,
+      [[vazia, comDono]],
+    );
+    expect(rows).toEqual([{ empresa_id: comDono, total: 1 }]);
   });
 });
 

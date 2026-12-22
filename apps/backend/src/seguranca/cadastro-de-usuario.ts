@@ -28,7 +28,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Idioma } from '../banco/leitura-de-autenticacao';
 import { ContextoDeEmpresa, UnidadeDeTrabalho } from '../banco/unidade-de-trabalho';
 import { ErroDeNegocio } from '../comum/erro';
-import type { Papel } from './declaracoes';
+import { ehPapel, Papel } from './declaracoes';
 import { gerarResumoDaSenha, TAMANHO_MINIMO_DA_SENHA } from './senha';
 
 export interface NovoUsuario {
@@ -61,6 +61,12 @@ export class CadastroDeUsuario {
   async criar(contexto: ContextoDeEmpresa, novo: NovoUsuario): Promise<{ usuarioId: string }> {
     if (novo.senha.length < TAMANHO_MINIMO_DA_SENHA) {
       throw new ErroDeNegocio('SEG_SENHA_CURTA', 'RG-001', { campo: 'senha' });
+    }
+    // A tipagem não segura quem chama sem tipo. Sem isto, valor que não é papel chegaria à
+    // restrição do banco e subiria como erro cru do PostgreSQL — e, no primeiro usuário da
+    // oficina, onde o papel pedido é ignorado, passaria calado. O erro não repete o valor.
+    if (!ehPapel(novo.papel)) {
+      throw new ErroDeNegocio('SEG_PAPEL_INVALIDO', 'RG-001', { campo: 'papel' });
     }
     // O resumo é calculado antes de tocar o banco: email livre e email repetido custam o mesmo.
     const resumo = await gerarResumoDaSenha(novo.senha);
