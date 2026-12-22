@@ -23,8 +23,9 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 | LACUNA-015 | **Estreitada em 22/12/2026, não fechada.** A RG-016 deu ID à autorização por rota; a **entrada no sistema e o cadastro de usuário** continuam sem requisito próprio, e é o DOC-01 que os especifica — hoje um esqueleto. O `cadastro-de-usuario.ts` segue gravando `RG-001` na auditoria, que é só de inclusão. Originalmente: Os erros e a auditoria da FND-2 citam `RG-001` de forma provisória. A auditoria é só de inclusão: linha gravada com o ID provisório não pode ser corrigida depois, então o ID definitivo precisa existir antes de o cadastro de usuário rodar com dado real (`[DEBITO]` em `cadastro-de-usuario.ts`) | Matriz requisito → arquivo → teste da autenticação; **primeiro cadastro de usuário real** | Aberta |
 | LACUNA-016 | Convite de usuário confirmado por email. Sem ele, a recusa de cadastro de email repetido ainda diz a um usuário autenticado que o email já é de alguém | Rota ou tela de cadastro de usuário | Aberta |
 | LACUNA-017 | Renovação e revogação do token de acesso. Hoje o token vale 15 minutos, não se renova e não pode ser revogado. A guarda **passou a consultar o banco** na CAD-1 Task 3, para ler o papel, então o caminho de que a revogação precisa já existe | Primeira tela, e o bloqueio de oficina inadimplente valer na hora (ASS-1) | Aberta |
-| ~~LACUNA-018~~ **Fechada pelo ADR-0021** em 22/12/2026 | Onde a sessão do navegador mora. Hoje o token fica só na memória da aba, porque a API entrega o token no corpo e não há renovação nem revogação. Guardá-lo fora do alcance de script pede cookie `HttpOnly` emitido pelo servidor. Ver o detalhe abaixo | Primeira tela depois da entrada | Aberta |
+| ~~LACUNA-018~~ **Fechada pelo ADR-0021** em 22/12/2026, **só quanto a onde a sessão mora**. O item de política de conteúdo saiu para a LACUNA-020 | Onde a sessão do navegador mora. Hoje o token fica só na memória da aba, porque a API entrega o token no corpo e não há renovação nem revogação. Guardá-lo fora do alcance de script pede cookie `HttpOnly` emitido pelo servidor. Ver o detalhe abaixo | Primeira tela depois da entrada | Aberta |
 
+| LACUNA-020 | Política de conteúdo (`Content-Security-Policy` para script) no frontend. Hoje a página só é proibida de ser embutida. Era um item do detalhe da LACUNA-018 e **não foi decidido** quando ela fechou: separado em 22/12/2026 para não ficar dado por resolvido | Defesa em profundidade contra script injetado. Não bloqueia a construção; importa antes de dado real, porque o cookie `HttpOnly` protege o token e não protege o que um script faça em nome da sessão aberta | Aberta |
 | LACUNA-019 | Se o telefone basta como contato do cliente da oficina, ou se o aviso de shaken vai precisar de outro canal gravado no cadastro (LINE, email) | Cadastro de cliente completo e aviso de shaken (DOC-06) | Aberta |
 
 ## Detalhe das lacunas
@@ -118,8 +119,8 @@ Precisa de decisão do dono do projeto, junto com a LACUNA-017, sobre pelo menos
   servidor do frontend, que hoje já repassa a entrada;
 - se a página passa a falar com a API só pelo servidor do frontend ou direto, o que pede regra de
   origem cruzada na API, que hoje não existe;
-- política de conteúdo (`Content-Security-Policy` para script) no frontend, que hoje só proíbe a
-  página de ser embutida.
+- ~~política de conteúdo (`Content-Security-Policy` para script) no frontend~~ **movida para a
+  LACUNA-020**: não foi decidida com o ADR-0021.
 - o que o repasse da entrada aceita. Hoje `POST /api/autenticacao/entrar` atende pedido de
   **qualquer origem** — não confere `Origin` nem `Sec-Fetch-Site` — e com **qualquer tipo de
   conteúdo**, que ele reescreve para `application/json` antes de mandar à API. Enquanto a resposta
