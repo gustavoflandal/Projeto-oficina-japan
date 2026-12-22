@@ -53,12 +53,14 @@ telefone, e é usada só para comparar, procurar e ordenar.
 | RN-02-004 | A busca por nome casa trecho, não só começo, e procura no nome **e** na leitura, comparando pela forma normalizada. Quem digita `やまだ` acha quem está gravado como `ヤマダタロウ`. | comum |
 | RN-02-004a | Termo de busca cuja forma normalizada fica vazia — vazio, só espaço, ou só separadores como `ー` — é tratado como busca ausente: a lista sai sem filtro, e o aviso de duplicata da RN-02-011 não mostra ninguém. Nunca vira `LIKE '%%'` casando a oficina inteira por acidente. | comum |
 | RN-02-005 | A lista ordena pela forma normalizada da leitura quando ela **não é vazia**, e pela do nome quando é vazia ou ausente, com ordenação binária do banco sobre essa forma, para dar o mesmo resultado em qualquer máquina. Nunca se ordena por texto vazio. | comum |
-| RN-02-006 | A busca por telefone compara pela forma normalizada, descartando também parênteses. Os separadores já saem da forma normalizada de todo texto, por classe, como o DOC-03 §4 define. O `ー` entra porque é o que sai do teclado japonês quando se digita hífen. | comum |
+| RN-02-006 | A busca por telefone compara pela forma normalizada, descartando também parênteses. Os separadores já saem da forma normalizada de todo texto, por classe, como o DOC-03 §4 define. O `ー` entra porque é o que sai do teclado japonês quando se digita hífen. O telefone é recusado quando a forma normalizada fica vazia — valor só de separadores não disca e não se procura. | comum |
 | RN-02-007 | **Apagar cliente não existe na v1, para nenhum papel.** Remover da operação é arquivar. `[LACUNA-001]` | `[INVIOLÁVEL]` |
 | RN-02-008 | Cliente arquivado sai da busca e da lista do balcão e continua ligado aos veículos e ao histórico. | `[INVIOLÁVEL]` |
 | RN-02-009 | Só o dono arquiva e desarquiva cliente (ADR-0020). | `[INVIOLÁVEL]` |
 | RN-02-010 | Mecânico cadastra e edita cliente. | comum |
-| RN-02-011 | Ao cadastrar, a tela mostra os clientes existentes cuja forma normalizada de nome, leitura ou telefone case com o que foi digitado. É aviso, não bloqueio. | comum |
+| RN-02-011 | Ao cadastrar, a tela mostra os clientes existentes cuja forma normalizada de nome, leitura ou telefone seja **igual** à digitada. Igualdade, não trecho: por trecho, meia oficina viraria possível duplicata. É aviso, não bloqueio. | comum |
+| RN-02-012 | A lista devolve no máximo 200 clientes e diz quando houve corte. Oficina que importar planilha (DOC-07) passa de 200 no primeiro dia, e lista sem teto trava o balcão. | comum |
+| RN-02-013 | O dono pode incluir arquivados na busca, e eles vêm marcados como arquivados em texto. Sem isso, arquivar não teria volta: desarquivar existe e não haveria como achar quem desarquivar. O mecânico não recebe arquivado em consulta nenhuma, nem pedindo. | `[INVIOLÁVEL]` |
 
 ## 5. Cenários
 
@@ -118,6 +120,27 @@ Cenário: avisar de possível duplicata sem impedir
   Então a tela mostra o cliente que já existe
   E o cadastro continua possível
 
+Cenário: recusar telefone que é só separador
+  Quando o balcão cadastra um cliente com telefone "ー"
+  Então o cadastro é recusado
+
+Cenário: a lista corta em 200 e avisa
+  Dado que a oficina tem 250 clientes
+  Quando o balcão abre a lista
+  Então vêm 200 clientes
+  E a resposta diz que houve corte
+
+Cenário: o dono acha cliente arquivado para desarquivar
+  Dado um cliente arquivado
+  Quando o dono procura incluindo arquivados
+  Então o cliente aparece marcado como arquivado
+  E o dono consegue desarquivá-lo
+
+Cenário: o mecânico não recebe arquivado nem pedindo
+  Dado um cliente arquivado
+  Quando o mecânico procura incluindo arquivados
+  Então o cliente arquivado não aparece
+
 Cenário: não existe apagar cliente
   Dado um usuário com papel de dono
   Quando ele procura como apagar um cliente
@@ -155,6 +178,9 @@ Cenário: consulta sem contexto de oficina falha
 | Lista de clientes | Nome, leitura, telefone e quantos veículos tem | Procura, abre a ficha, cadastra | Identificador interno (RG-010), cliente arquivado |
 | Ficha do cliente | Dados do cliente e os veículos dele | Edita, cadastra veículo, arquiva (só dono) | Valor, faturamento e qualquer dinheiro — isso é DOC-05. Botão de apagar, que não existe (RN-02-007) |
 | Cadastro e edição | Nome, leitura, telefone, observação | Preenche e grava | Endereço, situação de crédito, campo de idioma |
+
+O aviso de duplicata (RN-02-011) manda nome, leitura e telefone ao servidor **no corpo do pedido,
+nunca na trilha**: dado pessoal em endereço fica em registro de proxy, e a LACUNA-001 está aberta.
 
 A tela **Início** de `telas-e-navegacao.md` mostra shaken vencendo e OS abertas, e depende do
 DOC-05 e do DOC-06. Enquanto ela não existir, a entrada leva à lista de clientes.
