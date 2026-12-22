@@ -18,12 +18,12 @@ describe('normalizarTexto (RN-02-004)', () => {
     expect(normalizarTexto(entrada)).toBe(esperado);
   });
 
-  it('converte as pontas do bloco de hiragana', () => {
-    expect(normalizarTexto('ぁゖ')).toBe('ァヶ');
+  it('converte as pontas do bloco de hiragana, e o ヶ resultante dobra em ケ', () => {
+    expect(normalizarTexto('ぁゖ')).toBe('ァケ');
   });
 
-  it('mantém parênteses e separadores: só placa e telefone os descartam', () => {
-    expect(normalizarTexto('(a-b) ユー・リー')).toBe('(A-B)ユー・リー');
+  it('descarta separadores e mantém parênteses, que só o telefone descarta', () => {
+    expect(normalizarTexto('(a-b) ユー・リー')).toBe('(AB)ユリ');
   });
 });
 
@@ -128,26 +128,80 @@ describe('parecePlacaJaponesa (RN-03-005)', () => {
   });
 });
 
-describe('entrada que o normalizador não previu (Foco de revisão 2)', () => {
-  const entradas: [string, string][] = [
-    ['texto vazio', ''],
-    ['só espaço de largura total', '\u3000'],
-    ['curinga %', '%'],
-    ['curinga _', '_'],
-    ['10 000 caracteres latinos', 'a'.repeat(10_000)],
-    ['10 000 kanji', '山'.repeat(10_000)],
-  ];
-  const funcoes = [
-    normalizarTexto,
-    normalizarTelefone,
-    normalizarPlaca,
-    pareceLeitura,
-    parecePlacaJaponesa,
+describe('separador é classe: categoria Pd mais −, ・ e ー (DOC-03 §4)', () => {
+  const separadores: [string, string][] = [
+    ['U+002D', '-'],
+    ['U+2010', '\u2010'],
+    ['U+2011', '\u2011'],
+    ['U+2012', '\u2012'],
+    ['U+2013', '\u2013'],
+    ['U+2014', '\u2014'],
+    ['U+2015', '\u2015'],
+    ['U+FF0D', '\uFF0D'],
+    ['U+2212', '\u2212'],
+    ['U+30FB', '\u30FB'],
+    ['U+30FC', '\u30FC'],
+    ['U+FF65', '\uFF65'],
+    ['U+FF70', '\uFF70'],
   ];
 
-  describe.each(funcoes)('$name', (funcao) => {
-    it.each(entradas)('não lança com %s', (_caso, entrada) => {
-      expect(() => funcao(entrada)).not.toThrow();
+  describe.each([normalizarTexto, normalizarTelefone, normalizarPlaca])('$name', (funcao) => {
+    it.each(separadores)('descarta %s', (_codigo, separador) => {
+      expect(funcao(`12${separador}34`)).toBe('1234');
     });
+  });
+});
+
+describe('ヶ dobra em ケ (RN-03-003)', () => {
+  it('as duas grafias de 袖ケ浦 são a mesma placa', () => {
+    expect(normalizarPlaca('袖ヶ浦 300 さ 12-34')).toBe('袖ケ浦300さ1234');
+    expect(normalizarPlaca('袖ケ浦 300 さ 12-34')).toBe('袖ケ浦300さ1234');
+  });
+
+  it('as duas grafias são o mesmo texto', () => {
+    expect(normalizarTexto('袖ヶ浦')).toBe('袖ケ浦');
+    expect(normalizarTexto('袖ケ浦')).toBe('袖ケ浦');
+  });
+
+  it('o travessão do teclado japonês não cria placa nova', () => {
+    expect(normalizarPlaca('品川300あ12―34')).toBe(normalizarPlaca('品川 300 あ 12-34'));
+  });
+});
+
+/**
+ * Foco de revisão 2. O valor devolvido é o que se afirma: a RN-03-002 e a RN-02-004a dependem da
+ * forma vazia.
+ */
+describe('entrada que o normalizador não previu', () => {
+  const longoLatino = 'a'.repeat(10_000);
+  const longoKanji = '山'.repeat(10_000);
+
+  it.each([
+    // caso, entrada, texto, telefone, placa, parece leitura, parece placa
+    ['texto vazio', '', '', '', '', false, false],
+    ['só espaço de largura total', '\u3000', '', '', '', false, false],
+    ['curinga %', '%', '%', '%', '%', false, false],
+    ['curinga _', '_', '_', '_', '_', false, false],
+    [
+      '10 000 latinos',
+      longoLatino,
+      'A'.repeat(10_000),
+      'A'.repeat(10_000),
+      'A'.repeat(10_000),
+      false,
+      false,
+    ],
+    ['10 000 kanji', longoKanji, longoKanji, longoKanji, longoKanji, false, false],
+    ['só pontos', '・・', '', '', '', true, false],
+    ['só hífen', '-', '', '', '', false, false],
+    ['só prolongador', 'ー', '', '', '', true, false],
+    ['só separadores e espaços', ' \u2015 ・\u3000\u2212 ', '', '', '', false, false],
+    ['só parênteses', '()', '()', '', '()', false, false],
+  ])('%s', (_caso, entrada, texto, telefone, placa, leitura, placaJaponesa) => {
+    expect(normalizarTexto(entrada)).toBe(texto);
+    expect(normalizarTelefone(entrada)).toBe(telefone);
+    expect(normalizarPlaca(entrada)).toBe(placa);
+    expect(pareceLeitura(entrada)).toBe(leitura);
+    expect(parecePlacaJaponesa(entrada)).toBe(placaJaponesa);
   });
 });

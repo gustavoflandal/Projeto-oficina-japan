@@ -13,12 +13,15 @@ const HIRAGANA = /[\u3041-\u3096]/g;
 const DISTANCIA_ATE_O_KATAKANA = 0x60;
 
 /**
- * Traços e pontos que separam partes de placa e de telefone: `-`, `−`, `‐`, `–`, `—`, `ー` e `・`.
- * As formas de largura total e de meia largura já chegam aqui convertidas pelo NFKC. O `ー` é o que
- * sai do teclado japonês quando se digita hífen, e o `・` preenche na chapa o número curto.
+ * Separador é classe, não lista (DOC-03 §4): todo traço de pontuação (`Pd`), mais o sinal de menos
+ * `−`, o `・` e o `ー`. As formas de meia largura chegam aqui já convertidas pelo NFKC.
  */
-const SEPARADORES = /[-\u2212\u2010\u2013\u2014\u30FC\u30FB]/g;
+const SEPARADORES = /[\p{Pd}\u2212\u30FB\u30FC]/gu;
 const PARENTESES = /[()]/g;
+
+/** `袖ヶ浦` e `袖ケ浦` são a mesma região, e as duas grafias circulam. */
+const KE_PEQUENO = /\u30F6/g;
+const KE_GRANDE = '\u30B1';
 
 /**
  * O que a leitura de um nome aceita: hiragana, katakana de meia e de largura total, `ー`, `・` e
@@ -34,24 +37,25 @@ const SO_KANA = /^[\u3041-\u3096\u3099-\u309E\u30A1-\u30FE\uFF65-\uFF9F\s]+$/;
 const PLACA_JAPONESA =
   /^[^\d\p{Script=Latin}]+\d[\dACFHKLMPXY]{0,2}(?:[A-Z]|(?![おしへん])\p{Script=Hiragana})\d{1,4}$/u;
 
-function semEspacoEmMaiusculas(texto: string): string {
-  return texto.normalize('NFKC').replace(ESPACOS, '').toUpperCase();
+/** A parte comum às formas de texto e de placa. */
+function normalizarBase(texto: string): string {
+  return texto.normalize('NFKC').replace(ESPACOS, '').replace(SEPARADORES, '').toUpperCase();
 }
 
 /** Nome e leitura: hiragana e katakana são igualados. */
 export function normalizarTexto(texto: string): string {
-  return semEspacoEmMaiusculas(texto).replace(HIRAGANA, (kana) =>
-    String.fromCharCode(kana.charCodeAt(0) + DISTANCIA_ATE_O_KATAKANA),
-  );
+  return normalizarBase(texto)
+    .replace(HIRAGANA, (kana) => String.fromCharCode(kana.charCodeAt(0) + DISTANCIA_ATE_O_KATAKANA))
+    .replace(KE_PEQUENO, KE_GRANDE);
 }
 
 export function normalizarTelefone(texto: string): string {
-  return normalizarTexto(texto).replace(SEPARADORES, '').replace(PARENTESES, '');
+  return normalizarTexto(texto).replace(PARENTESES, '');
 }
 
 /** Na placa o kana é identificador: hiragana e katakana continuam diferentes. */
 export function normalizarPlaca(texto: string): string {
-  return semEspacoEmMaiusculas(texto).replace(SEPARADORES, '');
+  return normalizarBase(texto).replace(KE_PEQUENO, KE_GRANDE);
 }
 
 export function pareceLeitura(texto: string): boolean {
