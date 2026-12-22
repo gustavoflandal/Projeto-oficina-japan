@@ -6,7 +6,7 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 
 | ID | Lacuna | Bloqueia | Situação |
 | --- | --- | --- | --- |
-| LACUNA-001 | Exigências da APPI para operador estrangeiro de pequeno porte e conteúdo da política de privacidade | Divulgação ampla, não a construção | Aberta |
+| LACUNA-001 | Exigências da APPI para operador estrangeiro de pequeno porte e conteúdo da política de privacidade. Inclui retenção e eliminação de dado: ver o detalhe abaixo | Divulgação ampla, não a construção. **A parte de retenção e eliminação bloqueia a gravação do primeiro dado real** | Aberta |
 | LACUNA-002 | Exigências da conta oficial do LINE para empresa estrangeira | Envio automático do aviso de shaken | Aberta |
 | LACUNA-003 | Confirmar com oficina real o tempo de orçamento e as horas de controle de shaken | Nada. Valida a premissa de valor | Aberta |
 | LACUNA-004 | Enquadramento no Simples e entendimento da prefeitura sobre exportação de serviço | Emissão da primeira NFS-e | Aberta |
@@ -19,3 +19,34 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 | LACUNA-011 | Modelagem do nome do cliente: kanji, kana e alfabeto latino; campo de leitura (furigana) | Modelo de dados do cadastro de cliente | Aberta |
 | LACUNA-012 | Estrutura de permissão dentro da oficina (dono × mecânico) na v1 | Autenticação e telas | Aberta |
 | LACUNA-013 | Backup, retenção e procedimento de restauração | Entrada em produção | Aberta |
+
+## Detalhe das lacunas
+
+### LACUNA-001 — retenção e eliminação sob a APPI (apurado em 21/12/2026, revisão da FND-2)
+
+A migração 0002 fez duas coisas que, juntas, tocam o direito de eliminação:
+
+- `plataforma.auditoria` é **só de inclusão**. Gatilhos barram `update`, `delete` e `truncate`,
+  inclusive para o dono do banco.
+- `plataforma.auditoria.empresa_id` é chave estrangeira para `plataforma.empresa`.
+
+Consequências, como o banco está hoje:
+
+1. Uma oficina que já tenha qualquer linha de auditoria **não pode ser apagada**: a chave
+   estrangeira impede, e a linha de auditoria não sai.
+2. O que foi gravado em `antes` e `depois` **não pode ser removido nem corrigido**. Se um dia essas
+   colunas levarem nome, contato ou placa de um cliente da oficina, o dado pessoal fica para sempre.
+3. Pedido de eliminação de um titular, ou encerramento de contrato de uma oficina, não tem hoje
+   caminho técnico que o atenda por inteiro.
+
+Isto não é só papelada: é o desenho do banco contra um direito do titular. Precisa de decisão do
+dono do projeto **antes de haver dado real**, sobre pelo menos:
+
+- prazo de retenção da auditoria e do dado da oficina depois do cancelamento;
+- como se atende a eliminação: anonimização do conteúdo, exclusão por procedimento privilegiado e
+  registrado, ou auditoria sem dado pessoal por regra;
+- o que pode e o que não pode entrar em `antes` e `depois`.
+
+Enquanto a decisão não vem, a regra adotada no código é conservadora: a auditoria do cadastro de
+usuário (FND-2) grava só o idioma — sem email, sem senha, sem resumo de senha — e a entrada no
+sistema não grava auditoria. `[PREMISSA: auditoria sem dado pessoal até a LACUNA-001 fechar]`
