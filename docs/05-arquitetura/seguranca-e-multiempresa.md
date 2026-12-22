@@ -98,9 +98,24 @@ tabela de oficina **já povoada**, sem contexto de oficina:
 `UPDATE` e `ADD FOREIGN KEY` passam com superusuário, que ignora a RLS (medido). Por isso o teste
 de migrações sobre banco povoado aplica a pasta real com dono comum: migrar com superusuário
 esconderia as que falham. Chave estrangeira declarada no próprio `CREATE TABLE` não valida nada, porque a tabela
-nasce vazia — é o caso de `oficina.veiculo`. Migração que precise preencher ou validar chave sobre
-tabela povoada faz isso antes de ligar o `FORCE` da tabela, ou oficina por oficina, dentro de
-contexto.
+nasce vazia — é o caso de `oficina.veiculo`. ### Como validar chave sobre tabela povoada, e o que **não** fazer
+
+**Não valide oficina por oficina dentro de contexto.** Medido: `ADD FOREIGN KEY` no contexto da
+oficina A **passa** e a restrição sai com `convalidated = true` **tendo uma linha da oficina B que a
+viola**. A validação enxerga só o que a política deixa ver, e o PostgreSQL registra como validado o
+que ele conseguiu checar. O resultado é pior que não ter restrição: é uma restrição que o banco
+afirma ter validado e que não vale. Esta frase substitui um remédio errado que esteve escrito aqui.
+
+O que funciona: desligar o `FORCE` das **duas** tabelas, a que referencia e a referenciada, pelo
+tempo da validação, e religar em seguida, na mesma migração. Desligar só na filha **falha**.
+
+**Isto atinge um débito que já está escrito no repositório.** O `[DEBITO]` de
+`apps/backend/migracoes/0002_oficina_e_usuario.sql:145` pede chave composta `(empresa_id, autor_id)`
+em `plataforma.auditoria` para `plataforma.usuario`. A auditoria já nasce povoada e com `FORCE`,
+então aquele `ADD FOREIGN KEY` **falha para o dono comum** com
+`unrecognized configuration parameter "app.empresa_id"`. A bateria pega a tentativa, no bloco de
+migração sobre banco povoado. Quem for pagar aquele débito lê esta seção primeiro: a `0002` não pode
+mais ser editada, porque o migrador recusa migração aplicada cujo conteúdo mudou.
 
 ## Dado pessoal
 
