@@ -416,6 +416,33 @@ describe('Declaração que não nasceu em @Autenticada ou @Publica não vale', (
     expect(indevidas).toBe(0);
   });
 
+  /**
+   * Pela guarda real: declaração pública verdadeira em Function.prototype, de onde toda função
+   * herda. Com leitura que sobe a cadeia de protótipos, toda rota sem declaração abriria.
+   */
+  test('declaração verdadeira em Function.prototype não abre rota sem declaração', async () => {
+    class Sonda {
+      @Publica('sonda')
+      viva(): void {}
+    }
+    const verdadeira = declaracaoDeAcesso(Sonda.prototype.viva)!;
+    Reflect.defineMetadata(META_ACESSO, verdadeira, Function.prototype);
+    try {
+      for (const rota of ['/ensaio/sem-declaracao', '/ensaio/forjada/embrulhada']) {
+        const resposta = await request(aplicacao.getHttpServer()).post(rota);
+        expect(resposta.status, rota).toBe(403);
+        expect(resposta.body, rota).toEqual(SEM_PERMISSAO);
+      }
+      // E não rebaixa quem tem a sua: a rota de dono segue de dono.
+      expect((await chamar('so-do-dono')).status).toBe(401);
+      expect((await chamar('so-do-dono', tokenDe(mecanico))).status).toBe(403);
+    } finally {
+      Reflect.deleteMetadata(META_ACESSO, Function.prototype);
+    }
+    expect(indevidas).toBe(0);
+    expect(atendidas.soDoDono).toBe(0);
+  });
+
   test('negada antes de qualquer consulta ao banco', async () => {
     const espiao = vi.spyOn(unidade, 'emTransacao');
     for (const rota of FORJADAS) {

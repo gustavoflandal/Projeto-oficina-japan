@@ -62,22 +62,22 @@ export type DeclaracaoDeAcesso =
   | { readonly tipo: 'PUBLICA'; readonly motivo: string };
 
 /**
- * Procedência: as declarações que nasceram em `declarar`, e os métodos que já têm uma.
+ * Procedência: qual declaração nasceu em `declarar` para cada função, e que métodos já têm uma.
  *
- * O metadado sozinho não prova nada. META_ACESSO é exportado, e um SetMetadata cru grava com ele
- * por cima de uma declaração de verdade; e decorador que embrulha o método devolve função nova,
- * sem o metadado da antiga. Por isso a leitura confere a identidade do objeto, e a duplicidade é
- * conferida por classe e nome do método, não pelo metadado.
+ * O metadado sozinho não prova nada: a chave é um texto, SetMetadata cru grava com ela, decorador
+ * que embrulha o método devolve função nova, e a leitura comum de metadado sobe a cadeia de
+ * protótipos. Por isso a declaração é presa à FUNÇÃO em que nasceu, e a duplicidade é conferida
+ * por classe e nome do método além de pela função.
  */
-const DECLARACOES_FEITAS = new WeakSet<object>();
+const DECLARACAO_DA_FUNCAO = new WeakMap<object, DeclaracaoDeAcesso>();
 const METODOS_DECLARADOS = new WeakMap<object, Set<string | symbol>>();
 
 /**
  * Grava a declaração no método. RG-016 [INVIOLÁVEL]: exatamente uma por rota.
  *
- * Segunda declaração no mesmo método derruba a carga do controlador, haja ou não outro decorador
- * no meio. Sem isto valeria a que o decorador de cima gravou por último, calada: @Publica sobre
- * @Autenticada('dono') seria rota aberta com cara de protegida.
+ * Segunda declaração no mesmo método, ou na mesma função, derruba a carga do controlador, haja ou
+ * não outro decorador no meio. Sem isto valeria a que o decorador de cima gravou por último,
+ * calada: @Publica sobre @Autenticada('dono') seria rota aberta com cara de protegida.
  *
  * Só vale em método, que é onde a guarda lê. Na classe a declaração não valeria para rota nenhuma.
  */
@@ -88,7 +88,11 @@ function declarar(nome: string, declaracao: DeclaracaoDeAcesso): MethodDecorator
       throw new Error(`${nome} só vale em método de controlador`);
     }
     const declarados = METODOS_DECLARADOS.get(alvo) ?? new Set<string | symbol>();
-    if (declarados.has(metodo) || Reflect.getMetadata(META_ACESSO, funcao) !== undefined) {
+    if (
+      declarados.has(metodo) ||
+      DECLARACAO_DA_FUNCAO.has(funcao) ||
+      Reflect.getOwnMetadata(META_ACESSO, funcao) !== undefined
+    ) {
       const classe = (alvo.constructor as { name: string }).name;
       throw new Error(
         `${classe}.${String(metodo)} já tem declaração de acesso: toda rota declara exatamente ` +
@@ -99,25 +103,43 @@ function declarar(nome: string, declaracao: DeclaracaoDeAcesso): MethodDecorator
     METODOS_DECLARADOS.set(alvo, declarados);
     // Congelada: quem a ler não consegue trocar o tipo nem o papel depois.
     const feita = Object.freeze({ ...declaracao });
-    DECLARACOES_FEITAS.add(feita);
+    DECLARACAO_DA_FUNCAO.set(funcao, feita);
     return SetMetadata(META_ACESSO, feita)(alvo, metodo, descritor);
   };
 }
 
 /**
- * A declaração de acesso de um método, como a guarda a lê — e a varredura de rotas também. Só
- * devolve o que nasceu em @Autenticada ou @Publica. Metadado com a mesma chave e a mesma forma,
- * posto por outro caminho, não é declaração: a rota fica sem nenhuma, e é negada.
+ * A declaração de acesso de um método, como a guarda a lê — e a varredura de rotas também.
  *
- * O que isto NÃO vê: decorador que embrulhe o método por cima da declaração e copie o metadado da
- * função antiga para a nova leva junto o objeto de verdade, e a declaração continua valendo — que
- * é o que se espera de um embrulho. Não protege contra quem tem a referência do objeto.
+ * Só devolve a declaração que nasceu em @Autenticada ou @Publica PARA ESTA FUNÇÃO e que ainda é o
+ * metadado próprio dela. Tudo o mais é rota sem declaração, e é negada:
+ * - metadado com a mesma chave e a mesma forma, posto por SetMetadata ou defineMetadata;
+ * - o objeto verdadeiro de outra rota, gravado aqui;
+ * - metadado herdado pela cadeia de protótipos (a leitura é `getOwnMetadata`: toda função herda de
+ *   Function.prototype, e uma declaração ali valeria para toda rota sem declaração);
+ * - metadado trocado ou apagado depois da carga;
+ * - a função nova de um decorador que embrulha o método por cima da declaração, ainda que ele
+ *   copie o metadado. A declaração vai POR CIMA do embrulho.
+ *
+ * O teto verdadeiro. Isto impede declaração errada por acidente; não impede código escrito de
+ * propósito, e não foi feito para isso:
+ * - `Autenticada` e `Publica` são exportados. Qualquer arquivo que os importe fabrica declaração
+ *   genuína para qualquer função que consiga passar como `descritor.value`: basta chamar
+ *   `Publica('x')(alvo, nome, { value: funcao })`. Não precisa de referência a objeto nenhum.
+ * - O registro por (classe, nome) confia nos argumentos que recebe. Um decorador que embrulhe o
+ *   método e chame `Publica(...)` com outro alvo ou outro nome declara a função nova como pública
+ *   por cima de um @Autenticada('dono'), sem que nada lance.
+ * - Quem escreve em apps/backend/src não precisa de nada disso: escreve @Publica na rota, tira a
+ *   guarda do módulo ou concede privilégio numa migração. A defesa contra isso é revisão de código,
+ *   com dois apoios de bateria: a varredura de rotas (guarda-de-acesso.spec.ts) e a varredura de
+ *   texto da chave de acesso (arquivos-do-repositorio.spec.ts).
  */
 export function declaracaoDeAcesso(funcao: unknown): DeclaracaoDeAcesso | undefined {
   if (typeof funcao !== 'function') return undefined;
-  const gravado: unknown = Reflect.getMetadata(META_ACESSO, funcao);
-  if (typeof gravado !== 'object' || gravado === null) return undefined;
-  return DECLARACOES_FEITAS.has(gravado) ? (gravado as DeclaracaoDeAcesso) : undefined;
+  const feita = DECLARACAO_DA_FUNCAO.get(funcao);
+  if (feita === undefined) return undefined;
+  // Própria, sem subir a cadeia de protótipos, e idêntica à que nasceu para esta função.
+  return Reflect.getOwnMetadata(META_ACESSO, funcao) === feita ? feita : undefined;
 }
 
 /**

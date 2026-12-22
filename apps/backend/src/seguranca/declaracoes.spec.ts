@@ -275,6 +275,171 @@ describe('Declaração de acesso', () => {
     });
   });
 
+  /**
+   * A declaração vale para a FUNÇÃO em que nasceu, e só para ela. Objeto verdadeiro levado para
+   * outra função — por SetMetadata, por cópia de metadado, pela cadeia de protótipos — não é
+   * declaração dessa outra função. Todos fecham: a rota fica sem declaração.
+   */
+  describe('a declaração é presa à função em que nasceu', () => {
+    /** Objeto de declaração verdadeiro, de uma rota pública verdadeira. */
+    function declaracaoPublicaVerdadeira(): DeclaracaoDeAcesso {
+      class Sonda {
+        @Publica('sonda')
+        viva(): void {}
+      }
+      const verdadeira = declaracaoDeAcesso(Sonda.prototype.viva)!;
+      expect(verdadeira).toEqual({ tipo: 'PUBLICA', motivo: 'sonda' });
+      return verdadeira;
+    }
+
+    test('objeto verdadeiro de outra rota, gravado por SetMetadata em rota sem declaração', () => {
+      const verdadeira = declaracaoPublicaVerdadeira();
+      class Controlador {
+        @SetMetadata(META_ACESSO, verdadeira)
+        arquivar(): void {}
+      }
+      expect(Reflect.getOwnMetadata(META_ACESSO, Controlador.prototype.arquivar)).toBe(verdadeira);
+      expect(declaracaoDeAcesso(Controlador.prototype.arquivar)).toBeUndefined();
+    });
+
+    test("objeto verdadeiro de outra rota por cima de @Autenticada('dono'): fecha, não abre", () => {
+      const verdadeira = declaracaoPublicaVerdadeira();
+      class Controlador {
+        @SetMetadata(META_ACESSO, verdadeira)
+        @Autenticada('dono')
+        arquivar(): void {}
+      }
+      expect(declaracaoDeAcesso(Controlador.prototype.arquivar)).toBeUndefined();
+    });
+
+    test('troca em execução: metadado de rota já declarada substituído depois da carga', () => {
+      const verdadeira = declaracaoPublicaVerdadeira();
+      class Controlador {
+        @Autenticada('dono')
+        arquivar(): void {}
+      }
+      const funcao = Controlador.prototype.arquivar;
+      expect(declaracaoDeAcesso(funcao)).toEqual({ tipo: 'AUTENTICADA', exigePapel: 'dono' });
+      Reflect.defineMetadata(META_ACESSO, verdadeira, funcao);
+      expect(declaracaoDeAcesso(funcao)).toBeUndefined();
+      // Apagar o metadado também não devolve nada: sem o gravado, não há declaração.
+      Reflect.deleteMetadata(META_ACESSO, funcao);
+      expect(declaracaoDeAcesso(funcao)).toBeUndefined();
+    });
+
+    test('embrulho que copia o metadado para a função nova não leva a declaração junto', () => {
+      const EmbrulhoQueCopia = (): MethodDecorator => (_alvo, _nome, descritor) => {
+        const original = descritor.value as unknown as (...argumentos: unknown[]) => unknown;
+        const novo = function (this: unknown, ...argumentos: unknown[]): unknown {
+          return original.apply(this, argumentos);
+        };
+        for (const chave of Reflect.getMetadataKeys(original)) {
+          Reflect.defineMetadata(chave, Reflect.getMetadata(chave, original), novo);
+        }
+        (descritor as PropertyDescriptor).value = novo;
+        return descritor;
+      };
+      class Controlador {
+        @EmbrulhoQueCopia()
+        @Publica('sonda')
+        aberta(): void {}
+
+        // A ordem que funciona: a declaração por cima do embrulho.
+        @Autenticada('dono')
+        @EmbrulhoQueCopia()
+        fechada(): void {}
+      }
+      expect(Reflect.getOwnMetadata(META_ACESSO, Controlador.prototype.aberta)).toMatchObject({
+        tipo: 'PUBLICA',
+      });
+      expect(declaracaoDeAcesso(Controlador.prototype.aberta)).toBeUndefined();
+      expect(declaracaoDeAcesso(Controlador.prototype.fechada)).toEqual({
+        tipo: 'AUTENTICADA',
+        exigePapel: 'dono',
+      });
+    });
+
+    /**
+     * Reflect.getMetadata sobe a cadeia de protótipos, e toda função herda de Function.prototype.
+     * Uma declaração pública ali valeria para TODA rota sem declaração do sistema.
+     */
+    test('objeto verdadeiro em Function.prototype não vira declaração de função nenhuma', () => {
+      const verdadeira = declaracaoPublicaVerdadeira();
+      class Controlador {
+        semDeclaracao(): void {}
+
+        @Autenticada('dono')
+        arquivar(): void {}
+      }
+      Reflect.defineMetadata(META_ACESSO, verdadeira, Function.prototype);
+      try {
+        // A premissa: pela leitura que sobe a cadeia, a rota sem declaração "tem" a pública.
+        expect(Reflect.getMetadata(META_ACESSO, Controlador.prototype.semDeclaracao)).toBe(
+          verdadeira,
+        );
+        expect(declaracaoDeAcesso(Controlador.prototype.semDeclaracao)).toBeUndefined();
+        expect(declaracaoDeAcesso(() => undefined)).toBeUndefined();
+        expect(declaracaoDeAcesso(Function.prototype)).toBeUndefined();
+        // E quem tem a sua continua com a sua.
+        expect(declaracaoDeAcesso(Controlador.prototype.arquivar)).toEqual({
+          tipo: 'AUTENTICADA',
+          exigePapel: 'dono',
+        });
+      } finally {
+        Reflect.deleteMetadata(META_ACESSO, Function.prototype);
+      }
+      expect(Reflect.getMetadata(META_ACESSO, Controlador.prototype.semDeclaracao)).toBeUndefined();
+    });
+
+    test('a leitura é do metadado próprio: o herdado não repõe o que foi apagado da função', () => {
+      class Controlador {
+        @Autenticada('dono')
+        arquivar(): void {}
+      }
+      const funcao = Controlador.prototype.arquivar;
+      const propria = declaracaoDeAcesso(funcao)!;
+      Reflect.deleteMetadata(META_ACESSO, funcao);
+      // A própria declaração da função, agora só alcançável subindo a cadeia de protótipos.
+      Reflect.defineMetadata(META_ACESSO, propria, Function.prototype);
+      try {
+        expect(Reflect.getMetadata(META_ACESSO, funcao)).toBe(propria);
+        expect(Reflect.getOwnMetadata(META_ACESSO, funcao)).toBeUndefined();
+        expect(declaracaoDeAcesso(funcao)).toBeUndefined();
+      } finally {
+        Reflect.deleteMetadata(META_ACESSO, Function.prototype);
+      }
+    });
+
+    test('metadado na classe ou no protótipo não vira declaração do método', () => {
+      const verdadeira = declaracaoPublicaVerdadeira();
+      class Controlador {
+        rota(): void {}
+      }
+      Reflect.defineMetadata(META_ACESSO, verdadeira, Controlador);
+      Reflect.defineMetadata(META_ACESSO, verdadeira, Controlador.prototype);
+      expect(declaracaoDeAcesso(Controlador.prototype.rota)).toBeUndefined();
+    });
+
+    test('a mesma função declarada de novo com outro alvo ou outro nome derruba a carga', () => {
+      class Controlador {
+        @Autenticada('dono')
+        arquivar(): void {}
+      }
+      const descritor = Object.getOwnPropertyDescriptor(Controlador.prototype, 'arquivar')!;
+      class OutroAlvo {}
+      expect(() => Publica('forjada')(OutroAlvo.prototype, 'arquivar', descritor)).toThrow(
+        /já tem declaração de acesso/,
+      );
+      expect(() => Publica('forjada')(Controlador.prototype, 'outroNome', descritor)).toThrow(
+        /já tem declaração de acesso/,
+      );
+      expect(declaracaoDeAcesso(Controlador.prototype.arquivar)).toEqual({
+        tipo: 'AUTENTICADA',
+        exigePapel: 'dono',
+      });
+    });
+  });
+
   /** ADR-0020: o dono faz tudo. O papel declarado na rota é o mínimo. */
   test('papel exigido é papel mínimo: o dono satisfaz qualquer exigência', () => {
     expect(papelSatisfaz('dono', 'dono')).toBe(true);
