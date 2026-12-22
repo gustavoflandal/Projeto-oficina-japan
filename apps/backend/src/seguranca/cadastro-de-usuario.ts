@@ -11,6 +11,14 @@
  *
  * [LACUNA-016: a recusa em si ainda diz a um usuário autenticado que o email não está livre. Fechar
  *  isso de vez exige convite confirmado por email, que é decisão do dono do projeto]
+ * [DEBITO: o cadastro tem piso de senha e não tem teto, e a entrada recusa senha acima de 200
+ *  caracteres (autenticacao.controller.ts): quem cadastrar senha maior que 200 nunca consegue
+ *  entrar. Falta o mesmo teto aqui — sessão-alvo: a que criar a primeira rota de cadastro de
+ *  usuário (ASS-1, na abertura da oficina, ou a tela de usuários, o que vier antes)]
+ * [DEBITO: LACUNA-015 — o requisito gravado na auditoria deste cadastro é RG-001, provisório. A
+ *  auditoria é só de inclusão: a linha gravada com o ID provisório fica assim para sempre. O ID
+ *  definitivo precisa existir antes de este cadastro rodar com dado real — sessão-alvo: a mesma
+ *  da LACUNA-015, antes da ASS-1]
  */
 import { Inject, Injectable } from '@nestjs/common';
 import type { Idioma } from '../banco/leitura-de-autenticacao';

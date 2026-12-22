@@ -5,6 +5,7 @@
  */
 import { Global, Inject, Logger, Module, OnApplicationShutdown } from '@nestjs/common';
 import { Pool } from 'pg';
+import { comFusoDaOperacao, exigirFusoDeToquio } from '../banco/fuso-da-sessao';
 import { exigirPapelSemPrivilegio } from '../banco/privilegio-do-papel';
 import { CONFIGURACAO, Configuracao } from '../config/configuracao';
 
@@ -31,7 +32,8 @@ const TEMPO_LIMITE_DE_RESPOSTA_MS = 15_000;
 
 function criarPool(config: Configuracao): Pool {
   const pool = new Pool({
-    connectionString: config.bancoUrl,
+    // RG-004: a sessão do banco em JST, e não no fuso do servidor.
+    connectionString: comFusoDaOperacao(config.bancoUrl),
     application_name: 'oficina-api',
     connectionTimeoutMillis: TEMPO_LIMITE_DE_CONEXAO_MS,
     statement_timeout: TEMPO_LIMITE_DE_COMANDO_MS,
@@ -47,12 +49,13 @@ function criarPool(config: Configuracao): Pool {
 
 /**
  * O único criador de pool exportado: ninguém na aplicação recebe conexão sem o papel dela passar
- * pela verificação.
+ * pela verificação, nem com a sessão fora de JST.
  */
 export async function criarPoolVerificado(config: Configuracao): Promise<Pool> {
   const pool = criarPool(config);
   try {
     await exigirPapelSemPrivilegio(pool);
+    await exigirFusoDeToquio(pool);
   } catch (erro) {
     await pool.end();
     throw erro;

@@ -354,7 +354,10 @@ describe('Entrada', () => {
   ])('corpo malformado (%s) é 400 com código, sem repetir o que veio', async (_, corpo) => {
     const resposta = await pedirEntrada(corpo, 'corr-entrada-0001');
     expect(resposta.status).toBe(400);
-    expect(resposta.body).toEqual({ codigo: 'API_DADO_INVALIDO', correlacao: 'corr-entrada-0001' });
+    expect(resposta.body).toEqual({
+      codigo: 'API_DADO_INVALIDO',
+      correlacao: 'ext-corr-entrada-0001',
+    });
   });
 });
 
@@ -370,7 +373,10 @@ describe('Nada revela que um email existe', () => {
     expect(inexistente.status).toBe(401);
     expect(senhaErrada.status).toBe(401);
     expect(inexistente.text).toBe(senhaErrada.text);
-    expect(inexistente.body).toEqual({ codigo: 'SEG_CREDENCIAIS_INVALIDAS', correlacao });
+    expect(inexistente.body).toEqual({
+      codigo: 'SEG_CREDENCIAIS_INVALIDAS',
+      correlacao: `ext-${correlacao}`,
+    });
 
     // Os cabeçalhos também: mesmos nomes e mesmos valores, fora a data.
     const semData = (cabecalhos: Record<string, string>) => ({ ...cabecalhos, date: '' });
@@ -678,7 +684,7 @@ describe('Credencial nenhuma em resposta nem em log (foco de revisão 5)', () =>
     expect(resposta.status).toBe(500);
     expect(resposta.body).toEqual({
       codigo: 'API_ERRO_INTERNO',
-      correlacao: 'corr-credencial-0001',
+      correlacao: 'ext-corr-credencial-0001',
     });
     // O erro foi registrado, com a correlação — sem o endereço, o resumo e o segredo.
     const linhas = logCapturado()
@@ -702,7 +708,7 @@ describe('Credencial nenhuma em resposta nem em log (foco de revisão 5)', () =>
       expect(resposta.status).toBe(500);
       expect(resposta.body).toEqual({
         codigo: 'API_ERRO_INTERNO',
-        correlacao: 'corr-banco-fora-0001',
+        correlacao: 'ext-corr-banco-fora-0001',
       });
       expect(logCapturado()).toContain('corr-banco-fora-0001');
     } finally {

@@ -51,4 +51,47 @@ describe('Derrubada do banco de teste', () => {
     expect(await bancoExiste('oficina_teste_apoio_sobra')).toBe(false);
     await esquecida.end().catch(() => undefined);
   });
+  test('a derrubada fecha a porta antes de contar: enquanto espera, ninguém mais conecta', async () => {
+    const banco = await criarBancoDeTeste('oficina_teste_apoio_porta');
+    const esquecida = new Client({ connectionString: banco.url });
+    esquecida.on('error', () => undefined);
+    await esquecida.connect();
+
+    // A conexão esquecida segura a derrubada no prazo; no meio dele, alguém tenta entrar.
+    const derrubada = banco.derrubar(600).catch((erro: unknown) => erro);
+    await new Promise((resolver) => setTimeout(resolver, 200));
+    const atrasada = new Client({ connectionString: banco.url });
+    atrasada.on('error', () => undefined);
+    const entrada = await atrasada.connect().then(
+      () => 'entrou',
+      (erro: Error) => erro.message,
+    );
+    if (entrada === 'entrou') await atrasada.end().catch(() => undefined);
+    expect(entrada).toContain('is not currently accepting connections');
+
+    // Só a que já estava dentro é acusada: a que chegou depois nem entrou.
+    const acusacao = (await derrubada) as Error;
+    expect(acusacao.message).toContain('1 conexão(ões)');
+    expect(await bancoExiste('oficina_teste_apoio_porta')).toBe(false);
+    await esquecida.end().catch(() => undefined);
+  });
+
+  test('banco que sobrou de uma execução interrompida, já de porta fechada, é recriado', async () => {
+    const banco = await criarBancoDeTeste('oficina_teste_apoio_resto');
+    const admin = new Client({ connectionString: process.env.TESTE_BANCO_URL_ADMIN });
+    await admin.connect();
+    try {
+      await admin.query('alter database oficina_teste_apoio_resto allow_connections false');
+    } finally {
+      await admin.end();
+    }
+    const deNovo = await criarBancoDeTeste('oficina_teste_apoio_resto');
+    const cliente = new Client({ connectionString: deNovo.url });
+    await cliente.connect();
+    await cliente.end();
+    await deNovo.derrubar();
+    expect(await bancoExiste('oficina_teste_apoio_resto')).toBe(false);
+    // O primeiro apoio aponta para um banco que já não existe: derrubar de novo não reclama.
+    await banco.derrubar();
+  });
 });

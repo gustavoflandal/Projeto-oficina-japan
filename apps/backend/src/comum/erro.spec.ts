@@ -48,6 +48,34 @@ describe('Formato de erro da API', () => {
     );
   });
 
+  it.each([
+    ['corpo acima do teto', 'entity.too.large', 413, 'API_CORPO_GRANDE_DEMAIS'],
+    ['parâmetros demais', 'parameters.too.many', 413, 'API_CORPO_GRANDE_DEMAIS'],
+    ['codificação não aceita', 'encoding.unsupported', 415, 'API_TIPO_NAO_ACEITO'],
+    ['conjunto de caracteres não aceito', 'charset.unsupported', 415, 'API_TIPO_NAO_ACEITO'],
+    ['pedido interrompido', 'request.aborted', 400, 'API_DADO_INVALIDO'],
+    ['tamanho declarado diferente do enviado', 'request.size.invalid', 400, 'API_DADO_INVALIDO'],
+  ])(
+    'erro do leitor de corpo (%s) é recusa ao cliente, não erro interno',
+    (_caso, type, status, codigo) => {
+      // O leitor de corpo do Express não lança HttpException: lança Error com `type`.
+      const erro = Object.assign(new Error('request entity too large'), { type, status: 599 });
+      expect(montarErro(erro, 'abcdef12')).toEqual({
+        status,
+        corpo: { codigo, correlacao: 'abcdef12' },
+      });
+    },
+  );
+
+  it('erro qualquer que traga `status` ou `type` desconhecido continua sendo erro interno', () => {
+    // A situação não é lida do erro: um erro do driver com status=200 não vira resposta 200.
+    const comStatus = Object.assign(new Error('x'), { status: 200, expose: true });
+    const comTipo = Object.assign(new Error('x'), { type: 'entity.verify.failed', status: 403 });
+    expect(montarErro(comStatus, 'abcdef12').status).toBe(500);
+    expect(montarErro(comTipo, 'abcdef12').status).toBe(500);
+    expect(montarErro({ type: 'entity.too.large' }, 'abcdef12').status).toBe(500);
+  });
+
   it('RG-008: o corpo não leva texto de interface, só código para o i18n traduzir', () => {
     const corpos = [
       montarErro(new NotFoundException('Texto fixo em português'), 'abcdef12').corpo,

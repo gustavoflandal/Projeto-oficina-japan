@@ -12,8 +12,10 @@ import request from 'supertest';
 import { criarAplicacao } from '../../src/aplicacao';
 import type { Configuracao } from '../../src/config/configuracao';
 import { aplicarMigracoes, pastaPadraoDeMigracoes } from '../../src/banco/migrar';
+import { exigirFusoDeToquio } from '../../src/banco/fuso-da-sessao';
 import { criarPoolVerificado } from '../../src/infra/infra.module';
 import { BancoDeTeste, criarBancoDeTeste } from './apoio/banco-de-teste';
+import { BancoMigrado, criarBancoMigrado } from './apoio/banco-migrado';
 import {
   criarPapeisDeConexaoAusentes,
   derrubarPapeisDescartaveis,
@@ -21,8 +23,12 @@ import {
   varrerPapeisDescartaveis,
 } from './apoio/papeis-de-teste';
 
+const BANCO_COM_DONO_COMUM = 'oficina_teste_subida_dono';
+
 let banco: BancoDeTeste;
 let dono: Pool;
+/** Migrado como em serviço gerenciado: o dono das tabelas é um papel comum. */
+let migrado: BancoMigrado;
 const papeis: string[] = [];
 const abertas: INestApplication[] = [];
 
@@ -37,17 +43,22 @@ interface Papel {
  * oficina_app, e não de concessão no banco: a participação cai junto com o papel, então nada
  * impede derrubá-lo, nem a sobra de um banco de teste.
  */
-async function criarPapel(atributos: string): Promise<Papel> {
+async function criarPapel(atributos: string, nomeDoBanco?: string): Promise<Papel> {
   const nome = nomeDePapelDescartavel();
   const senha = randomBytes(24).toString('hex');
   await dono.query(
     `create role ${escapeIdentifier(nome)} login ${atributos} in role oficina_app password ${escapeLiteral(senha)}`,
   );
   papeis.push(nome);
+  return { nome, senha, url: urlDe(nome, senha, nomeDoBanco) };
+}
+
+function urlDe(papel: string, senha: string, nomeDoBanco?: string): string {
   const url = new URL(banco.url);
-  url.username = nome;
+  url.username = papel;
   url.password = senha;
-  return { nome, senha, url: url.toString() };
+  if (nomeDoBanco !== undefined) url.pathname = `/${nomeDoBanco}`;
+  return url.toString();
 }
 
 function ambiente(bancoUrl: string): NodeJS.ProcessEnv {
@@ -91,6 +102,7 @@ beforeAll(async () => {
   await varrerPapeisDescartaveis(dono);
   await criarPapeisDeConexaoAusentes(dono);
   await aplicarMigracoes(dono, { pasta: pastaPadraoDeMigracoes() });
+  migrado = await criarBancoMigrado(BANCO_COM_DONO_COMUM);
 });
 
 afterEach(async () => {
@@ -112,9 +124,14 @@ afterAll(async () => {
     await dono?.end();
   } finally {
     try {
-      await banco?.derrubar();
+      // Antes dos papéis: concessão e posse dentro do banco caem junto com ele.
+      await migrado?.derrubar();
     } finally {
-      await derrubarPapeisDoArquivo();
+      try {
+        await banco?.derrubar();
+      } finally {
+        await derrubarPapeisDoArquivo();
+      }
     }
   }
 });
@@ -243,6 +260,252 @@ describe('Privilégio do papel na subida (RG-001)', () => {
   });
 });
 
+/**
+ * O dono das tabelas não é superusuário nem tem BYPASSRLS, e mesmo assim não pode ser o papel da
+ * API: TRUNCATE ignora a RLS, o dono desliga o FORCE com ALTER TABLE, lê plataforma.usuario_login
+ * (que não tem RLS) e reescreve as funções SECURITY DEFINER. Colar a URL do migrador em BANCO_URL
+ * é o engano mais provável em serviço gerenciado, que entrega um usuário só.
+ */
+describe('Dono de objeto na subida (RG-001)', () => {
+  /** O dono comum que o apoio criou, agora com login, como o usuário único de um serviço gerenciado. */
+  async function donoComLogin(): Promise<Papel> {
+    const senha = randomBytes(24).toString('hex');
+    await migrado.admin.query(
+      `alter role ${escapeIdentifier(migrado.papelDono)} login password ${escapeLiteral(senha)}`,
+    );
+    return {
+      nome: migrado.papelDono,
+      senha,
+      url: urlDe(migrado.papelDono, senha, BANCO_COM_DONO_COMUM),
+    };
+  }
+
+  test('o dono comum das tabelas não tem superusuário nem BYPASSRLS: só a posse o denuncia', async () => {
+    const { rows } = await migrado.admin.query(
+      'select rolsuper, rolbypassrls from pg_roles where rolname = $1',
+      [migrado.papelDono],
+    );
+    expect(rows).toEqual([{ rolsuper: false, rolbypassrls: false }]);
+  });
+
+  test('a API recusa subir com o dono das tabelas: BANCO_URL igual à do migrador', async () => {
+    const papel = await donoComLogin();
+    const mensagem = await recusa(papel.url);
+    expect(mensagem).toContain(`"${papel.nome}"`);
+    expect(mensagem).toContain(`é dono do banco "${BANCO_COM_DONO_COMUM}"`);
+    expect(mensagem).toContain('é dono de plataforma.');
+    expect(mensagem).toContain('BANCO_URL_MIGRACAO');
+    expect(mensagem).not.toContain('rolsuper');
+    expect(mensagem).not.toContain('rolbypassrls');
+    expect(mensagem).not.toContain(papel.senha);
+  });
+
+  test('a API recusa papel que é membro do dono das tabelas: SET ROLE chega lá', async () => {
+    const papel = await criarPapel('nosuperuser nobypassrls', BANCO_COM_DONO_COMUM);
+    await migrado.admin.query(
+      `grant ${escapeIdentifier(migrado.papelDono)} to ${escapeIdentifier(papel.nome)} with inherit false, set false`,
+    );
+    const mensagem = await recusa(papel.url);
+    expect(mensagem).toContain(`"${papel.nome}" → "${migrado.papelDono}"`);
+    expect(mensagem).toContain('é dono de plataforma.');
+    expect(mensagem).not.toContain(papel.senha);
+  });
+
+  test('a API recusa papel que é dono de uma única tabela', async () => {
+    const papel = await criarPapel('nosuperuser nobypassrls', BANCO_COM_DONO_COMUM);
+    await migrado.admin.query('create table oficina.sonda_de_posse (id int)');
+    try {
+      await migrado.admin.query(
+        `alter table oficina.sonda_de_posse owner to ${escapeIdentifier(papel.nome)}`,
+      );
+      const mensagem = await recusa(papel.url);
+      expect(mensagem).toContain('é dono de oficina.sonda_de_posse');
+      expect(mensagem).not.toContain('dono do banco');
+    } finally {
+      await migrado.admin.query('drop table oficina.sonda_de_posse');
+    }
+  });
+
+  test('a API recusa papel que é dono de função: reescreveria uma SECURITY DEFINER', async () => {
+    const papel = await criarPapel('nosuperuser nobypassrls', BANCO_COM_DONO_COMUM);
+    await migrado.admin.query(
+      'create function oficina.sonda_de_posse() returns int language sql as $$ select 1 $$',
+    );
+    try {
+      await migrado.admin.query(
+        `alter function oficina.sonda_de_posse() owner to ${escapeIdentifier(papel.nome)}`,
+      );
+      const mensagem = await recusa(papel.url);
+      expect(mensagem).toContain('é dono da função oficina.sonda_de_posse');
+    } finally {
+      await migrado.admin.query('drop function oficina.sonda_de_posse()');
+    }
+  });
+
+  test('a API recusa papel que pode criar objeto num schema da aplicação', async () => {
+    const papel = await criarPapel('nosuperuser nobypassrls', BANCO_COM_DONO_COMUM);
+    await migrado.admin.query(`grant create on schema servico to ${escapeIdentifier(papel.nome)}`);
+    try {
+      const mensagem = await recusa(papel.url);
+      expect(mensagem).toContain('pode criar objeto no schema "servico"');
+      expect(mensagem).not.toContain('é dono');
+    } finally {
+      await migrado.admin.query(
+        `revoke create on schema servico from ${escapeIdentifier(papel.nome)}`,
+      );
+    }
+  });
+
+  test('a API recusa o dono do banco mesmo sem tabela nenhuma', async () => {
+    const papel = await criarPapel('nosuperuser nobypassrls');
+    const nomeDoBanco = new URL(banco.url).pathname.slice(1);
+    const { rows } = await dono.query<{ dono: string }>(
+      'select datdba::regrole::text as dono from pg_database where datname = $1',
+      [nomeDoBanco],
+    );
+    await dono.query(
+      `alter database ${escapeIdentifier(nomeDoBanco)} owner to ${escapeIdentifier(papel.nome)}`,
+    );
+    try {
+      const mensagem = await recusa(papel.url);
+      expect(mensagem).toContain(`é dono do banco "${nomeDoBanco}"`);
+    } finally {
+      await dono.query(
+        `alter database ${escapeIdentifier(nomeDoBanco)} owner to ${escapeIdentifier(rows[0].dono)}`,
+      );
+    }
+  });
+
+  test('o papel da aplicação sobe no banco migrado pelo dono comum: a recusa não é de todo mundo', async () => {
+    const papel = await criarPapel('nosuperuser nobypassrls', BANCO_COM_DONO_COMUM);
+    const aplicacao = await subir(papel.url);
+    const resposta = await request(aplicacao.getHttpServer()).get('/health/ready');
+    expect(resposta.status).toBe(200);
+  });
+});
+
+/**
+ * RG-004 [INVIOLÁVEL]: TZ=Asia/Tokyo vale para o processo Node; a sessão do banco herda o fuso do
+ * servidor, e banco gerenciado vem em UTC. Entre 0h e 9h de Tóquio, current_date diria ontem — e
+ * é com ele que a janela de vencimento do shaken será calculada.
+ */
+describe('Fuso da sessão do banco (RG-004)', () => {
+  /** 1h da manhã do dia 22 em Tóquio; ainda dia 21 em UTC e em São Paulo. */
+  const MADRUGADA_EM_TOQUIO = '2026-12-21T16:00:00Z';
+  const CONSULTA = `select current_setting('TimeZone') as fuso,
+                           current_date::text as hoje,
+                           ($1::timestamptz)::date::text as dia_da_madrugada`;
+
+  function diaEmToquio(): string {
+    return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Tokyo' }).format(new Date());
+  }
+
+  /** Papel cujo fuso padrão é UTC, como o de um banco gerenciado. */
+  async function papelEmUtc(): Promise<Papel> {
+    const papel = await criarPapel('nosuperuser nobypassrls');
+    await dono.query(`alter role ${escapeIdentifier(papel.nome)} set timezone to 'UTC'`);
+    return papel;
+  }
+
+  async function lerDoPool(url: string): Promise<Record<string, string>> {
+    const pool = await criarPoolVerificado(configuracaoCom(url));
+    try {
+      return (await pool.query(CONSULTA, [MADRUGADA_EM_TOQUIO])).rows[0];
+    } finally {
+      await pool.end();
+    }
+  }
+
+  test('o caso de partida é real: sem a API, a sessão desse papel fica em UTC e um dia atrás', async () => {
+    const papel = await papelEmUtc();
+    const cru = new Pool({ connectionString: papel.url, max: 1 });
+    try {
+      const { rows } = await cru.query(CONSULTA, [MADRUGADA_EM_TOQUIO]);
+      expect(rows[0].fuso).toBe('UTC');
+      expect(rows[0].dia_da_madrugada).toBe('2026-12-21');
+    } finally {
+      await cru.end();
+    }
+  });
+
+  test('o pool da API fixa Asia/Tokyo: current_date é o dia de Tóquio', async () => {
+    const papel = await papelEmUtc();
+    const antes = diaEmToquio();
+    const lido = await lerDoPool(papel.url);
+    expect(lido.fuso).toBe('Asia/Tokyo');
+    // À meia-noite de Tóquio o dia vira entre uma leitura e outra; as duas pontas valem.
+    expect([antes, diaEmToquio()]).toContain(lido.hoje);
+    expect(lido.dia_da_madrugada).toBe('2026-12-22');
+  });
+
+  test('toda conexão do pool nasce em Asia/Tokyo, não só a primeira', async () => {
+    const papel = await papelEmUtc();
+    const pool = await criarPoolVerificado(configuracaoCom(papel.url));
+    try {
+      const clientes = await Promise.all([pool.connect(), pool.connect(), pool.connect()]);
+      try {
+        const lidos = await Promise.all(
+          clientes.map((cliente) =>
+            cliente.query<{ fuso: string; pid: number }>(
+              "select current_setting('TimeZone') as fuso, pg_backend_pid() as pid",
+            ),
+          ),
+        );
+        expect(new Set(lidos.map((lido) => lido.rows[0].pid)).size).toBe(3);
+        expect(lidos.map((lido) => lido.rows[0].fuso)).toEqual(Array(3).fill('Asia/Tokyo'));
+      } finally {
+        for (const cliente of clientes) cliente.release();
+      }
+    } finally {
+      await pool.end();
+    }
+  });
+
+  test('options que já vem na URL é mantido, e o fuso da API vence o que a URL pedir', async () => {
+    const papel = await papelEmUtc();
+    const url = new URL(papel.url);
+    url.searchParams.set('options', '-c timezone=UTC -c lock_timeout=1234');
+    const pool = await criarPoolVerificado(configuracaoCom(url.toString()));
+    try {
+      const { rows } = await pool.query(
+        "select current_setting('TimeZone') as fuso, current_setting('lock_timeout') as trava",
+      );
+      expect(rows[0].fuso).toBe('Asia/Tokyo');
+      // O que não é fuso continua valendo: o options da URL não foi descartado.
+      expect(rows[0].trava).toBe('1234ms');
+    } finally {
+      await pool.end();
+    }
+  });
+
+  test('a subida recusa sessão fora de Asia/Tokyo, dizendo o fuso que achou', async () => {
+    // Um intermediário de conexões pode descartar o options; a conferência é o que sobra.
+    const papel = await papelEmUtc();
+    const foraDoFuso = new Pool({ connectionString: papel.url, max: 1 });
+    try {
+      await expect(exigirFusoDeToquio(foraDoFuso)).rejects.toThrow(
+        /A API não sobe: .*Asia\/Tokyo.*"UTC".*RG-004/,
+      );
+    } finally {
+      await foraDoFuso.end();
+    }
+  });
+
+  test('o banco migrado tem Asia/Tokyo como padrão: migrador, psql e worker também caem nele', async () => {
+    const semOpcao = new Pool({
+      connectionString: urlDe('postgres', '', BANCO_COM_DONO_COMUM),
+      max: 1,
+    });
+    try {
+      const { rows } = await semOpcao.query(CONSULTA, [MADRUGADA_EM_TOQUIO]);
+      expect(rows[0].fuso).toBe('Asia/Tokyo');
+      expect(rows[0].dia_da_madrugada).toBe('2026-12-22');
+    } finally {
+      await semOpcao.end();
+    }
+  });
+});
+
 describe('Prontidão com o banco fora do ar', () => {
   test('503 quando o banco deixa de aceitar a API, sem expor o motivo', async () => {
     const papel = await criarPapel('nosuperuser nobypassrls');
@@ -275,8 +538,36 @@ describe('Formato de erro no processo real', () => {
         : servidor.post('/nao-existe').set('content-type', 'application/json').send(corpo);
     const resposta = await pedido.set('x-correlacao', 'teste-correlacao-1');
     expect(resposta.status).toBe(status);
-    expect(resposta.body).toEqual({ codigo, correlacao: 'teste-correlacao-1' });
-    expect(resposta.headers['x-correlacao']).toBe('teste-correlacao-1');
+    // O código que veio de fora volta marcado: nunca é gravado como veio.
+    expect(resposta.body).toEqual({ codigo, correlacao: 'ext-teste-correlacao-1' });
+    expect(resposta.headers['x-correlacao']).toBe('ext-teste-correlacao-1');
+  });
+
+  test('sem correlação recebida, a API gera a sua, e ela vai no corpo e no cabeçalho', async () => {
+    const aplicacao = await subir((await criarPapel('nosuperuser nobypassrls')).url);
+    const resposta = await request(aplicacao.getHttpServer()).get('/nao-existe');
+    expect(resposta.body.correlacao).toMatch(/^[0-9a-f-]{36}$/);
+    expect(resposta.headers['x-correlacao']).toBe(resposta.body.correlacao);
+  });
+
+  test('corpo acima do teto é 413 com código e correlação, e não erro interno', async () => {
+    const aplicacao = await subir((await criarPapel('nosuperuser nobypassrls')).url);
+    const erros = vi.spyOn(Logger.prototype, 'error');
+    try {
+      const resposta = await request(aplicacao.getHttpServer())
+        .post('/autenticacao/entrar')
+        .set('content-type', 'application/json')
+        .send(JSON.stringify({ email: 'a@b.jp', senha: 'x'.repeat(150_000) }));
+      expect(resposta.status).toBe(413);
+      expect(resposta.body).toEqual({
+        codigo: 'API_CORPO_GRANDE_DEMAIS',
+        correlacao: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      });
+      // Pedido grande demais é recusa ao cliente: não acende alarme de erro interno.
+      expect(erros).not.toHaveBeenCalled();
+    } finally {
+      erros.mockRestore();
+    }
   });
 });
 

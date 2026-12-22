@@ -51,21 +51,35 @@ interface SessaoAberta {
 }
 
 /**
- * Espera as conexões do teste terminarem de fechar e devolve as que sobraram no fim do prazo.
+ * Fecha a porta do banco, espera as conexões do teste terminarem de fechar e devolve as que
+ * sobraram no fim do prazo.
  *
  * `pool.end()` volta quando o cliente mandou o encerramento, não quando o servidor o processou;
  * derrubar com `force` nesse intervalo faz o servidor responder 57P01 a um cliente que já não tem
  * quem ouça o erro, e a bateria termina com "Unhandled Error" sem teste nenhum ter falhado.
+ *
+ * A janela é fechada por construção, em dois passos, nesta ordem:
+ * 1. `allow_connections false`: daqui em diante ninguém entra — nem conexão atrasada do teste,
+ *    nem autovacuum novo. A contagem só pode diminuir.
+ * 2. só então a contagem, e só de `client backend`. Processo do próprio servidor (autovacuum que
+ *    já estava rodando) não é conexão esquecida e não tem cliente para receber 57P01; contá-lo
+ *    faria a bateria falhar sem defeito nenhum.
+ * Com zero conexões de cliente e a porta fechada, o `drop ... with (force)` não tem a quem matar.
  */
 async function sessoesQueSobraram(nome: string, prazoMs: number): Promise<SessaoAberta[]> {
   const cliente = new Client({ connectionString: urlDoAdministrador() });
   await cliente.connect();
   try {
+    const existe = await cliente.query('select 1 from pg_database where datname = $1', [nome]);
+    if (existe.rowCount === 0) return [];
+    await cliente.query(`alter database ${escapeIdentifier(nome)} allow_connections false`);
     const limite = Date.now() + prazoMs;
     for (;;) {
       const { rows } = await cliente.query<SessaoAberta>(
         `select pid, usename::text, application_name, state, query
-           from pg_stat_activity where datname = $1 order by pid`,
+           from pg_stat_activity
+          where datname = $1 and backend_type = 'client backend'
+          order by pid`,
         [nome],
       );
       if (rows.length === 0 || Date.now() >= limite) return rows;

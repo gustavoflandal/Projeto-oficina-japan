@@ -56,12 +56,36 @@ const POR_SITUACAO: Record<number, string> = {
   403: 'API_SEM_PERMISSAO',
   404: 'API_NAO_ENCONTRADO',
   409: 'API_CONFLITO',
+  413: 'API_CORPO_GRANDE_DEMAIS',
+  415: 'API_TIPO_NAO_ACEITO',
   422: 'API_REGRA_VIOLADA',
   429: 'API_LIMITE_DE_REQUISICOES',
 };
 
 const RECUSADA = 'API_REQUISICAO_RECUSADA';
 const INTERNO = 'API_ERRO_INTERNO';
+
+/**
+ * Erros do leitor de corpo do Express (body-parser e raw-body), pelo campo `type`. Eles não são
+ * HttpException, e sem isto um corpo acima do teto sairia como 500, com pilha em nível de erro:
+ * alarme de erro interno para o que é só um pedido recusado. A situação vem desta tabela, nunca
+ * do próprio erro — erro de origem desconhecida não escolhe a resposta.
+ */
+const DO_LEITOR_DE_CORPO: Readonly<Record<string, number>> = {
+  'entity.too.large': 413,
+  'parameters.too.many': 413,
+  'encoding.unsupported': 415,
+  'charset.unsupported': 415,
+  'request.aborted': 400,
+  'request.size.invalid': 400,
+};
+
+function situacaoDoLeitorDeCorpo(excecao: unknown): number | undefined {
+  if (!(excecao instanceof Error)) return undefined;
+  const tipo = (excecao as Error & { type?: unknown }).type;
+  if (typeof tipo !== 'string' || !Object.hasOwn(DO_LEITOR_DE_CORPO, tipo)) return undefined;
+  return DO_LEITOR_DE_CORPO[tipo];
+}
 
 export function montarErro(
   excecao: unknown,
@@ -77,6 +101,10 @@ export function montarErro(
     const status = excecao.getStatus();
     const codigo = status >= 500 ? INTERNO : (POR_SITUACAO[status] ?? RECUSADA);
     return { status, corpo: { codigo, correlacao } };
+  }
+  const doLeitor = situacaoDoLeitorDeCorpo(excecao);
+  if (doLeitor !== undefined) {
+    return { status: doLeitor, corpo: { codigo: POR_SITUACAO[doLeitor] ?? RECUSADA, correlacao } };
   }
   return { status: HttpStatus.INTERNAL_SERVER_ERROR, corpo: { codigo: INTERNO, correlacao } };
 }
