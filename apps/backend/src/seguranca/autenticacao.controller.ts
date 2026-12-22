@@ -12,6 +12,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
+import { ehJson } from '../comum/corpo-json';
 import { ErroDeNegocio } from '../comum/erro';
 import { CONFIGURACAO, Configuracao } from '../config/configuracao';
 import { AutenticacaoService, SessaoAberta, SessaoRenovada } from './autenticacao.service';
@@ -32,18 +33,6 @@ const entrada = z.strictObject({
     .regex(/^[^\u0000-\u001f\u007f]+$/),
   senha: z.string().min(1).max(200),
 });
-
-/**
- * ADR-0021: a entrada só aceita `application/json`. Formulário de outra página só consegue mandar
- * os três tipos simples; sem esta recusa a API os aceitaria — o Express lê `urlencoded` por conta
- * própria — e a exigência valeria só no repasse do frontend. Comparação pelo tipo inteiro: o que
- * vem depois do `;` é parâmetro e não conta.
- */
-function ehJson(requisicao: Request): boolean {
-  const tipo = requisicao.headers['content-type'];
-  if (tipo === undefined) return false;
-  return tipo.split(';')[0]!.trim().toLowerCase() === 'application/json';
-}
 
 @Controller('autenticacao')
 export class AutenticacaoController {
