@@ -19,6 +19,10 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 | LACUNA-011 | Modelagem do nome do cliente: kanji, kana e alfabeto latino; campo de leitura (furigana) | Modelo de dados do cadastro de cliente | Aberta |
 | LACUNA-012 | Estrutura de permissão dentro da oficina (dono × mecânico) na v1 | Autenticação e telas | Aberta |
 | LACUNA-013 | Backup, retenção e procedimento de restauração | Entrada em produção | Aberta |
+| LACUNA-014 | A rota de entrada (`POST /autenticacao/entrar`) não tem limite de tentativas, bloqueio temporário nem proteção contra negação de serviço. A tabela de credencial do chassi, que guarda falhas e bloqueio, não foi copiada. Ver o detalhe abaixo | **Entrada em produção** | Aberta |
+| LACUNA-015 | O DOC-00 não tem ID de requisito para autenticação. Os erros e a auditoria da FND-2 citam `RG-001` de forma provisória | Matriz requisito → arquivo → teste da autenticação | Aberta |
+| LACUNA-016 | Convite de usuário confirmado por email. Sem ele, a recusa de cadastro de email repetido ainda diz a um usuário autenticado que o email já é de alguém | Rota ou tela de cadastro de usuário | Aberta |
+| LACUNA-017 | Renovação e revogação do token de acesso. Hoje o token vale 15 minutos, não se renova e não pode ser revogado; a guarda não consulta o banco | Primeira tela, e o bloqueio de oficina inadimplente valer na hora (ASS-1) | Aberta |
 
 ## Detalhe das lacunas
 
@@ -50,3 +54,23 @@ dono do projeto **antes de haver dado real**, sobre pelo menos:
 Enquanto a decisão não vem, a regra adotada no código é conservadora: a auditoria do cadastro de
 usuário (FND-2) grava só o idioma — sem email, sem senha, sem resumo de senha — e a entrada no
 sistema não grava auditoria. `[PREMISSA: auditoria sem dado pessoal até a LACUNA-001 fechar]`
+
+### LACUNA-014 — entrada sem freio (apurado em 21/12/2026, revisão da Task 7 da FND-2)
+
+São dois riscos, e o segundo é o mais próximo:
+
+1. **Força bruta.** Nada limita quantas senhas se tenta contra um email. O único freio é o custo
+   de um argon2 por tentativa.
+2. **Negação de serviço.** A rota é pública e cada pedido custa um argon2 — de propósito, para o
+   tempo de resposta não revelar que um email existe. Poucas dezenas de pedidos simultâneos enchem
+   a fila de threads do Node e a API inteira para de responder, para todas as oficinas.
+
+O chassi resolve o primeiro com uma tabela de credencial (contagem de falhas e bloqueio
+temporário), que **não foi copiada** na FND-2: é tabela nova, com migração, RLS e contrato. O
+segundo pede limite por origem e teto de conferências simultâneas, e o freio não pode reabrir o
+orículo de tempo — bloquear só email que existe diria quais existem.
+
+**Bloqueia produção.** Sessão-alvo: uma sessão própria de endurecimento da autenticação, a criar
+no plano de sessões, **antes da ASS-1**. As LACUNA-016 e LACUNA-017 são candidatas à mesma sessão;
+a LACUNA-015 é do revisor de especificação. No código, os pontos estão marcados com `[DEBITO]` e
+o número da lacuna em `apps/backend/src/seguranca/`.

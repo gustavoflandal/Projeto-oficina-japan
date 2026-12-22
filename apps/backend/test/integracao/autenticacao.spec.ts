@@ -349,6 +349,8 @@ describe('Entrada', () => {
     ['senha longa demais', { email: EMAIL_DA_A, senha: 'x'.repeat(201) }],
     ['campo a mais', { email: EMAIL_DA_A, senha: SENHA_DA_A, empresaId: OFICINA_B }],
     ['corpo vazio', {}],
+    ['email com byte nulo', { email: 'do\u0000no@oficina-a.jp', senha: SENHA_DA_A }],
+    ['email com quebra de linha', { email: 'dono@oficina-a.jp\nx', senha: SENHA_DA_A }],
   ])('corpo malformado (%s) é 400 com código, sem repetir o que veio', async (_, corpo) => {
     const resposta = await pedirEntrada(corpo, 'corr-entrada-0001');
     expect(resposta.status).toBe(400);

@@ -8,7 +8,13 @@ import { Publica } from './declaracoes';
  * um corpo enorme vire trabalho de argon2.
  */
 const entrada = z.strictObject({
-  email: z.string().min(3).max(200),
+  // Sem caractere de controle: o byte nulo faria o PostgreSQL recusar o parâmetro e a rota
+  // pública responderia 500.
+  email: z
+    .string()
+    .min(3)
+    .max(200)
+    .regex(/^[^\u0000-\u001f\u007f]+$/),
   senha: z.string().min(1).max(200),
 });
 

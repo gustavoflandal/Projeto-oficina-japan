@@ -9,7 +9,7 @@
  * restrição de unicidade, e a mensagem do banco diz qual email e qual restrição. Daqui sai um
  * erro só, igual para email repetido na própria oficina e em outra, sem o texto do banco.
  *
- * [LACUNA: a recusa em si ainda diz a um usuário autenticado que o email não está livre. Fechar
+ * [LACUNA-016: a recusa em si ainda diz a um usuário autenticado que o email não está livre. Fechar
  *  isso de vez exige convite confirmado por email, que é decisão do dono do projeto]
  */
 import { Inject, Injectable } from '@nestjs/common';

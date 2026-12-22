@@ -11,7 +11,10 @@ import { Client, escapeIdentifier } from 'pg';
 export interface BancoDeTeste {
   /** Conexão do papel dono com o banco recém-criado. */
   readonly url: string;
-  derrubar(): Promise<void>;
+  /**
+   * Derruba o banco. Rejeita, depois de derrubar, se sobrou conexão aberta ao fim do prazo.
+   */
+  derrubar(prazoMs?: number): Promise<void>;
 }
 
 const NOME_VALIDO = /^oficina_teste_[a-z0-9_]+$/;
@@ -36,23 +39,36 @@ async function comoAdministrador(sql: string[]): Promise<void> {
   }
 }
 
+/** Quanto a derrubada espera as conexões do teste fecharem antes de acusar as que sobraram. */
+const PRAZO_PADRAO_MS = 2_000;
+
+interface SessaoAberta {
+  pid: number;
+  usename: string | null;
+  application_name: string;
+  state: string | null;
+  query: string;
+}
+
 /**
- * Espera as conexões do teste terminarem de fechar antes de derrubar o banco. `pool.end()` volta
- * quando o cliente mandou o encerramento, não quando o servidor o processou; derrubar com
- * `force` nesse intervalo faz o servidor responder 57P01 a um cliente que já não tem quem ouça o
- * erro, e a bateria termina com "Unhandled Error" sem teste nenhum ter falhado. Passado o prazo,
- * a derrubada segue com `force` do mesmo jeito: sobra de conexão não pode prender o banco.
+ * Espera as conexões do teste terminarem de fechar e devolve as que sobraram no fim do prazo.
+ *
+ * `pool.end()` volta quando o cliente mandou o encerramento, não quando o servidor o processou;
+ * derrubar com `force` nesse intervalo faz o servidor responder 57P01 a um cliente que já não tem
+ * quem ouça o erro, e a bateria termina com "Unhandled Error" sem teste nenhum ter falhado.
  */
-async function esperarConexoesFecharem(nome: string): Promise<void> {
+async function sessoesQueSobraram(nome: string, prazoMs: number): Promise<SessaoAberta[]> {
   const cliente = new Client({ connectionString: urlDoAdministrador() });
   await cliente.connect();
   try {
-    for (let tentativa = 0; tentativa < 100; tentativa += 1) {
-      const { rows } = await cliente.query<{ abertas: number }>(
-        'select count(*)::int as abertas from pg_stat_activity where datname = $1',
+    const limite = Date.now() + prazoMs;
+    for (;;) {
+      const { rows } = await cliente.query<SessaoAberta>(
+        `select pid, usename::text, application_name, state, query
+           from pg_stat_activity where datname = $1 order by pid`,
         [nome],
       );
-      if (rows[0]!.abertas === 0) return;
+      if (rows.length === 0 || Date.now() >= limite) return rows;
       await new Promise((resolver) => setTimeout(resolver, 20));
     }
   } finally {
@@ -71,9 +87,23 @@ export async function criarBancoDeTeste(nome: string): Promise<BancoDeTeste> {
   url.pathname = `/${nome}`;
   return {
     url: url.toString(),
-    async derrubar() {
-      await esperarConexoesFecharem(nome);
+    async derrubar(prazoMs = PRAZO_PADRAO_MS) {
+      const sobraram = await sessoesQueSobraram(nome, prazoMs);
+      // Derruba de qualquer jeito: sobra de conexão não pode prender o banco nem deixar lixo.
       await comoAdministrador([derrubar]);
+      if (sobraram.length === 0) return;
+      // E acusa. Seguir calado esconderia o defeito: a conexão que sobrou é a que recebe o 57P01.
+      throw new Error(
+        `O banco de teste ${nome} foi derrubado com ${sobraram.length} conexão(ões) ainda ` +
+          `aberta(s) depois de ${prazoMs} ms. Feche o pool ou o cliente antes de derrubar:\n` +
+          sobraram
+            .map(
+              (s) =>
+                `  pid=${s.pid} usename=${s.usename} application_name=${s.application_name} ` +
+                `state=${s.state} query=${s.query}`,
+            )
+            .join('\n'),
+      );
     },
   };
 }

@@ -5,8 +5,9 @@
  * Nega por omissão: rota sem declaração nunca é atendida. Em rota autenticada, resolve o acesso
  * a partir do token e o põe na requisição; é dele que sai o contexto de oficina (RG-001).
  *
- * [DEBITO: a guarda confia no token até ele vencer; não consulta o banco. Bloqueio de usuário e
- *  de oficina inadimplente valer na hora depende de sessão revogável — sessão-alvo: ASS-1]
+ * [DEBITO: LACUNA-017 — a guarda confia no token até ele vencer; não consulta o banco. Bloqueio
+ *  de usuário e de oficina inadimplente valer na hora depende de sessão revogável — sessão-alvo:
+ *  sessão de endurecimento da autenticação, antes da ASS-1]
  */
 import { CanActivate, ExecutionContext, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';

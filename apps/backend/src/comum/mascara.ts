@@ -7,18 +7,26 @@
  */
 export const MASCARA = '***';
 
-/** Nome de campo que guarda credencial, com qualquer prefixo ou sufixo (PGPASSWORD, senha_hash). */
+/**
+ * Nome de campo que guarda credencial, com qualquer prefixo ou sufixo (PGPASSWORD, senha_hash),
+ * seguido do valor. O valor entre aspas simples, duplas ou crases vai até a aspa que fecha, com
+ * aspa escapada no meio. Sem aspas — ou com aspa que não fecha — vai até o fim da linha: a senha
+ * pode ter espaço, e esconder o resto da linha custa menos que mostrar meia senha.
+ */
 const CAMPO_DE_CREDENCIAL =
-  /([\w-]*(?:password|passwd|pwd|senha|secret|segredo|token|authorization)[\w-]*["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;&})\]]+)/gi;
+  /([\w-]*(?:password|passwd|pwd|senha|secret|segredo|token|authorization)[\w-]*["'`]?\s*[:=]\s*)(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`|[^\n]*)/gi;
 
 const PADROES: readonly (readonly [RegExp, string])[] = [
-  // Endereço com credencial: tudo entre :// e a última arroba antes da primeira barra, senha com
-  // arroba inclusive. Para na barra para não comer caminho de arquivo com arroba (node_modules/@x)
-  // na pilha. Senha com barra sem codificar cai na lista de segredos conhecidos.
+  // Endereço com usuário e senha: tudo entre :// e a última arroba do trecho, senha com arroba ou
+  // barra crua inclusive. Exige os dois-pontos de usuário:senha logo depois de ://, sem barra
+  // antes — é o que distingue de caminho de arquivo com arroba (file:///…/node_modules/@x).
+  [/([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]*:\S*@/gi, `$1${MASCARA}@`],
+  // Endereço só com usuário, ou com senha sem barra: até a última arroba antes da primeira barra.
   [/([a-z][a-z0-9+.-]*:\/\/)[^\s/]*@/gi, `$1${MASCARA}@`],
   [/\$argon2[a-z]*\$[^\s"'`)]*/gi, MASCARA],
-  [/\beyJ[\w-]+\.[\w-]+\.[\w-]*/g, MASCARA],
-  [/\b(Bearer\s+)\S+/gi, `$1${MASCARA}`],
+  // JWT, com ou sem a terceira parte (a assinatura).
+  [/\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?/g, MASCARA],
+  [/\b((?:Bearer|Basic)\s+)\S+/gi, `$1${MASCARA}`],
   [CAMPO_DE_CREDENCIAL, `$1${MASCARA}`],
 ];
 

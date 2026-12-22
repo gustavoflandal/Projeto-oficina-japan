@@ -26,13 +26,29 @@ export interface BancoMigrado {
   derrubar(): Promise<void>;
 }
 
+/**
+ * Conexão ociosa que o servidor derruba emite 'error' no pool. Sem ouvinte, o evento vira exceção
+ * não capturada e a bateria acusa erro sem dizer de onde; com ele, fica escrito qual pool foi.
+ */
+function comOuvinteDeErro(pool: Pool, nome: string): Pool {
+  pool.on('error', (erro) => {
+    process.stderr.write(
+      `[apoio de teste] conexão ociosa do pool "${nome}" caiu: ${erro.message}\n`,
+    );
+  });
+  return pool;
+}
+
 export async function criarBancoMigrado(nome: string): Promise<BancoMigrado> {
   const banco = await criarBancoDeTeste(nome);
   // Nome fixo por banco: a sobra de uma execução interrompida é derrubada aqui, sem varredura.
   const papelDono = `${PREFIXO_DE_PAPEL_DESCARTAVEL}dono_${nome.replace('oficina_teste_', '')}`;
-  const admin = new Pool({ connectionString: banco.url, max: 2 });
+  const admin = comOuvinteDeErro(new Pool({ connectionString: banco.url, max: 2 }), 'admin');
   const comoPapel = (papel: string, maximo: number): Pool =>
-    new Pool({ connectionString: banco.url, options: `-c role=${papel}`, max: maximo });
+    comOuvinteDeErro(
+      new Pool({ connectionString: banco.url, options: `-c role=${papel}`, max: maximo }),
+      papel,
+    );
   await admin.query(`drop role if exists ${escapeIdentifier(papelDono)}`);
   await admin.query(
     `create role ${escapeIdentifier(papelDono)} nologin nosuperuser nobypassrls nocreatedb nocreaterole`,

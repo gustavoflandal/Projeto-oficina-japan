@@ -5,8 +5,9 @@
  *
  * Diferença para o chassi: não há sessão nem origem no token, porque aqui ainda não existe tabela
  * de sessão.
- * [DEBITO: renovação e revogação de sessão. Sem elas o usuário entra de novo a cada 15 minutos e
- *  um token emitido vale até vencer — sessão-alvo: antes da primeira tela (CAD-1)]
+ * [DEBITO: LACUNA-017 — renovação e revogação de sessão. Sem elas o usuário entra de novo a cada
+ *  15 minutos e um token emitido vale até vencer — sessão-alvo: sessão de endurecimento da
+ *  autenticação, antes da primeira tela]
  */
 import * as jwt from 'jsonwebtoken';
 
