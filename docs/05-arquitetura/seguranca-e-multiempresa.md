@@ -109,6 +109,13 @@ afirma ter validado e que não vale. Esta frase substitui um remédio errado que
 O que funciona: desligar o `FORCE` das **duas** tabelas, a que referencia e a referenciada, pelo
 tempo da validação, e religar em seguida, na mesma migração. Desligar só na filha **falha**.
 
+**`CHECK` não tem esse defeito, medido na CAD-1 Task 6.** Uma restrição `CHECK` acrescentada por
+dono comum, sem contexto, sobre tabela povoada com `FORCE`: entra e fica validada quando o dado
+está certo, e **falha** quando há linha que a viola, em vez de ficar validada por cima. A validação
+falsa é problema de **chave estrangeira**, cuja checagem é uma consulta à tabela referenciada e
+portanto passa pela política. Quem ler a LACUNA-021 não deve concluir que toda restrição tem o
+problema: a `0005` acrescentou um `CHECK` exatamente assim e se comportou como devia.
+
 **Isto atinge um débito que já está escrito no repositório.** O `[DEBITO]` de
 `apps/backend/migracoes/0002_oficina_e_usuario.sql:145` pede chave composta `(empresa_id, autor_id)`
 em `plataforma.auditoria` para `plataforma.usuario`. A auditoria já nasce povoada e com `FORCE`,
