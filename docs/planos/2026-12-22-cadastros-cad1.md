@@ -328,13 +328,25 @@ de endurecimento da entrada]`.
 - Modificar: `apps/backend/src/banco/contrato-de-tabelas.ts`
 - Teste: `apps/backend/test/integracao/contrato-de-tabelas.spec.ts`, `apps/backend/test/integracao/isolamento-das-tabelas.spec.ts`
 
-**Herança vermelha, apurada na Task 2 e confirmada por simulação:** o caso
-"as quatro tabelas desta migração existem e são as de dado de oficina do contrato", em
-`contrato-de-tabelas.spec.ts`, compara a lista de tabelas do contrato com as quatro da migração
-`0002`. **Qualquer tabela nova no contrato o quebra**, e esta tarefa declara duas. O teste é da
-FND-2 e não tem defeito: ele apenas supõe que o contrato tem quatro tabelas de dado de oficina.
-Atualizá-lo para as seis é trabalho desta tarefa, e o teste tem de continuar afirmando a mesma
-coisa — que o contrato e o banco batem — e não virar uma lista frouxa.
+**Herança vermelha, medida por simulação na Task 2: três arquivos, 18 casos.** Declarar as duas
+tabelas no contrato quebra, sem que nenhum deles tenha defeito — todos supõem o número de tabelas
+que era verdade na FND-2. Arrumar os três é trabalho desta tarefa:
+
+| Arquivo | Casos | Por quê |
+| --- | --- | --- |
+| `contrato-de-tabelas.spec.ts:67` | 1 | "as quatro tabelas desta migração existem e são as de dado de oficina do contrato" compara a lista do contrato com as quatro da `0002` |
+| `isolamento-das-tabelas.spec.ts` | 16 | premissas em `:192` e `:199`, mais os casos de com contexto, sem contexto e `FORCE`, que passam a existir para cada tabela nova |
+| `subida-da-api.spec.ts:296,310` | 2 | esperam a mensagem `'é dono de plataforma.'`, e a mensagem cita o primeiro objeto em ordem alfabética, que passa a ser `oficina.cliente` |
+
+Cada um tem de continuar afirmando o que afirmava — que o contrato e o banco batem, que a tabela
+nova isola por oficina, que a subida recusa papel privilegiado — e não virar lista frouxa para
+ficar verde.
+
+**Cobertura a repor nesta tarefa:** o teste da `0003` era o único lugar onde uma migração rodava
+sobre banco com linha já gravada, e a Task 2 o recortou às três primeiras migrações. Uma `0004`
+que só funcione em banco vazio passa hoje na bateria inteira. Como a `0004` desta tarefa roda em
+produção sobre banco povoado, **esta tarefa repõe essa cobertura**, em caso próprio: aplicar a
+`0004` sobre um banco já com oficina, usuário e linha de auditoria, e afirmar que passa.
 
 **Interfaces:**
 - Produz: `oficina.cliente` e `oficina.veiculo`, e as duas entradas novas em
