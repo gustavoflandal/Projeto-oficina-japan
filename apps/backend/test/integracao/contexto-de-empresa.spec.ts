@@ -2,7 +2,8 @@
  * Isolamento entre oficinas (RG-001 [INVIOLÁVEL]) — focos de revisão 1 e 2 do plano da fundação.
  *
  * PostgreSQL real. A tabela de ensaio é criada aqui, no schema `ensaio`, e some com o banco do
- * teste: esta bateria não depende das tabelas de negócio (migração 0002).
+ * teste. A auditoria é a tabela real, `plataforma.auditoria`, criada pela migração 0002. O
+ * isolamento das tabelas reais, uma a uma, está em isolamento-das-tabelas.spec.ts.
  *
  * Três cuidados sem os quais os testes passariam sem provar nada:
  * 1. O papel dono (e todo superusuário) ignora RLS. As consultas de aplicação rodam em conexão do
@@ -28,6 +29,7 @@ import {
   derrubarPapeisDescartaveis,
   nomeDePapelDescartavel,
 } from './apoio/papeis-de-teste';
+import { semearOficina } from './apoio/semeadura';
 
 const OFICINA_A = '0a000000-0000-4000-8000-00000000000a';
 const OFICINA_B = '0b000000-0000-4000-8000-00000000000b';
@@ -104,34 +106,10 @@ beforeAll(async () => {
     grant select, insert, update, delete on ensaio.ordem to oficina_app;
   `);
 
-  // [DEBITO: a tabela plataforma.auditoria ainda não tem migração nem tarefa no plano da fundação.
-  //  Esta é a forma do chassi, sem a chave estrangeira para a empresa, só para provar que a
-  //  auditoria da unidade de trabalho grava na mesma transação e fica isolada por oficina.]
-  await dono.query(`
-    create table plataforma.auditoria (
-      id            bigint generated always as identity primary key,
-      empresa_id    uuid not null,
-      momento       timestamptz not null default now(),
-      autor_id      uuid,
-      autor_sistema text,
-      origem        text not null check (origem in ('TELA', 'APLICATIVO', 'INTEGRACAO', 'TAREFA')),
-      requisito     text not null check (requisito ~ '^(RG|RN|RF|RNF)-([A-Z]+-)?\\d{3}$'),
-      entidade      text not null check (entidade ~ '^[a-z_]+\\.[a-z_]+$'),
-      entidade_id   uuid not null,
-      acao          text not null check (acao ~ '^[A-Z_]+$'),
-      antes         jsonb,
-      depois        jsonb,
-      justificativa text,
-      correlacao    text not null,
-      constraint autor_unico check ((autor_id is null) <> (autor_sistema is null)),
-      constraint antes_ou_depois check (antes is not null or depois is not null)
-    );
-    alter table plataforma.auditoria enable row level security;
-    alter table plataforma.auditoria force row level security;
-    create policy isolamento_por_empresa on plataforma.auditoria
-      using (${POLITICA_ESTRITA}) with check (${POLITICA_ESTRITA});
-    grant select, insert on plataforma.auditoria to oficina_app;
-  `);
+  // A auditoria é a tabela real da migração 0002, não uma cópia: é contra ela que a unidade de
+  // trabalho grava em produção. Ela exige que a oficina exista.
+  await semearOficina(dono, { id: OFICINA_A, nome: 'Oficina A' });
+  await semearOficina(dono, { id: OFICINA_B, nome: 'Oficina B' });
 
   poolDeUmaConexao = poolComoAplicacao(1);
   unidade = new UnidadeDeTrabalho(poolDeUmaConexao);
