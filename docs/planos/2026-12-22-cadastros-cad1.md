@@ -280,6 +280,13 @@ na LACUNA-012 e que todo usuário vê tudo. Fechada pelo ADR-0020.
 - Modificar: `apps/backend/src/seguranca/autenticacao.controller.ts`, `autenticacao.service.ts`, `guarda-de-acesso.ts`, `apps/frontend/src/servidor/repassar-entrada.ts`, `apps/frontend/src/entrada/entrar.ts`
 - Teste: `apps/backend/test/integracao/autenticacao.spec.ts`, `apps/frontend/src/servidor/repassar-entrada.spec.ts`
 
+**Herdado da Task 3, que mexeu no mesmo arquivo:** `Reflector` **saiu** do construtor de
+`guarda-de-acesso.ts`. A guarda passou a ler a declaração de rota por `declaracaoDeAcesso(funcao)`,
+que só devolve a declaração se o objeto nasceu em `@Autenticada` ou `@Publica` — procedência por
+identidade, não por forma, porque `SetMetadata` cru com a chave de acesso abria rota com cara de
+protegida. Não reintroduza `Reflector` para ler acesso; se precisar de metadado de outra natureza,
+leia por outro caminho.
+
 **Interfaces:**
 - Consome: `emitirTokenDeAcesso`, `lerTokenDeAcesso`, `VALIDADE_DO_ACESSO_SEGUNDOS`.
 - Produz: cookie `oficina_sessao`, e a rota `POST /autenticacao/renovar`. `SessaoAberta` deixa de
