@@ -546,6 +546,52 @@ describe('Leitura de autenticação: o único uso global (USOS_GLOBAIS)', () => 
   });
 });
 
+describe('alterado_em diz quando a linha mudou, e não quando nasceu', () => {
+  const momentos = async (tabela: string, coluna: string, empresaId: string) => {
+    const { rows } = await admin.query<{ criado: Date; alterado: Date }>(
+      `select criado_em as criado, alterado_em as alterado from ${tabela} where ${coluna} = $1`,
+      [empresaId],
+    );
+    return rows[0]!;
+  };
+
+  test.each([
+    ['plataforma.empresa', 'id', "update plataforma.empresa set nome = 'Oficina A, renomeada'"],
+    ['plataforma.usuario', 'empresa_id', "update plataforma.usuario set idioma = 'pt-BR'"],
+  ])(
+    '%s: alteração pela aplicação avança alterado_em e não toca criado_em',
+    async (tabela, coluna, sql) => {
+      const antes = await momentos(tabela, coluna, OFICINA_A);
+      const daOutraAntes = await momentos(tabela, coluna, OFICINA_B);
+      await unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql));
+      const depois = await momentos(tabela, coluna, OFICINA_A);
+      expect(depois.criado).toEqual(antes.criado);
+      expect(depois.alterado.getTime()).toBeGreaterThan(antes.alterado.getTime());
+      // Só a linha alterada: a da outra oficina fica como estava.
+      expect(await momentos(tabela, coluna, OFICINA_B)).toEqual(daOutraAntes);
+    },
+  );
+
+  test('plataforma.assinatura: quem grava é a borda de cobrança, e o gatilho vale para ela também', async () => {
+    const antes = await momentos('plataforma.assinatura', 'empresa_id', OFICINA_B);
+    await admin.query(
+      "update plataforma.assinatura set situacao = 'INADIMPLENTE' where empresa_id = $1",
+      [OFICINA_B],
+    );
+    const depois = await momentos('plataforma.assinatura', 'empresa_id', OFICINA_B);
+    expect(depois.criado).toEqual(antes.criado);
+    expect(depois.alterado.getTime()).toBeGreaterThan(antes.alterado.getTime());
+  });
+
+  test('a data que a aplicação mandar em alterado_em é ignorada: vale a do banco', async () => {
+    await unidade.emTransacao(contextoDa(OFICINA_A), (c) =>
+      c.query("update plataforma.empresa set alterado_em = '2001-01-01T00:00:00Z'"),
+    );
+    const { alterado } = await momentos('plataforma.empresa', 'id', OFICINA_A);
+    expect(alterado.getFullYear()).toBeGreaterThan(2001);
+  });
+});
+
 describe('Parâmetros da oficina: dinheiro inteiro, fuso fixo e domínios fechados', () => {
   const colunas = async (tabela: string): Promise<Record<string, string>> => {
     const { rows } = await admin.query<{ coluna: string; tipo: string }>(

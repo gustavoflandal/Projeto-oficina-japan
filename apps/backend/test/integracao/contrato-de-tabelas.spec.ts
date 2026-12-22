@@ -15,6 +15,7 @@ import {
   CONTRATO_DE_TABELAS,
   funcoesComPrivilegioDoDono,
   politicasPermissivas,
+  tabelasComAlteradoEmSemGatilho,
   tabelasSemColunaDeEmpresa,
   tabelasSemRlsForcado,
   USOS_GLOBAIS,
@@ -57,6 +58,10 @@ describe('Varredura do banco migrado', () => {
 
   test('nenhuma coluna de ponto flutuante: dinheiro é inteiro de iene (RG-002, RG-003)', async () => {
     expect(await colunasEmPontoFlutuante(dono)).toEqual([]);
+  });
+
+  test('toda tabela com alterado_em tem o gatilho que mantém a coluna verdadeira', async () => {
+    expect(await tabelasComAlteradoEmSemGatilho(dono)).toEqual([]);
   });
 
   test('as quatro tabelas desta migração existem e são as de dado de oficina do contrato', () => {
@@ -231,6 +236,28 @@ describe('O detector acusa cada forma permissiva (sem isto a varredura passaria 
       expect.arrayContaining(['ensaio.empresa_nula', 'ensaio.empresa_texto', 'ensaio.sem_empresa']),
     );
     expect(semColuna).not.toContain('ensaio.estrita');
+  });
+
+  test('alterado_em sem o gatilho, ou com o gatilho desligado, é acusado; com ele passa', async () => {
+    await dono.query(`
+      create table ensaio.sem_gatilho (id uuid primary key, alterado_em timestamptz not null default now());
+      create table ensaio.com_gatilho (id uuid primary key, alterado_em timestamptz not null default now());
+      create table ensaio.desligado (id uuid primary key, alterado_em timestamptz not null default now());
+      create table ensaio.so_na_inclusao (id uuid primary key, alterado_em timestamptz not null default now());
+      create table ensaio.sem_a_coluna (id uuid primary key);
+      create trigger marcar_alteracao before update on ensaio.com_gatilho
+        for each row execute function plataforma.marcar_alteracao();
+      create trigger marcar_alteracao before update on ensaio.desligado
+        for each row execute function plataforma.marcar_alteracao();
+      alter table ensaio.desligado disable trigger marcar_alteracao;
+      create trigger marcar_alteracao before insert on ensaio.so_na_inclusao
+        for each row execute function plataforma.marcar_alteracao();
+    `);
+    expect(await tabelasComAlteradoEmSemGatilho(dono, ENSAIO)).toEqual([
+      'ensaio.desligado',
+      'ensaio.sem_gatilho',
+      'ensaio.so_na_inclusao',
+    ]);
   });
 
   test('coluna em ponto flutuante ou no tipo money é acusada; inteiro passa', async () => {

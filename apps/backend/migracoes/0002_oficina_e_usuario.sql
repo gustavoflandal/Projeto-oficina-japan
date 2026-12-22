@@ -16,8 +16,9 @@
 -- RG-002, RG-003 [INVIOLÁVEL]: dinheiro é inteiro de iene. Alíquota é inteiro em pontos-base.
 -- RG-004 [INVIOLÁVEL]: o fuso da oficina é fixo em JST.
 --
--- A migração 0001 concede por padrão SELECT, INSERT, UPDATE e DELETE em toda tabela nova. Aqui
--- cada tabela zera a concessão e declara a sua: negar por omissão. O contrato confere.
+-- A migração 0001 não deixa concessão padrão: tabela nova nasce sem acesso para a aplicação. Aqui
+-- cada tabela declara a sua, e só ela: negar por omissão. O contrato de tabelas confere, nos dois
+-- sentidos — concessão a mais e concessão a menos.
 
 -- Aplica o isolamento padrão a uma tabela que tem a coluna empresa_id. Toda migração futura usa
 -- esta função, para a política ser sempre a mesma. Não há parâmetro que a afrouxe.
@@ -34,6 +35,18 @@ begin
 end
 $$;
 revoke all on function plataforma.aplicar_rls(regclass) from public;
+
+-- Mantém alterado_em verdadeiro. A coluna tem valor padrão, e sem o gatilho diria para sempre a
+-- data de criação. O valor é sempre o do banco: o que a aplicação mandar na coluna é ignorado.
+-- Toda tabela com alterado_em leva este gatilho; o contrato de tabelas confere.
+create function plataforma.marcar_alteracao() returns trigger
+language plpgsql as $$
+begin
+  new.alterado_em := now();
+  return new;
+end
+$$;
+revoke all on function plataforma.marcar_alteracao() from public;
 
 -- ---------------------------------------------------------------------------
 -- Oficina (o inquilino) e seus parâmetros
@@ -71,8 +84,10 @@ alter table plataforma.empresa force row level security;
 create policy isolamento_por_empresa on plataforma.empresa
   using (id = current_setting('app.empresa_id')::uuid)
   with check (id = current_setting('app.empresa_id')::uuid);
-revoke all on plataforma.empresa from oficina_app, oficina_worker;
 grant select, insert, update on plataforma.empresa to oficina_app;
+create trigger marcar_alteracao
+  before update on plataforma.empresa
+  for each row execute function plataforma.marcar_alteracao();
 
 -- ---------------------------------------------------------------------------
 -- Usuário
@@ -94,8 +109,10 @@ create table plataforma.usuario (
   unique (empresa_id, id)
 );
 select plataforma.aplicar_rls('plataforma.usuario');
-revoke all on plataforma.usuario from oficina_app, oficina_worker;
 grant select, insert, update on plataforma.usuario to oficina_app;
+create trigger marcar_alteracao
+  before update on plataforma.usuario
+  for each row execute function plataforma.marcar_alteracao();
 
 -- ---------------------------------------------------------------------------
 -- Assinatura (RG-013: ativa, inadimplente, cancelada; não existe estado de teste)
@@ -111,9 +128,11 @@ create table plataforma.assinatura (
   alterado_em        timestamptz not null default now()
 );
 select plataforma.aplicar_rls('plataforma.assinatura');
-revoke all on plataforma.assinatura from oficina_app, oficina_worker;
 -- O sistema só lê a situação. Quem grava é a borda de cobrança, na sessão ASS-1.
 grant select on plataforma.assinatura to oficina_app;
+create trigger marcar_alteracao
+  before update on plataforma.assinatura
+  for each row execute function plataforma.marcar_alteracao();
 
 -- ---------------------------------------------------------------------------
 -- Auditoria: gravada pela unidade de trabalho na mesma transação da mudança
@@ -123,8 +142,11 @@ create table plataforma.auditoria (
   id            bigint generated always as identity primary key,
   empresa_id    uuid not null references plataforma.empresa (id),
   momento       timestamptz not null default now(),
-  -- [DEBITO: chave composta (empresa_id, autor_id) para plataforma.usuario (empresa_id, id) —
-  --  sessão-alvo: FND-2, revisão final]
+  -- [DEBITO: chave composta (empresa_id, autor_id) para plataforma.usuario (empresa_id, id).
+  --  Não é simples acrescentar: a auditoria é só de inclusão, e uma chave estrangeira para o
+  --  usuário impediria eliminá-lo — aprofunda o problema de eliminação sob a APPI. Depende da
+  --  decisão da LACUNA-001 — sessão-alvo: a que implementar essa decisão, antes do primeiro dado
+  --  real]
   autor_id      uuid,
   autor_sistema text,
   origem        text not null check (origem in ('TELA', 'APLICATIVO', 'INTEGRACAO', 'TAREFA')),
@@ -141,7 +163,6 @@ create table plataforma.auditoria (
 );
 create index auditoria_por_entidade on plataforma.auditoria (empresa_id, entidade, entidade_id, id);
 select plataforma.aplicar_rls('plataforma.auditoria');
-revoke all on plataforma.auditoria from oficina_app, oficina_worker;
 -- Só inclusão e leitura: a aplicação não altera nem apaga auditoria.
 grant select, insert on plataforma.auditoria to oficina_app;
 
@@ -179,7 +200,7 @@ create table plataforma.usuario_login (
   empresa_id uuid not null,
   foreign key (empresa_id, usuario_id) references plataforma.usuario (empresa_id, id)
 );
-revoke all on plataforma.usuario_login from oficina_app, oficina_worker;
+-- Nenhuma concessão: a aplicação não lê nem escreve aqui.
 
 -- Mantém o índice na mesma transação da mudança do usuário. Roda com o privilégio do dono,
 -- porque a aplicação não escreve no índice.

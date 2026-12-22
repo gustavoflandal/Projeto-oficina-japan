@@ -259,6 +259,10 @@ export async function tabelasSemColunaDeEmpresa(pool: Pool, schemas?: Schemas): 
  * Diferenças entre o banco e o contrato: tabela não declarada, tabela declarada que não existe e
  * concessão a mais ou a menos para oficina_app e oficina_worker. Concessão a PUBLIC conta para
  * os dois papéis.
+ *
+ * [DEBITO: concessão por coluna (GRANT SELECT (coluna)) e concessão em sequência não aparecem
+ *  aqui: has_table_privilege só responde pela tabela inteira. A 0001 não deixa concessão padrão
+ *  em sequência, mas nada acusa uma concedida à mão — sessão-alvo: antes da CAD-1]
  */
 export async function concessoesForaDoContrato(pool: Pool): Promise<string[]> {
   const { rows } = await pool.query<{ tabela: string; papel: string; privilegios: Privilegio[] }>(
@@ -304,6 +308,38 @@ export async function concessoesForaDoContrato(pool: Pool): Promise<string[]> {
 }
 
 /**
+ * Tabelas que têm a coluna `alterado_em` e não têm, ligado, um gatilho BEFORE UPDATE por linha que
+ * execute plataforma.marcar_alteracao. Sem ele a coluna tem só o valor padrão e diz para sempre a
+ * data de criação.
+ */
+export async function tabelasComAlteradoEmSemGatilho(
+  pool: Pool,
+  schemas?: Schemas,
+): Promise<string[]> {
+  // tgtype: bit 0 = por linha, bit 1 = BEFORE, bit 4 = UPDATE. tgenabled 'D' = desligado.
+  const { rows } = await pool.query<{ tabela: string }>(
+    `select n.nspname || '.' || c.relname as tabela
+       from pg_catalog.pg_attribute a
+       join pg_catalog.pg_class c on c.oid = a.attrelid
+       join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+      where ${SCHEMA_VARRIDO} and c.relkind in ('r', 'p')
+        and a.attname = 'alterado_em' and a.attnum > 0 and not a.attisdropped
+        and not exists (
+          select 1
+            from pg_catalog.pg_trigger g
+           where g.tgrelid = c.oid
+             and not g.tgisinternal
+             and g.tgenabled <> 'D'
+             and g.tgfoid = 'plataforma.marcar_alteracao()'::regprocedure
+             and (g.tgtype & 1) = 1 and (g.tgtype & 2) = 2 and (g.tgtype & 16) = 16
+        )
+      order by 1`,
+    recorte(schemas),
+  );
+  return rows.map((linha) => linha.tabela);
+}
+
+/**
  * Funções SECURITY DEFINER de todo schema que não é do sistema e quem as executa. Função assim roda com o
  * privilégio do dono: é o outro caminho, além de tabela sem RLS, para ler sem contexto.
  */
@@ -327,6 +363,10 @@ export async function funcoesComPrivilegioDoDono(
 /**
  * Colunas em ponto flutuante ou no tipo money (RG-002, RG-003 [INVIOLÁVEL]): dinheiro é inteiro
  * de iene, e tempo de serviço e quilometragem também são inteiros.
+ *
+ * [DEBITO: a varredura não vê `numeric` com escala (numeric(10,2) guarda centavo) nem domínio
+ *  criado sobre float ou numeric: compara só o nome do tipo da coluna — sessão-alvo: antes da
+ *  CAT-1, que cria a primeira tabela de preço]
  */
 export async function colunasEmPontoFlutuante(pool: Pool, schemas?: Schemas): Promise<string[]> {
   const { rows } = await pool.query<{ coluna: string }>(

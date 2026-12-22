@@ -1,7 +1,7 @@
 import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Pool } from 'pg';
+import { Client, Pool } from 'pg';
 import {
   aplicarMigracoes,
   executarMigrador,
@@ -12,6 +12,7 @@ import {
   PAPEIS_DE_CONEXAO,
   pastaPadraoDeMigracoes,
 } from '../../src/banco/migrar';
+import { verificadorScram } from '../../src/banco/verificador-scram';
 import { ErroDeConfiguracao } from '../../src/config/configuracao';
 import { BancoDeTeste, criarBancoDeTeste } from './apoio/banco-de-teste';
 import {
@@ -282,6 +283,134 @@ describe('Garantia de papéis (RG-001), só com papéis descartáveis', () => {
     }
   });
 
+  /**
+   * RG-015 [INVIOLÁVEL]: a senha do papel não pode ir em claro ao servidor. O PostgreSQL grava o
+   * comando que falha no log, com a configuração padrão, e em serviço gerenciado o log vai para o
+   * painel do provedor.
+   */
+  describe('a senha do papel não viaja em claro (RG-015)', () => {
+    const SENHA_NOVA = `${SENHA_DE_TESTE}-nova`;
+
+    /** Todo texto de comando e todo parâmetro que o driver mandou ao servidor. */
+    async function comandosEnviadosDurante(operacao: () => Promise<unknown>): Promise<string> {
+      const espiao = vi.spyOn(Client.prototype, 'query');
+      try {
+        await operacao().catch(() => undefined);
+        return JSON.stringify(espiao.mock.calls);
+      } finally {
+        espiao.mockRestore();
+      }
+    }
+
+    async function verificadorGravado(papel: string): Promise<string> {
+      const { rows } = await pool.query<{ rolpassword: string }>(
+        'select rolpassword from pg_authid where rolname = $1',
+        [papel],
+      );
+      return rows[0].rolpassword;
+    }
+
+    function salDe(verificador: string): Buffer {
+      return Buffer.from(verificador.split('$')[1].split(':')[1], 'base64');
+    }
+
+    test('o verificador calculado aqui é o mesmo que o PostgreSQL calcula para a mesma senha e sal', async () => {
+      const papel = descartavel();
+      // Aqui, e só aqui, o servidor recebe a senha de ensaio em claro: é ele quem faz a conta.
+      await pool.query(`create role ${papel} login password '${SENHA_DE_TESTE}'`);
+      const doServidor = await verificadorGravado(papel);
+      expect(doServidor).toMatch(/^SCRAM-SHA-256\$4096:/);
+      expect(verificadorScram(SENHA_DE_TESTE, salDe(doServidor))).toBe(doServidor);
+    });
+
+    test('papel novo: nenhum comando leva a senha, e o servidor guarda o verificador como veio', async () => {
+      const papel = descartavel();
+      const enviados = await comandosEnviadosDurante(() =>
+        garantirPapeis(pool, { [papel]: SENHA_DE_TESTE }),
+      );
+      expect(enviados).toContain(`create role \\"${papel}\\"`);
+      expect(enviados).toContain('SCRAM-SHA-256$4096:');
+      expect(enviados).not.toContain(SENHA_DE_TESTE);
+      // Se o servidor tomasse o valor por senha em claro, guardaria o resumo dele, com outro sal.
+      const gravado = await verificadorGravado(papel);
+      expect(enviados).toContain(gravado);
+      expect(verificadorScram(SENHA_DE_TESTE, salDe(gravado))).toBe(gravado);
+    });
+
+    test('papel que já existia: a senha é redefinida sem ir em claro', async () => {
+      const papel = descartavel();
+      await garantirPapeis(pool, { [papel]: SENHA_DE_TESTE });
+      const antes = await verificadorGravado(papel);
+      const enviados = await comandosEnviadosDurante(() =>
+        garantirPapeis(pool, { [papel]: SENHA_NOVA }),
+      );
+      expect(enviados).toContain(`alter role \\"${papel}\\"`);
+      expect(enviados).not.toContain(SENHA_NOVA);
+      const depois = await verificadorGravado(papel);
+      expect(depois).not.toBe(antes);
+      expect(verificadorScram(SENHA_NOVA, salDe(depois))).toBe(depois);
+      expect(verificadorScram(SENHA_DE_TESTE, salDe(depois))).not.toBe(depois);
+    });
+
+    test('dono sem ADMIN OPTION sobre papel que já existia: a falha nomeia o papel e a causa, e a senha não foi enviada', async () => {
+      const [dono, papel] = [descartavel(), descartavel()];
+      // O caso do serviço gerenciado: o papel foi criado por outro, e CREATEROLE sozinho não basta.
+      await pool.query(`create role ${dono} nologin nosuperuser createrole`);
+      await pool.query(`create role ${papel} login`);
+      const comoDono = poolComo(dono);
+      try {
+        let mensagem = '';
+        const enviados = await comandosEnviadosDurante(() =>
+          garantirPapeis(comoDono, { [papel]: SENHA_DE_TESTE }).catch((erro: Error) => {
+            mensagem = erro.message;
+          }),
+        );
+        expect(mensagem).toContain(`redefinir a senha do papel ${papel}`);
+        expect(mensagem).toContain('permission denied to alter role');
+        expect(mensagem).toContain('ADMIN OPTION');
+        expect(mensagem).not.toContain(SENHA_DE_TESTE);
+        expect(mensagem).not.toContain('SCRAM-SHA-256');
+        expect(enviados).toContain(`alter role \\"${papel}\\"`);
+        expect(enviados).not.toContain(SENHA_DE_TESTE);
+      } finally {
+        await comoDono.end();
+      }
+      // A falha não deixou a senha no papel.
+      expect(await verificadorGravado(papel)).toBeNull();
+    });
+
+    test('dono sem CREATEROLE: a falha ao criar nomeia o papel e a causa', async () => {
+      const [dono, papel] = [descartavel(), descartavel()];
+      await pool.query(`create role ${dono} nologin nosuperuser nocreaterole`);
+      const comoDono = poolComo(dono);
+      try {
+        const erro = await garantirPapeis(comoDono, { [papel]: SENHA_DE_TESTE }).catch(
+          (e: Error) => e,
+        );
+        expect((erro as Error).message).toContain(`criar o papel ${papel}`);
+        expect((erro as Error).message).toContain('CREATEROLE');
+        expect((erro as Error).message).not.toContain(SENHA_DE_TESTE);
+      } finally {
+        await comoDono.end();
+      }
+    });
+
+    test('senha fora do ASCII visível é recusada antes de tocar o banco, nomeando o papel', async () => {
+      const papel = descartavel();
+      const senha = 'senha-com-acentuação';
+      let mensagem = '';
+      const enviados = await comandosEnviadosDurante(() =>
+        garantirPapeis(pool, { [papel]: senha }).catch((erro: Error) => {
+          mensagem = erro.message;
+        }),
+      );
+      expect(mensagem).toContain(papel);
+      expect(mensagem).toContain('ASCII');
+      expect(mensagem).not.toContain(senha);
+      expect(enviados).toBe('[]');
+    });
+  });
+
   test('papel existente sem login volta a ter login', async () => {
     const papel = descartavel();
     await pool.query(`create role ${papel} nologin noinherit`);
@@ -366,19 +495,50 @@ describe('Migração 0001: schemas e privilégios', () => {
     expect(rows.map((r) => r.pode)).toEqual([false, false, false, false, false]);
   });
 
-  test('tabela nova em schema de módulo já nasce acessível aos papéis, sem truncate', async () => {
+  test('tabela nova em schema de módulo nasce sem concessão nenhuma: negar por omissão', async () => {
     await pool.query('create table oficina.sonda_de_privilegio (id int)');
     try {
       const { rows } = await pool.query(
         `select papel, p as privilegio, has_table_privilege(papel, 'oficina.sonda_de_privilegio', p) as pode
-           from unnest($1::text[]) papel, unnest(array['select', 'insert', 'update', 'delete', 'truncate']) p
-          order by papel, p`,
-        [[...PAPEIS_DE_CONEXAO]],
+           from unnest($1::text[]) papel,
+                unnest(array['select', 'insert', 'update', 'delete', 'truncate', 'references', 'trigger']) p
+          where has_table_privilege(papel, 'oficina.sonda_de_privilegio', p)`,
+        [[...PAPEIS_DE_CONEXAO, 'public']],
       );
-      expect(rows.filter((r) => r.privilegio !== 'truncate').every((r) => r.pode)).toBe(true);
-      expect(rows.filter((r) => r.privilegio === 'truncate').some((r) => r.pode)).toBe(false);
+      expect(rows).toEqual([]);
     } finally {
       await pool.query('drop table oficina.sonda_de_privilegio');
+    }
+  });
+
+  test('sequência nova nasce sem concessão nenhuma', async () => {
+    await pool.query('create sequence oficina.sonda_de_sequencia');
+    try {
+      const { rows } = await pool.query(
+        `select papel, p from unnest($1::text[]) papel, unnest(array['usage', 'select', 'update']) p
+          where has_sequence_privilege(papel, 'oficina.sonda_de_sequencia', p)`,
+        [[...PAPEIS_DE_CONEXAO, 'public']],
+      );
+      expect(rows).toEqual([]);
+    } finally {
+      await pool.query('drop sequence oficina.sonda_de_sequencia');
+    }
+  });
+
+  test('função nova não é executável por ninguém além do dono, mesmo sem REVOKE na migração', async () => {
+    // O padrão do PostgreSQL é EXECUTE para PUBLIC; a 0001 o retira para o papel que migra.
+    await pool.query(
+      'create function oficina.sonda_de_funcao() returns int language sql security definer as $$ select 1 $$',
+    );
+    try {
+      const { rows } = await pool.query(
+        `select papel from unnest($1::text[]) papel
+          where has_function_privilege(papel, 'oficina.sonda_de_funcao()', 'execute')`,
+        [[...PAPEIS_DE_CONEXAO, 'public']],
+      );
+      expect(rows).toEqual([]);
+    } finally {
+      await pool.query('drop function oficina.sonda_de_funcao()');
     }
   });
 
