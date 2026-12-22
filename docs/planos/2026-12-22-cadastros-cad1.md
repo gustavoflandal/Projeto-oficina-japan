@@ -428,6 +428,12 @@ furada por dentro.
   `POST /clientes/:id/arquivar` e `POST /clientes/:id/desarquivar` (as duas últimas com
   `Autenticada('dono')`).
 
+**Regra de teste apurada na Task 4, que vale para esta tarefa:** byte fora do ASCII em cabeçalho se
+testa com **pedido cru** (`http.request`), nunca com `supertest`. O supertest **reescreve** o byte
+antes de mandar: na Task 4 um caso de cookie com espaço inquebrável passou verde contra o código
+ainda defeituoso. Teste cujo próprio cliente limpa o ataque é falso verde, e nesta tarefa há busca
+com texto de usuário indo em consulta — vale lembrar.
+
 **Duas coisas herdadas da Task 3, para quem escrever as primeiras rotas autenticadas do sistema:**
 
 1. A declaração de acesso é **presa à função exata** por um `WeakMap`. Decorador que embrulhe o
