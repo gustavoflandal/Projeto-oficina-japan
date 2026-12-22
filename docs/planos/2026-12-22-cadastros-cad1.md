@@ -342,10 +342,15 @@ Cada um tem de continuar afirmando o que afirmava — que o contrato e o banco b
 nova isola por oficina, que a subida recusa papel privilegiado — e não virar lista frouxa para
 ficar verde.
 
-**Migração sobre banco povoado:** a Task 2 repôs a propriedade genérica — o migrador aplica
-migração sobre banco com linha já gravada — em caso próprio de `migracoes.spec.ts`. Esta tarefa
-confirma o caso real: a `0004` aplicada sobre banco que já tem oficina, usuário e linha de
-auditoria. É onde a `0004` roda em produção.
+**Migração sobre banco povoado:** a Task 2 repôs essa rede em `migracoes.spec.ts`, em dois blocos —
+um que prende o migrador com migrações de ensaio, e outro que aplica a **pasta real inteira** sobre
+um banco semeado com oficina, usuário, assinatura e auditoria, afirmando só que não falha e que as
+linhas continuam lá. A `0004` desta tarefa passa por esse segundo bloco automaticamente.
+
+**O que esta tarefa acrescenta a ele:** o bloco só semeia o que existe na `0002`. Depois que
+`oficina.cliente` e `oficina.veiculo` existirem, a semeadura precisa incluí-las, senão uma migração
+futura que quebre sobre `oficina.cliente` povoada não é acusada. Uma linha na semeadura, e é
+condição desta tarefa.
 
 **Interfaces:**
 - Produz: `oficina.cliente` e `oficina.veiculo`, e as duas entradas novas em
