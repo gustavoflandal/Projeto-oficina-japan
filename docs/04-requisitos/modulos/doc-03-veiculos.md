@@ -43,7 +43,7 @@ são clientes diferentes do SaaS, e o isolamento é da RG-001.
 ## 4. Regras
 
 **Forma normalizada da placa:** sem espaço (de meia e de largura total); sem nenhum dos
-separadores `-`, `－`, `−`, `‐`, `ー` e `・`; com dígito e letra latina de largura total
+separadores `-`, `－`, `−`, `‐`, `–`, `—`, `ー` e `・`; com dígito e letra latina de largura total
 convertidos para meia largura, letra latina em maiúscula, e kana de meia largura convertido para
 largura total.
 
@@ -75,7 +75,7 @@ dia; deixar passar uma placa torta custa um aviso que não apareceu.
 | ID | Regra | Classificação |
 | --- | --- | --- |
 | RN-03-001 | Veículo pertence a uma oficina, sob a RG-001 e a proibição 13 do DOC-00 §7: consulta sem contexto de oficina falha. | `[INVIOLÁVEL]` |
-| RN-03-002 | Placa, cliente e modelo são obrigatórios. Placa e modelo não ficam vazios depois de retirados os espaços das pontas. | comum |
+| RN-03-002 | Placa, cliente e modelo são obrigatórios. Placa e modelo não ficam vazios depois de retirados os espaços das pontas, e a placa é recusada também quando a **forma normalizada** fica vazia — valor só de separadores, como `・・` ou `-`, que de outro modo entraria no índice único como texto vazio. | comum |
 | RN-03-003 | A placa não se repete dentro da mesma oficina, comparada pela forma normalizada. A placa de veículo arquivado **continua ocupada**: cadastrar o mesmo carro de novo partiria o histórico, e desarquivar é o caminho. | `[INVIOLÁVEL]` |
 | RN-03-004 | A placa é gravada e exibida como foi digitada. A forma normalizada existe para comparar e procurar, nunca para exibir. | comum |
 | RN-03-005 | Placa que não parece placa japonesa é gravada assim mesmo, com aviso em texto. O aviso **nunca** bloqueia (ADR-0019). | `[INVIOLÁVEL]` |
@@ -118,6 +118,10 @@ Cenário: número preenchido com ponto é a mesma placa
   Quando o balcão cadastra outro veículo com placa "品川 300 あ ・・12"
   Então o cadastro é recusado
   E a mensagem diz que a placa já existe nesta oficina
+
+Cenário: recusar placa que é só separador
+  Quando o balcão cadastra um veículo com placa "・・"
+  Então o cadastro é recusado
 
 Cenário: aceitar região com katakana no meio sem avisar
   Quando o balcão cadastra um veículo com placa "袖ヶ浦 300 さ 12-34"

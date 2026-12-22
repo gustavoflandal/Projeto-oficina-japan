@@ -147,9 +147,11 @@ A normalização é sobre a forma Unicode NFKC, que já resolve largura total e 
 o que sobra é retirar espaço e separador, pôr latino em maiúscula e, só em `normalizarTexto`,
 converter hiragana em katakana somando `0x60` ao ponto de código no bloco `\u3041`–`\u3096`.
 
-`parecePlacaJaponesa` confere, sobre o texto sem espaço: região de um ou mais caracteres em kanji
-ou hiragana; classificação de um a três caracteres, o primeiro algarismo e os demais algarismo ou
-letra de `ACFHKLMPXY`; um hiragana fora de `お`, `し`, `へ`, `ん`; e de um a quatro algarismos.
+`parecePlacaJaponesa` confere, sobre a forma normalizada, o que o DOC-03 §4 define — e **o DOC-03
+é a autoridade, não este parágrafo**: região de um ou mais caracteres que não sejam algarismo nem
+letra latina; classificação de um a três caracteres, o primeiro algarismo e os demais algarismo ou
+letra de `ACFHKLMPXY`; a posição do uso com um hiragana fora de `お`, `し`, `へ`, `ん` **ou** uma
+letra latina; e de um a quatro algarismos. A heurística erra para o lado de aceitar.
 
 - [ ] **Passo 4: rodar e ver passar**
 

@@ -51,8 +51,9 @@ Vale para nome, leitura e telefone, e é usada só para comparar, procurar e ord
 | RN-02-002 | Nome é obrigatório e não fica vazio depois de retirados os espaços das pontas, inclusive espaço de largura total. Aceita qualquer escrita. | comum |
 | RN-02-003 | Leitura é opcional. Preenchida, aceita só kana: hiragana, katakana de meia e de largura total, o prolongador `ー`, o separador `・` e espaço. Kanji e alfabeto latino são recusados, com mensagem que diz o porquê. | comum |
 | RN-02-004 | A busca por nome casa trecho, não só começo, e procura no nome **e** na leitura, comparando pela forma normalizada. Quem digita `やまだ` acha quem está gravado como `ヤマダタロウ`. | comum |
+| RN-02-004a | Termo de busca cuja forma normalizada fica vazia — vazio, só espaço, ou só separadores como `ー` — é tratado como busca ausente: a lista sai sem filtro, e o aviso de duplicata da RN-02-011 não mostra ninguém. Nunca vira `LIKE '%%'` casando a oficina inteira por acidente. | comum |
 | RN-02-005 | A lista ordena pela forma normalizada da leitura quando ela existe e pela do nome quando não existe, com ordenação binária do banco sobre essa forma, para dar o mesmo resultado em qualquer máquina. | comum |
-| RN-02-006 | A busca por telefone compara pela forma normalizada, descartando também parênteses e todos os separadores `-`, `－`, `−`, `‐`, `ー` e `・` dos dois lados. O `ー` entra porque é o que sai do teclado japonês quando se digita hífen. | comum |
+| RN-02-006 | A busca por telefone compara pela forma normalizada, descartando também parênteses e todos os separadores `-`, `－`, `−`, `‐`, `–`, `—`, `ー` e `・` dos dois lados. O `ー` entra porque é o que sai do teclado japonês quando se digita hífen. | comum |
 | RN-02-007 | **Apagar cliente não existe na v1, para nenhum papel.** Remover da operação é arquivar. `[LACUNA-001]` | `[INVIOLÁVEL]` |
 | RN-02-008 | Cliente arquivado sai da busca e da lista do balcão e continua ligado aos veículos e ao histórico. | `[INVIOLÁVEL]` |
 | RN-02-009 | Só o dono arquiva e desarquiva cliente (ADR-0020). | `[INVIOLÁVEL]` |
@@ -96,6 +97,12 @@ Cenário: achar cliente pelo telefone digitado de outro jeito
   Dado um cliente com telefone "090-1234-5678"
   Quando o balcão procura por "09012345678"
   Então o cliente aparece no resultado
+
+Cenário: busca que vira vazia não casa a oficina inteira
+  Dado que a oficina tem três clientes
+  Quando o balcão procura por "ー"
+  Então a lista sai sem filtro, como se nada tivesse sido procurado
+  E nenhum aviso de duplicata aparece
 
 Cenário: avisar de possível duplicata sem impedir
   Dado um cliente chamado "Gustavo Silva" com telefone "090-1234-5678"
