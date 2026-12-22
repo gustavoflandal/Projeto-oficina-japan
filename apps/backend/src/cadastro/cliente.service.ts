@@ -11,11 +11,15 @@
  * (ADR-0020). `arquivar` e `desarquivar` não conferem o papel de quem chama; rota nova que os use
  * declara o papel.
  *
- * RN-02-013 [INVIOLÁVEL]: cliente arquivado só chega a quem é dono. Aqui a rota não basta — lista,
- * ficha e edição são as mesmas rotas para os dois papéis —, então o papel do autor é lido NO BANCO,
- * na mesma transação da consulta (`autorEhDono`), como a guarda faz e nunca do token. Para quem não
- * é dono, cliente arquivado não existe: a lista não o traz nem pedindo, e ficha e edição respondem
- * o mesmo "não encontrado" de identificador que não existe.
+ * RN-02-013 [INVIOLÁVEL]: na busca e na lista, cliente arquivado só chega a quem é dono. A rota não
+ * basta — a lista é a mesma rota para os dois papéis —, então o papel do autor é lido NO BANCO, na
+ * mesma transação da consulta (`autorEhDono`), como a guarda faz e nunca do token. Quem não é dono
+ * não recebe arquivado em lista nem em busca, nem pedindo.
+ *
+ * RN-02-014: pelo IDENTIFICADOR é diferente, e de propósito. `abrir` e `editar` não olham o papel:
+ * cliente arquivado abre para qualquer papel, com `arquivado` na resposta, e o mecânico o edita.
+ * Arquivar tira da rotina do balcão; não esconde de quem chegou à ficha pelo veículo no pátio. Não
+ * ponha conferência de papel nesses dois: é a lista que a tem.
  *
  * LACUNA-001: a auditoria é só de inclusão, e dado pessoal gravado nela não sai mais. Por isso a
  * auditoria daqui diz QUE campos mudaram, nunca o conteúdo: sem nome, leitura, telefone nem
@@ -233,7 +237,8 @@ export class ClienteService {
   }
 
   /**
-   * RN-02-010: dono e mecânico editam. Campo ausente fica como está; nulo ou só espaço limpa o
+   * RN-02-010: dono e mecânico editam, inclusive cliente arquivado (RN-02-014), que continua
+   * arquivado. Campo ausente fica como está; nulo ou só espaço limpa o
    * campo, menos o nome, que é obrigatório. O resultado inteiro passa pelas regras do cadastro.
    */
   editar(
@@ -245,10 +250,6 @@ export class ClienteService {
     return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
       const gravado = await this.repositorio.travar(conexao, transacao.empresaId, id);
       if (gravado === null) throw naoEncontrado();
-      // RN-02-013: antes de validar o corpo, para a resposta não depender do que foi mandado.
-      if (gravado.arquivado && !(await this.autorEhDono(conexao, transacao.autorId))) {
-        throw naoEncontrado();
-      }
       const pedido = {
         nome: limpar(entrada.nome),
         leitura: limpar(entrada.leitura),
@@ -280,18 +281,14 @@ export class ClienteService {
   }
 
   /**
-   * A ficha pelo identificador. Cliente de outra oficina não é achado; cliente arquivado só é
-   * achado pelo dono (RN-02-013).
+   * A ficha pelo identificador, arquivada ou não, para qualquer papel (RN-02-014). A resposta diz
+   * se está arquivada. Cliente de outra oficina não é achado.
    */
   abrir(contexto: ContextoDeEmpresa, id: string): Promise<FichaDoCliente> {
     exigirId(id);
-    return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
-      const ficha = await this.ficha(conexao, transacao.empresaId, id);
-      if (ficha.arquivado && !(await this.autorEhDono(conexao, transacao.autorId))) {
-        throw naoEncontrado();
-      }
-      return ficha;
-    });
+    return this.unidade.emTransacao(contexto, (conexao, transacao) =>
+      this.ficha(conexao, transacao.empresaId, id),
+    );
   }
 
   /**
@@ -391,7 +388,7 @@ export class ClienteService {
   }
 
   /**
-   * RN-02-013 [INVIOLÁVEL]: o autor é dono? Lido no banco, nesta transação, como texto e debaixo
+   * RN-02-013 [INVIOLÁVEL]: o autor é dono? Só a lista pergunta. Lido no banco, nesta transação, como texto e debaixo
    * do contexto de oficina — usuário de outra oficina não é achado. Nega por omissão: autor que é
    * o sistema, usuário que não existe e valor que não é papel não são dono. Consulta que falha é
    * falha, e segue como falha.

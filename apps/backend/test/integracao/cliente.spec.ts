@@ -551,6 +551,48 @@ describe('DOC-02 §5 — cenários', () => {
     expect(nomes(await listarComArquivados(oficina.dono, 'silva'))).toEqual(['Gustavo Silva']);
   });
 
+  // RN-02-014
+  test('o mecânico abre a ficha do cliente arquivado do carro no pátio', async () => {
+    const oficina = await oficinaNova();
+    const cliente = await cadastrar(oficina.dono, {
+      nome: 'Gustavo Silva',
+      telefone: '090-1234-5678',
+    });
+    const veiculoId = await veiculoSemeado(oficina.id, cliente.id);
+    await arquivar(oficina.dono, cliente.id);
+    // O mecânico chega ao cliente pelo veículo: o identificador é o que o veículo guarda.
+    const { rows } = await admin.query<{ cliente_id: string }>(
+      'select cliente_id from oficina.veiculo where id = $1',
+      [veiculoId],
+    );
+    const ficha = await chamar('get', `/clientes/${rows[0]!.cliente_id}`, oficina.mecanico);
+    // A ficha abre marcada como arquivada: é com este campo que a tela escreve (RG-011).
+    expect(ficha.status).toBe(200);
+    expect(ficha.body).toEqual({
+      id: cliente.id,
+      nome: 'Gustavo Silva',
+      leitura: null,
+      telefone: '090-1234-5678',
+      observacao: null,
+      arquivado: true,
+      veiculos: 1,
+    });
+    // E o mecânico consegue corrigir o telefone dela.
+    const correcao = await chamar('patch', `/clientes/${cliente.id}`, oficina.mecanico, {
+      corpo: { telefone: '080-1111-2222' },
+    });
+    expect(correcao.status).toBe(200);
+    expect(correcao.body).toMatchObject({ telefone: '080-1111-2222', arquivado: true });
+    expect(await linhaDe(cliente.id)).toMatchObject({
+      telefone: '080-1111-2222',
+      telefone_normalizado: '08011112222',
+      arquivado: true,
+    });
+    // Abrir e corrigir não o devolve à rotina: continua fora da lista do mecânico (RN-02-013).
+    expect(await listar(oficina.mecanico)).toEqual([]);
+    expect(await listarComArquivados(oficina.mecanico, '08011112222')).toEqual([]);
+  });
+
   // RN-02-007 [INVIOLÁVEL]
   test('não existe apagar cliente', async () => {
     const oficina = await oficinaNova();
@@ -850,20 +892,59 @@ describe('Busca: termo que normaliza para vazio (RN-02-004a)', () => {
       telefone: '(080) 1',
     });
     await cadastrar(oficina.dono, { nome: 'Sem Telefone' });
-    // Telefone só de separador a rota recusa (RN-02-006), mas o banco não tem piso para ele: uma
-    // linha assim, vinda por fora, não pode casar com termo vazio.
-    await admin.query(
-      `insert into oficina.cliente (empresa_id, nome, nome_normalizado, telefone, telefone_normalizado)
-       values ($1, 'Telefone Torto', 'TELEFONETORTO', 'ー', '')`,
-      [oficina.id],
-    );
     semBusca = await listar(oficina.dono);
-    expect(semBusca).toHaveLength(4);
+    expect(semBusca).toHaveLength(3);
   });
 
-  test('a premissa: o telefone torto está gravado com forma normalizada vazia', async () => {
-    const torto = semBusca.find((cliente) => cliente.nome === 'Telefone Torto')!;
-    expect(await linhaDe(torto.id)).toMatchObject({ telefone: 'ー', telefone_normalizado: '' });
+  /**
+   * Migração 0005: o piso que faltava. A rota recusa telefone de forma normalizada vazia
+   * (RN-02-006), e o banco prende o que a aplicação pode esquecer — como já prendia nome, leitura
+   * e placa. Sem o piso, "igual a vazio" casaria toda linha assim.
+   */
+  test('o banco recusa telefone com forma normalizada vazia, venha de onde vier', async () => {
+    const inserir = (telefone: string | null, normalizado: string | null) =>
+      admin.query(
+        `insert into oficina.cliente
+           (empresa_id, nome, nome_normalizado, telefone, telefone_normalizado)
+         values ($1, 'Telefone Torto', 'TELEFONETORTO', $2, $3) returning id`,
+        [oficina.id, telefone, normalizado],
+      );
+    await expect(inserir('ー', '')).rejects.toMatchObject({
+      code: '23514',
+      constraint: 'cliente_telefone_normalizado_preenchido',
+    });
+    await expect(inserir('()', '')).rejects.toMatchObject({
+      constraint: 'cliente_telefone_normalizado_preenchido',
+    });
+    // Editar para vazio também é recusado.
+    const gustavo = semBusca.find((cliente) => cliente.nome === 'Gustavo Silva')!;
+    await expect(
+      admin.query(`update oficina.cliente set telefone_normalizado = '' where id = $1`, [
+        gustavo.id,
+      ]),
+    ).rejects.toMatchObject({ constraint: 'cliente_telefone_normalizado_preenchido' });
+    // O piso não recusa o legítimo: sem telefone, e telefone de um caractere. Dentro de uma
+    // transação desfeita, para a oficina do bloco continuar com três clientes.
+    const conexao = await admin.connect();
+    try {
+      await conexao.query('begin');
+      for (const [telefone, normalizado] of [
+        [null, null],
+        ['0', '0'],
+        ['090-1234', '0901234'],
+      ]) {
+        await conexao.query(
+          `insert into oficina.cliente
+             (empresa_id, nome, nome_normalizado, telefone, telefone_normalizado)
+           values ($1, 'Legítimo', 'LEGÍTIMO', $2, $3)`,
+          [oficina.id, telefone, normalizado],
+        );
+      }
+    } finally {
+      await conexao.query('rollback');
+      conexao.release();
+    }
+    expect(await contarClientes(oficina.id)).toBe(3);
   });
 
   test.each([
@@ -1316,25 +1397,60 @@ describe('Arquivados só para o dono (RN-02-013)', () => {
     },
   );
 
-  test('o mecânico não abre a ficha do arquivado: 404 igual ao de cliente que não existe', async () => {
+  // RN-02-014: pelo identificador abre para qualquer papel, marcado. É o único caminho.
+  test('pelo identificador, o mecânico abre a ficha do arquivado, e ela vem marcada', async () => {
     const resposta = await chamar('get', `/clientes/${arquivado.id}`, oficina.mecanico);
-    expect(resposta.status).toBe(404);
-    expect(resposta.body).toEqual(NAO_ENCONTRADO);
-    expect(JSON.stringify(resposta.body)).not.toContain('山田');
+    expect(resposta.status).toBe(200);
+    expect(resposta.body).toEqual({
+      id: arquivado.id,
+      nome: '山田太郎',
+      leitura: 'ヤマダタロウ',
+      telefone: '090-1234-5678',
+      observacao: 'cliente antigo',
+      arquivado: true,
+      veiculos: 0,
+    });
+    expect(resposta.body).toEqual(
+      (await chamar('get', `/clientes/${arquivado.id}`, oficina.dono)).body,
+    );
   });
 
-  test('o mecânico não edita o arquivado, e a recusa não devolve a ficha: nada muda', async () => {
-    const antes = await linhaDe(arquivado.id);
-    const auditoria = await auditoriaDe(arquivado.id);
-    for (const corpo of [{ observacao: 'x' }, {}, { nome: 'Outro' }, { leitura: '山田' }]) {
-      const resposta = await chamar('patch', `/clientes/${arquivado.id}`, oficina.mecanico, {
-        corpo,
-      });
-      expect(resposta.status, JSON.stringify(corpo)).toBe(404);
+  test('o mecânico edita o arquivado com as regras de sempre, e ele continua arquivado e fora da lista', async () => {
+    const recusada = await chamar('patch', `/clientes/${arquivado.id}`, oficina.mecanico, {
+      corpo: { leitura: '山田' },
+    });
+    expect(recusada.status).toBe(422);
+    const aceita = await chamar('patch', `/clientes/${arquivado.id}`, oficina.mecanico, {
+      corpo: { observacao: 'carro no pátio desde segunda' },
+    });
+    expect(aceita.status).toBe(200);
+    expect(aceita.body).toMatchObject({
+      observacao: 'carro no pátio desde segunda',
+      arquivado: true,
+    });
+    expect((await linhaDe(arquivado.id)).arquivado).toBe(true);
+    // RN-02-013 [INVIOLÁVEL] continua de pé: a edição não o põe em lista nem em busca do mecânico.
+    for (const consulta of [
+      {},
+      { arquivados: 'incluir' },
+      { arquivados: 'incluir', busca: '山田' },
+    ]) {
+      const lista = await pedirLista(oficina.mecanico, consulta as Record<string, string>);
+      expect(lista.clientes.map((c) => c.id)).not.toContain(arquivado.id);
+    }
+    // E continua sem poder desarquivar (RN-02-009).
+    expect(
+      (await chamar('post', `/clientes/${arquivado.id}/desarquivar`, oficina.mecanico)).status,
+    ).toBe(403);
+  });
+
+  test('abrir pelo identificador não atravessa oficina: mecânico de outra recebe 404', async () => {
+    const outra = await oficinaNova();
+    for (const sessao of [outra.mecanico, outra.dono]) {
+      const resposta = await chamar('get', `/clientes/${arquivado.id}`, sessao);
+      expect(resposta.status).toBe(404);
       expect(resposta.body).toEqual(NAO_ENCONTRADO);
     }
-    expect(await linhaDe(arquivado.id)).toEqual(antes);
-    expect(await auditoriaDe(arquivado.id)).toEqual(auditoria);
   });
 
   test('o aviso de duplicata não traz arquivado nem para o dono', async () => {
@@ -1355,16 +1471,12 @@ describe('Arquivados só para o dono (RN-02-013)', () => {
       outra.mecanicoId,
     ]);
     expect(nomes(await listarComArquivados(outra.mecanico))).toEqual(['Gustavo Silva']);
-    expect((await chamar('get', `/clientes/${cliente.id}`, outra.mecanico)).status).toBe(200);
     await admin.query(`update plataforma.usuario set papel = 'mecanico' where id = $1`, [
       outra.donoId,
     ]);
     expect(await listarComArquivados(outra.dono)).toEqual([]);
-    expect((await chamar('get', `/clientes/${cliente.id}`, outra.dono)).status).toBe(404);
-    expect(
-      (await chamar('patch', `/clientes/${cliente.id}`, outra.dono, { corpo: { nome: 'X' } }))
-        .status,
-    ).toBe(404);
+    // Pelo identificador continua abrindo, para qualquer papel (RN-02-014).
+    expect((await chamar('get', `/clientes/${cliente.id}`, outra.dono)).status).toBe(200);
   });
 
   /** Por baixo da rota: o repositório e o serviço negam por omissão. */
@@ -1415,7 +1527,7 @@ describe('Arquivados só para o dono (RN-02-013)', () => {
     }
   });
 
-  test('no serviço, autor que é o sistema ou usuário que não existe não é dono', async () => {
+  test('no serviço, autor que é o sistema ou usuário que não existe não é dono: não recebe arquivado em lista', async () => {
     const servico = aplicacao.get(ClienteService);
     const autores = [
       { tipo: 'SISTEMA', nome: 'importador' },
@@ -1426,10 +1538,8 @@ describe('Arquivados só para o dono (RN-02-013)', () => {
       const contexto = { empresaId: oficina.id, autor, origem: 'TAREFA' } as const;
       const lista = await servico.listar(contexto, undefined, true);
       expect(nomes(lista.clientes), autor.tipo).toEqual(['Gustavo Silva', '渡辺']);
-      await expect(servico.abrir(contexto, arquivado.id)).rejects.toThrow(/CLI_NAO_ENCONTRADO/);
-      await expect(servico.editar(contexto, arquivado.id, { nome: 'X' })).rejects.toThrow(
-        /CLI_NAO_ENCONTRADO/,
-      );
+      // Pelo identificador a ficha abre, marcada (RN-02-014): o que não é dono não recebe é LISTA.
+      expect(await servico.abrir(contexto, arquivado.id)).toMatchObject({ arquivado: true });
     }
     // Dono de OUTRA oficina, com o contexto desta: a RLS não o acha, logo não é dono daqui.
     const outra = await oficinaNova();

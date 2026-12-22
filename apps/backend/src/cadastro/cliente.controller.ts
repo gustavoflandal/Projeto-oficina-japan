@@ -4,8 +4,9 @@
  * RG-016 e ADR-0020: toda rota declara o papel que exige.
  * - Cadastrar, editar, listar, abrir e conferir duplicata: `@Autenticada()`, sem papel específico.
  *   É de propósito — o mecânico cadastra e edita cliente (RN-02-010). Nessas rotas, o que depende
- *   de papel — receber cliente arquivado (RN-02-013 [INVIOLÁVEL]) — é decidido no serviço, que lê o
- *   papel no banco; a rota só repassa o pedido.
+ *   de papel — receber cliente arquivado na lista e na busca (RN-02-013 [INVIOLÁVEL]) — é decidido
+ *   no serviço, que lê o papel no banco; a rota só repassa o pedido. Abrir e editar pelo
+ *   identificador não dependem de papel, nem para cliente arquivado (RN-02-014).
  * - Arquivar e desarquivar: `@Autenticada('dono')` (RN-02-009 [INVIOLÁVEL]).
  *
  * A declaração é presa à função exata do método. Decorador que embrulhe o método tem de ficar
