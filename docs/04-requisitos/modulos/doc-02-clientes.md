@@ -48,7 +48,7 @@ telefone, e é usada só para comparar, procurar e ordenar.
 | ID | Regra | Classificação |
 | --- | --- | --- |
 | RN-02-001 | Cliente pertence a uma oficina, sob a RG-001 e a proibição 13 do DOC-00 §7: consulta sem contexto de oficina falha. | `[INVIOLÁVEL]` |
-| RN-02-002 | Nome é obrigatório e não fica vazio depois de retirados os espaços das pontas, inclusive espaço de largura total. Aceita qualquer escrita. | comum |
+| RN-02-002 | Nome é obrigatório e não fica vazio depois de retirados os espaços das pontas, inclusive espaço de largura total. É recusado também quando a **forma normalizada** fica vazia — valor só de separadores, como `ー` ou `-`, que não nomeia ninguém e não tem como ser ordenado (RN-02-005). Aceita qualquer escrita. | comum |
 | RN-02-003 | Leitura é opcional. Preenchida, aceita só kana: hiragana, katakana de meia e de largura total, o prolongador `ー`, o separador `・` e espaço. Kanji e alfabeto latino são recusados, com mensagem que diz o porquê. A leitura é recusada também quando a **forma normalizada** fica vazia — valor só de separadores, como `ー` ou `・・`, que não é leitura de nada. | comum |
 | RN-02-004 | A busca por nome casa trecho, não só começo, e procura no nome **e** na leitura, comparando pela forma normalizada. Quem digita `やまだ` acha quem está gravado como `ヤマダタロウ`. | comum |
 | RN-02-004a | Termo de busca cuja forma normalizada fica vazia — vazio, só espaço, ou só separadores como `ー` — é tratado como busca ausente: a lista sai sem filtro, e o aviso de duplicata da RN-02-011 não mostra ninguém. Nunca vira `LIKE '%%'` casando a oficina inteira por acidente. | comum |
@@ -77,6 +77,10 @@ Cenário: recusar cadastro sem nome
   Quando o balcão cadastra um cliente com nome "　" (só espaço de largura total)
   Então o cadastro é recusado
   E a mensagem diz que o nome é obrigatório
+
+Cenário: recusar nome que é só separador
+  Quando o balcão cadastra um cliente com nome "ー"
+  Então o cadastro é recusado
 
 Cenário: recusar leitura escrita em kanji
   Quando o balcão cadastra um cliente com nome "山田太郎" e leitura "山田"

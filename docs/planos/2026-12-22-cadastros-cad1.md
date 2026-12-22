@@ -428,6 +428,15 @@ furada por dentro.
   `POST /clientes/:id/arquivar` e `POST /clientes/:id/desarquivar` (as duas últimas com
   `Autenticada('dono')`).
 
+**Três fatos medidos na Task 5, que esta tarefa e a Task 8 precisam:**
+
+1. **Nomes de restrição para traduzir erro do banco em erro de negócio:**
+   `veiculo_placa_unica_por_oficina` (`23505`) e `veiculo_cliente_da_mesma_oficina` (`23503`).
+2. **O driver devolve `date` como `Date` do JavaScript à meia-noite local.** Para a RG-004, leia
+   `vencimento_shaken::text` — ler como `Date` reintroduz fuso onde a regra manda não ter.
+3. **`pool.query` descarta a conexão quando a consulta falha.** Teste de "conexão reaproveitada" com
+   várias consultas precisa segurar a conexão com `pool.connect()`, senão testa outra coisa.
+
 **Regra de teste apurada na Task 4, que vale para esta tarefa:** byte fora do ASCII em cabeçalho se
 testa com **pedido cru** (`http.request`), nunca com `supertest`. O supertest **reescreve** o byte
 antes de mandar: na Task 4 um caso de cookie com espaço inquebrável passou verde contra o código
