@@ -3,7 +3,8 @@
  * nunca para exibir (RN-02-004, RN-03-004).
  *
  * Toda normalização parte da forma Unicode NFKC, que converte dígito e letra de largura total
- * para meia largura e kana de meia largura para largura total.
+ * para meia largura e kana de meia largura para largura total. O NFKC não remove caractere
+ * invisível; a remoção é explícita (ver INVISIVEIS).
  */
 
 const ESPACOS = /\s+/g;
@@ -37,9 +38,38 @@ const SO_KANA = /^[\u3041-\u3096\u3099-\u309E\u30A1-\u30FE\uFF65-\uFF9F\s]+$/;
 const PLACA_JAPONESA =
   /^[^\d\p{Script=Latin}]+\d[\dACFHKLMPXY]{0,2}(?:[A-Z]|(?![おしへん])\p{Script=Hiragana})\d{1,4}$/u;
 
-/** A parte comum às formas de texto e de placa. */
+/**
+ * Invisível (DOC-03 §4), em duas famílias, cada uma do seu jeito:
+ * - `\p{Cf}`, a categoria de formato INTEIRA, por classe: espaço de largura zero, juntor e
+ *   não-juntor, marca de ordem de byte, hífen suave, juntor de palavra, marcas de direção.
+ * - os seletores de variação, por FAIXA fechada: U+FE00–U+FE0F e U+E0100–U+E01EF. Não por classe,
+ *   e não troque: eles são categoria `Mn`, a mesma do dakuten combinante (U+3099), e o dakuten
+ *   carrega significado — `か` e `が` são sons diferentes. Tirar `Mn` por classe apagaria isso.
+ *
+ * Limite conhecido, registrado no DOC-03 §4: há invisível classificado como LETRA (U+3164, o
+ * preenchimento hangul). Letra não sai por classe, e lista é o que esta especificação já viu
+ * falhar. Nome com um deles no meio não é achado pelo texto visível.
+ */
+const INVISIVEIS = /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/gu;
+
+/**
+ * A parte comum às formas de texto e de placa.
+ *
+ * O invisível sai duas vezes. A primeira, antes do NFKC, é necessária e tem teste que cai sem
+ * ela: invisível entre a base e a marca impede a composição, e `か` + largura zero + dakuten tem de
+ * dar `が`, não `か` com uma marca solta. A segunda, depois, é PRECAUÇÃO, e não defeito medido: no
+ * Unicode do Node em que isto foi escrito nenhuma decomposição de compatibilidade traz invisível,
+ * e tirá-la não derruba teste nenhum. Fica porque o NFKC não promete isso para o Unicode que vier;
+ * o teste que varre todos os pontos de código afirma o resultado — nenhum invisível na saída.
+ */
 function normalizarBase(texto: string): string {
-  return texto.normalize('NFKC').replace(ESPACOS, '').replace(SEPARADORES, '').toUpperCase();
+  return texto
+    .replace(INVISIVEIS, '')
+    .normalize('NFKC')
+    .replace(INVISIVEIS, '')
+    .replace(ESPACOS, '')
+    .replace(SEPARADORES, '')
+    .toUpperCase();
 }
 
 /** Nome e leitura: hiragana e katakana são igualados. */

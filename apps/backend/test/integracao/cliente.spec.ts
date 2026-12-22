@@ -1022,6 +1022,133 @@ describe('Busca: termo que normaliza para vazio (RN-02-004a)', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Caractere invisível (DOC-03 §4): sai da forma normalizada, e o cliente é achado
+// ---------------------------------------------------------------------------
+
+describe('Caractere invisível no cadastro e na busca', () => {
+  let oficina: Oficina;
+  const ZWSP = '\u200B';
+  const SELETOR = '\u{E0100}';
+
+  beforeAll(async () => {
+    oficina = await oficinaNova();
+    // Nome copiado de página: vem com largura zero no meio e seletor de variação no kanji.
+    await cadastrar(oficina.dono, {
+      nome: `山${ZWSP}田 太郎`,
+      leitura: 'ヤマダタロウ',
+      telefone: `090${ZWSP}-1234\u00AD-5678`,
+    });
+    await cadastrar(oficina.dono, { nome: `葛${SELETOR}西 一郎` });
+    await cadastrar(oficina.dono, { nome: '鈴木 花子', telefone: '080-1111-2222' });
+  });
+
+  test('o texto fica gravado como veio, e a forma normalizada sai sem o invisível', async () => {
+    const { rows } = await admin.query(
+      `select nome, nome_normalizado, telefone, telefone_normalizado
+         from oficina.cliente where empresa_id = $1 order by nome_normalizado`,
+      [oficina.id],
+    );
+    expect(rows).toEqual([
+      {
+        nome: `山${ZWSP}田 太郎`,
+        nome_normalizado: '山田太郎',
+        telefone: `090${ZWSP}-1234\u00AD-5678`,
+        telefone_normalizado: '09012345678',
+      },
+      {
+        nome: `葛${SELETOR}西 一郎`,
+        nome_normalizado: '葛西一郎',
+        telefone: null,
+        telefone_normalizado: null,
+      },
+      {
+        nome: '鈴木 花子',
+        nome_normalizado: '鈴木花子',
+        telefone: '080-1111-2222',
+        telefone_normalizado: '08011112222',
+      },
+    ]);
+  });
+
+  test.each([
+    ['山田', [`山${ZWSP}田 太郎`]],
+    ['山田太郎', [`山${ZWSP}田 太郎`]],
+    ['葛西', [`葛${SELETOR}西 一郎`]],
+    ['09012345678', [`山${ZWSP}田 太郎`]],
+    ['090-1234', [`山${ZWSP}田 太郎`]],
+    // E o inverso: o invisível vem no termo, e o cliente gravado limpo é achado.
+    [`鈴${ZWSP}木`, ['鈴木 花子']],
+    [`鈴\uFE0F木\u2060花子`, ['鈴木 花子']],
+    [`080\u200D1111`, ['鈴木 花子']],
+  ])('procurar %j acha o cliente', async (busca, esperado) => {
+    expect(nomes(await listar(oficina.dono, busca))).toEqual(esperado);
+  });
+
+  test('pedido cru, com o invisível escrito à mão na trilha', async () => {
+    // 鈴 + U+200B + 木, em UTF-8 codificado.
+    const resposta = await pedidoCru('/clientes?busca=%E9%88%B4%E2%80%8B%E6%9C%A8', oficina.dono);
+    expect(resposta.status).toBe(200);
+    expect(nomes((JSON.parse(resposta.corpo) as Lista).clientes)).toEqual(['鈴木 花子']);
+  });
+
+  test('termo só de invisíveis é busca ausente (RN-02-004a), e não avisa de ninguém', async () => {
+    const semBusca = await listar(oficina.dono);
+    expect(semBusca).toHaveLength(3);
+    for (const termo of [ZWSP, `${ZWSP}\uFE0F\u00AD`, `\u2060 ${SELETOR}`, '\uFEFF']) {
+      expect(await listar(oficina.dono, termo)).toEqual(semBusca);
+      expect(
+        await parecidos(oficina.dono, { nome: termo, leitura: termo, telefone: termo }),
+      ).toEqual([]);
+    }
+  });
+
+  test('o aviso de duplicata casa por cima do invisível, nos dois sentidos', async () => {
+    expect(nomes(await parecidos(oficina.dono, { nome: '山田太郎' }))).toEqual([
+      `山${ZWSP}田 太郎`,
+    ]);
+    expect(nomes(await parecidos(oficina.dono, { nome: `鈴木${ZWSP}花子` }))).toEqual([
+      '鈴木 花子',
+    ]);
+    expect(nomes(await parecidos(oficina.dono, { telefone: `080-1111-2222${ZWSP}` }))).toEqual([
+      '鈴木 花子',
+    ]);
+  });
+
+  // Cai na regra que já existe: forma normalizada vazia (RN-02-002, RN-02-006).
+  test.each([
+    [ZWSP],
+    [`${ZWSP}${ZWSP}`],
+    ['\u00AD'],
+    ['\u2060\u200D'],
+    [SELETOR],
+    [`\uFE0F${ZWSP} ー`],
+  ])('nome e telefone só de invisíveis (%j) são recusados', async (invisivel) => {
+    const antes = await contarClientes(oficina.id);
+    const semNome = await chamar('post', '/clientes', oficina.dono, {
+      corpo: { nome: invisivel },
+    });
+    expect(semNome.status).toBe(422);
+    expect(semNome.body).toEqual(erro('CLI_NOME_SO_SEPARADOR', 'nome'));
+    const semTelefone = await chamar('post', '/clientes', oficina.dono, {
+      corpo: { nome: 'Gustavo Silva', telefone: invisivel },
+    });
+    expect(semTelefone.status).toBe(422);
+    expect(semTelefone.body).toEqual(erro('CLI_TELEFONE_SO_SEPARADOR', 'telefone'));
+    expect(await contarClientes(oficina.id)).toBe(antes);
+  });
+
+  test('a edição para nome só de invisíveis também é recusada, e nada muda', async () => {
+    const [cliente] = await listar(oficina.dono, '鈴木');
+    const antes = await linhaDe(cliente!.id);
+    const resposta = await chamar('patch', `/clientes/${cliente!.id}`, oficina.mecanico, {
+      corpo: { nome: ZWSP },
+    });
+    expect(resposta.status).toBe(422);
+    expect(await linhaDe(cliente!.id)).toEqual(antes);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Busca e ordenação: o caminho certo além dos cenários (RN-02-004, 005, 006)
 // ---------------------------------------------------------------------------
 

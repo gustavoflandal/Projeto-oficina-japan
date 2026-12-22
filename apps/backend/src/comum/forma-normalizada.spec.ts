@@ -206,6 +206,150 @@ describe('ヶ dobra em ケ (RN-03-003)', () => {
 });
 
 /**
+ * DOC-03 §4: invisível sai da forma normalizada. Duas famílias, cada uma do seu jeito:
+ * - categoria `Cf` inteira, por CLASSE;
+ * - seletores de variação, por FAIXA fechada — eles são `Mn`, a categoria do dakuten, e o dakuten
+ *   carrega significado: tirar `Mn` por classe igualaria `か` e `が`.
+ * O NFKC não remove nenhum deles.
+ */
+describe('invisível sai da forma normalizada (DOC-03 §4)', () => {
+  const FUNCOES = [normalizarTexto, normalizarTelefone, normalizarPlaca];
+  const pontosDe = (classe: RegExp): string[] => {
+    const achados: string[] = [];
+    for (let codigo = 0; codigo <= 0x10ffff; codigo += 1) {
+      if (codigo >= 0xd800 && codigo <= 0xdfff) continue;
+      const caractere = String.fromCodePoint(codigo);
+      if (classe.test(caractere)) achados.push(caractere);
+    }
+    return achados;
+  };
+  const nomeDe = (caractere: string): string =>
+    `U+${caractere.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
+
+  describe.each(FUNCOES)('$name', (funcao) => {
+    it.each([
+      ['espaço de largura zero', '\u200B'],
+      ['não-juntor', '\u200C'],
+      ['juntor', '\u200D'],
+      ['marca de ordem de byte', '\uFEFF'],
+      ['hífen suave', '\u00AD'],
+      ['juntor de palavra', '\u2060'],
+      ['marca da esquerda para a direita', '\u200E'],
+      ['inversão da direita para a esquerda', '\u202E'],
+      ['isolamento de direção', '\u2066'],
+      ['marca de letra árabe', '\u061C'],
+      ['etiqueta de idioma, fora do plano básico', '\u{E0001}'],
+    ])('Cf — %s some do meio, do começo e do fim', (_caso, invisivel) => {
+      expect(funcao(`山${invisivel}田`)).toBe('山田');
+      expect(funcao(`${invisivel}山田${invisivel}`)).toBe('山田');
+      expect(funcao(`${invisivel}${invisivel}`)).toBe('');
+    });
+
+    it('Cf — a classe inteira, como o Node em execução a conhece', () => {
+      const classe = pontosDe(/^\p{Cf}$/u);
+      // Se a classe viesse vazia, o laço abaixo não afirmaria nada.
+      expect(classe.length).toBeGreaterThan(150);
+      for (const invisivel of classe) {
+        expect(funcao(`12${invisivel}34`), nomeDe(invisivel)).toBe('1234');
+      }
+    });
+
+    it('seletor de variação — as duas faixas inteiras, e só elas', () => {
+      const faixas: [number, number][] = [
+        [0xfe00, 0xfe0f],
+        [0xe0100, 0xe01ef],
+      ];
+      let conferidos = 0;
+      for (const [inicio, fim] of faixas) {
+        for (let codigo = inicio; codigo <= fim; codigo += 1) {
+          const seletor = String.fromCodePoint(codigo);
+          expect(funcao(`12${seletor}34`), nomeDe(seletor)).toBe('1234');
+          conferidos += 1;
+        }
+      }
+      expect(conferidos).toBe(16 + 240);
+      // Os vizinhos das faixas ficam: a faixa é fechada.
+      for (const vizinho of ['\uFDFF', '\uFE20', '\u{E00FF}', '\u{E01F0}']) {
+        expect(funcao(`12${vizinho}34`), nomeDe(vizinho)).not.toBe('1234');
+      }
+    });
+
+    it('kanji com seletor de variação é o mesmo kanji', () => {
+      expect(funcao('葛\u{E0100}飾')).toBe(funcao('葛飾'));
+      expect(funcao('辻\u{E0101}')).toBe(funcao('辻'));
+      expect(funcao('〒\uFE0F')).toBe(funcao('〒'));
+    });
+
+    it('só invisíveis, das duas famílias misturadas, dá forma vazia', () => {
+      expect(funcao('\u200B\uFE0F\u00AD\u{E0100}\u2060 \u200D')).toBe('');
+    });
+
+    it('nenhum ponto de código do Unicode sai da função como invisível', () => {
+      const INVISIVEL = /[\p{Cf}\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
+      for (let codigo = 0; codigo <= 0x10ffff; codigo += 1) {
+        if (codigo >= 0xd800 && codigo <= 0xdfff) continue;
+        const saida = funcao(String.fromCodePoint(codigo));
+        if (INVISIVEL.test(saida))
+          throw new Error(`${nomeDe(String.fromCodePoint(codigo))} deixa invisível na forma`);
+      }
+    });
+  });
+
+  /** A sutileza: o que NÃO pode sair. `Mn` fica, porque o dakuten é `Mn`. */
+  describe('o dakuten e as demais marcas continuam carregando significado', () => {
+    it('か e が continuam diferentes, em toda grafia', () => {
+      expect(normalizarTexto('か')).toBe('カ');
+      expect(normalizarTexto('が')).toBe('ガ');
+      // Dakuten combinante (U+3099, categoria Mn) depois da base: compõe, não some.
+      expect(normalizarTexto('か\u3099')).toBe('ガ');
+      expect(normalizarTexto('ｶﾞ')).toBe('ガ');
+      expect(normalizarTexto('は\u309A')).toBe('パ');
+      expect(normalizarPlaca('か\u3099')).toBe('が');
+      expect(normalizarPlaca('か')).not.toBe(normalizarPlaca('が'));
+    });
+
+    it('marca combinante sozinha, ou sobre base sem forma composta, fica', () => {
+      expect(normalizarTexto('\u3099')).toBe('\u3099');
+      expect(normalizarTexto('え\u3099')).toBe('エ\u3099');
+      expect(normalizarTexto('e\u0301')).toBe('É');
+      expect(normalizarTexto('x\u0301')).toBe('X\u0301');
+    });
+
+    it('a classe Mn inteira fica, menos os seletores de variação', () => {
+      const marcas = pontosDe(/^\p{Mn}$/u);
+      expect(marcas.length).toBeGreaterThan(1500);
+      const somem = marcas.filter((marca) => normalizarTexto(`A${marca}`) === 'A');
+      // Os 16 + 240 seletores, e mais nada.
+      expect(somem.map(nomeDe)).toEqual(
+        pontosDe(/^[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]$/u).map(nomeDe),
+      );
+    });
+
+    it('invisível entre a base e o dakuten não impede a composição', () => {
+      expect(normalizarTexto('か\u200B\u3099')).toBe('ガ');
+      expect(normalizarTexto('か\uFE00\u3099')).toBe('ガ');
+    });
+  });
+
+  it('o NFKC sozinho não remove nenhum deles: a remoção é explícita', () => {
+    for (const invisivel of ['\u200B', '\u200D', '\u00AD', '\u2060', '\uFE0F', '\u{E0100}']) {
+      expect(`山${invisivel}田`.normalize('NFKC')).toBe(`山${invisivel}田`);
+    }
+  });
+
+  /** Limite conhecido e registrado: invisível classificado como LETRA não sai. */
+  it('preenchimento hangul (U+3164) é letra e fica: residual, não defeito', () => {
+    expect(/^\p{L}$/u.test('\u3164')).toBe(true);
+    expect(normalizarTexto('山\u3164田')).not.toBe('山田');
+  });
+
+  it('leitura só de invisíveis não é leitura', () => {
+    expect(pareceLeitura('\u200B')).toBe(false);
+    expect(pareceLeitura('\u200B\uFE0F')).toBe(false);
+  });
+});
+
+/**
  * Foco de revisão 2. O valor devolvido é o que se afirma: a RN-03-002 e a RN-02-004a dependem da
  * forma vazia.
  */
