@@ -44,9 +44,30 @@ Consequências práticas:
    receber erro: pode receber texto vazio. Tem de comparar, como a guarda de acesso faz.
 3. Teste que prove "falha sem contexto" numa conexão nova prova o primeiro motivo, não o segundo. O
    segundo só aparece em conexão que já serviu uma transação com contexto.
-4. Trocar `current_setting(x)` por `current_setting(x, true)` numa consulta dessas é quase
-   indistinguível pela resposta: a leitura devolve vazio e o cast, ou a comparação, falha do mesmo
-   jeito. A diferença aparece só na causa do erro, não no código de resposta.
+4. **Manter o `::uuid` é necessário e não é suficiente.** A forma estrita de um argumento e o cast
+   cobrem estados de conexão **diferentes**, e tirar qualquer um dos dois cala a consulta em algum
+   estado:
+
+   | Política | Conexão nova | Conexão reaproveitada |
+   | --- | --- | --- |
+   | `= current_setting(x)::uuid` (a atual) | erro: parâmetro desconhecido | erro: `""` não é uuid |
+   | `empresa_id::text = current_setting(x)` | erro | **0 linhas, sem erro** |
+   | `= current_setting(x, true)::uuid` | **0 linhas, sem erro** (`NULL::uuid` é nulo, e `= NULL` não casa) | erro pelo cast |
+   | `= nullif(current_setting(x), '')::uuid` | **0 linhas, sem erro** | **0 linhas, sem erro** |
+
+   Medido com papel comum e RLS `ENABLE + FORCE`, em `select`, `count`, busca por chave, `update` e
+   `delete`. O `insert` falha em todas, pela cláusula `WITH CHECK`.
+
+5. Só a **consulta da guarda de acesso** se comporta como o item 4 descreveria, porque ali a
+   comparação é feita em TypeScript e não em SQL: a leitura devolve vazio, a comparação com o token
+   não bate, e lança. Pela resposta é indistinguível; a diferença está na causa do erro.
+
+6. `DISCARD ALL` **não** apaga a variável. Conexão devolvida ao pool continua com o valor vazio.
+
+7. A bateria pega as quatro mutações da tabela, por dois caminhos independentes: o contrato de
+   tabelas compara a política com a forma estrita **literal**, e o teste de isolamento afirma que a
+   leitura **falha** numa conexão que acabou de servir outra oficina. Quem mexer na política tem de
+   derrubar os dois para passar.
 
 ## Dado pessoal
 
