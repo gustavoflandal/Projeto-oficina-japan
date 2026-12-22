@@ -517,6 +517,11 @@ documentos.
 - **Os códigos do cadastro têm texto nos dois idiomas**, da Task 6: `CLI_NOME_OBRIGATORIO`,
   `CLI_NOME_SO_SEPARADOR`, `CLI_LEITURA_SO_KANA`, `CLI_LEITURA_SO_SEPARADOR`,
   `CLI_TELEFONE_SO_SEPARADOR`, `CLI_NAO_ENCONTRADO`, `API_DADO_INVALIDO`.
+- **A lista avisa quando foi cortada.** A resposta vem `{ clientes, cortada }`; com `cortada`
+  verdadeiro, a tela tem de dizer que há mais e que o resto se acha procurando — senão o balcão
+  conclui que aqueles são todos os clientes.
+- **`?arquivados=incluir` só se oferece ao dono.** O mecânico que pedir recebe resposta idêntica à
+  de quem não pediu, então o botão não pode aparecer para ele.
 - **O formulário limita o tamanho dos campos** — nome 200, leitura 200, telefone 50, observação
   2000. Acima disso a API responde 400 genérico, **sem dizer qual campo**, então quem digitar 300
   caracteres no nome não descobre por quê. Limitar no campo é mais barato que melhorar o erro.

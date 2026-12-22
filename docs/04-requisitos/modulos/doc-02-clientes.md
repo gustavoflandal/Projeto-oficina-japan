@@ -60,7 +60,8 @@ telefone, e é usada só para comparar, procurar e ordenar.
 | RN-02-010 | Mecânico cadastra e edita cliente. | comum |
 | RN-02-011 | Ao cadastrar, a tela mostra os clientes existentes cuja forma normalizada de nome, leitura ou telefone seja **igual** à digitada. Igualdade, não trecho: por trecho, meia oficina viraria possível duplicata. É aviso, não bloqueio. | comum |
 | RN-02-012 | A lista devolve no máximo 200 clientes e diz quando houve corte. Oficina que importar planilha (DOC-07) passa de 200 no primeiro dia, e lista sem teto trava o balcão. | comum |
-| RN-02-013 | O dono pode incluir arquivados na busca, e eles vêm marcados como arquivados em texto. Sem isso, arquivar não teria volta: desarquivar existe e não haveria como achar quem desarquivar. O mecânico não recebe arquivado em consulta nenhuma, nem pedindo. | `[INVIOLÁVEL]` |
+| RN-02-013 | **Na busca e na lista**, só o dono pode incluir arquivados, e eles vêm marcados em texto. Sem isso, arquivar não teria volta: desarquivar existe e não haveria como achar quem desarquivar. O mecânico não recebe arquivado em busca nem em lista, nem pedindo. | `[INVIOLÁVEL]` |
+| RN-02-014 | **Cliente alcançado pelo identificador abre para qualquer papel, arquivado ou não**, marcado em texto, e o mecânico pode editá-lo (RN-02-010). Arquivar tira da rotina do balcão, não esconde do mecânico: quem chega à ficha pelo veículo que está no pátio precisa saber de quem é o carro. | comum |
 
 ## 5. Cenários
 
@@ -140,6 +141,12 @@ Cenário: o mecânico não recebe arquivado nem pedindo
   Dado um cliente arquivado
   Quando o mecânico procura incluindo arquivados
   Então o cliente arquivado não aparece
+
+Cenário: o mecânico abre a ficha do cliente arquivado do carro no pátio
+  Dado um veículo cujo cliente está arquivado
+  Quando o mecânico abre a ficha desse cliente pelo veículo
+  Então a ficha abre marcada como arquivada
+  E o mecânico consegue corrigir o telefone dela
 
 Cenário: não existe apagar cliente
   Dado um usuário com papel de dono
