@@ -187,10 +187,15 @@ beforeAll(async () => {
       email: EMAIL_DA_A,
       senha: SENHA_DA_A,
       idioma: 'ja',
+      papel: 'dono',
     })
   ).usuarioId;
   usuarioDaB = (
-    await cadastro.criar(contextoDa(OFICINA_B), { email: EMAIL_DA_B, senha: SENHA_DA_B })
+    await cadastro.criar(contextoDa(OFICINA_B), {
+      email: EMAIL_DA_B,
+      senha: SENHA_DA_B,
+      papel: 'dono',
+    })
   ).usuarioId;
 });
 
@@ -252,7 +257,7 @@ describe('Cadastro de usuário', () => {
         entidade: 'plataforma.usuario',
         acao: 'CRIAR',
         antes: null,
-        depois: { idioma: 'ja' },
+        depois: { idioma: 'ja', papel: 'dono' },
       },
     ]);
     const { rows: tudo } = await admin.query<{ linha: string }>(
@@ -279,7 +284,11 @@ describe('Cadastro de usuário', () => {
   test('senha curta é recusada antes de qualquer gravação', async () => {
     const antes = await totalDe('plataforma.usuario', OFICINA_A);
     const recusa = await cadastro
-      .criar(contextoDa(OFICINA_A), { email: 'mecanico@oficina-a.jp', senha: 'curta' })
+      .criar(contextoDa(OFICINA_A), {
+        email: 'mecanico@oficina-a.jp',
+        senha: 'curta',
+        papel: 'mecanico',
+      })
       .catch((erro: unknown) => erro);
     expect(recusa).toBeInstanceOf(ErroDeNegocio);
     expect((recusa as ErroDeNegocio).codigo).toBe('SEG_SENHA_CURTA');
@@ -502,7 +511,7 @@ describe('Nada revela que um email existe', () => {
   describe('email já usado em outra oficina', () => {
     const tentar = (empresaId: string, email: string): Promise<unknown> =>
       cadastro
-        .criar(contextoDa(empresaId), { email, senha: SENHA_DA_B })
+        .criar(contextoDa(empresaId), { email, senha: SENHA_DA_B, papel: 'mecanico' })
         .then(() => 'CADASTROU')
         .catch((erro: unknown) => erro);
 
@@ -555,7 +564,11 @@ describe('Nada revela que um email existe', () => {
 
     test('outro erro do banco não é confundido com email repetido', async () => {
       const recusa = await cadastro
-        .criar(contextoDa(randomUUID()), { email: 'novo@oficina-d.jp', senha: SENHA_DA_B })
+        .criar(contextoDa(randomUUID()), {
+          email: 'novo@oficina-d.jp',
+          senha: SENHA_DA_B,
+          papel: 'dono',
+        })
         .catch((erro: unknown) => erro);
       // Oficina que não existe: violação de chave estrangeira, não de unicidade.
       expect(recusa).toBeInstanceOf(Error);

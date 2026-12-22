@@ -553,6 +553,91 @@ describe('Migração 0001: schemas e privilégios', () => {
   });
 });
 
+describe('Migração 0003: papel do usuário (ADR-0020)', () => {
+  const OFICINA = '0a000000-0000-4000-8000-000000000003';
+  const POLITICA = `select policyname, permissive, roles::text, cmd, qual, with_check
+                      from pg_policies where schemaname = 'plataforma' and tablename = 'usuario'`;
+  const RLS = `select relrowsecurity, relforcerowsecurity from pg_class
+                where oid = 'plataforma.usuario'::regclass`;
+  const CONCESSOES = `select grantee::text, privilege_type::text
+                        from information_schema.role_table_grants
+                       where table_schema = 'plataforma' and table_name = 'usuario'
+                       order by 1, 2`;
+
+  let bancoAntigo: BancoDeTeste;
+  let antigo: Pool;
+
+  /** Só a 0001 e a 0002: o banco como estava antes desta sessão. */
+  function pastaAteA0002(): string {
+    const pasta = mkdtempSync(join(tmpdir(), 'oficina-migracoes-'));
+    for (const arquivo of ['0001_fundacao.sql', '0002_oficina_e_usuario.sql']) {
+      cpSync(join(pastaPadraoDeMigracoes(), arquivo), join(pasta, arquivo));
+    }
+    return pasta;
+  }
+
+  beforeAll(async () => {
+    bancoAntigo = await criarBancoDeTeste('oficina_teste_migracao_0003');
+    antigo = new Pool({ connectionString: bancoAntigo.url });
+  });
+
+  afterAll(async () => {
+    if (antigo !== undefined) await antigo.end();
+    if (bancoAntigo !== undefined) await bancoAntigo.derrubar();
+  });
+
+  test('o usuário que já existia vira dono, a coluna fica sem padrão e a RLS fica como estava', async () => {
+    expect(await aplicarMigracoes(antigo, { pasta: pastaAteA0002() })).toEqual([
+      '0001_fundacao.sql',
+      '0002_oficina_e_usuario.sql',
+    ]);
+    await antigo.query(
+      `insert into plataforma.empresa
+         (id, nome, imposto_pontos_base, imposto_modo, imposto_arredondamento, idioma_padrao,
+          shaken_janelas_dias)
+       values ($1, 'Oficina antiga', 1000, 'SOTOZEI', 'TRUNCAR', 'pt-BR', '{90,60,30}')`,
+      [OFICINA],
+    );
+    await antigo.query(
+      `insert into plataforma.usuario (empresa_id, email, senha_hash)
+       values ($1, 'antigo@oficina.jp', '$argon2id$resumo-de-ensaio')`,
+      [OFICINA],
+    );
+    const antes = {
+      politica: (await antigo.query(POLITICA)).rows,
+      rls: (await antigo.query(RLS)).rows,
+      concessoes: (await antigo.query(CONCESSOES)).rows,
+    };
+    expect(antes.politica).toHaveLength(1);
+    expect(antes.rls).toEqual([{ relrowsecurity: true, relforcerowsecurity: true }]);
+
+    expect(await aplicarMigracoes(antigo, opcoes)).toEqual(['0003_papel_do_usuario.sql']);
+
+    const { rows: usuarios } = await antigo.query('select email, papel from plataforma.usuario');
+    expect(usuarios).toEqual([{ email: 'antigo@oficina.jp', papel: 'dono' }]);
+    const { rows: coluna } = await antigo.query(
+      `select column_default, is_nullable from information_schema.columns
+        where table_schema = 'plataforma' and table_name = 'usuario' and column_name = 'papel'`,
+    );
+    expect(coluna).toEqual([{ column_default: null, is_nullable: 'NO' }]);
+    expect({
+      politica: (await antigo.query(POLITICA)).rows,
+      rls: (await antigo.query(RLS)).rows,
+      concessoes: (await antigo.query(CONCESSOES)).rows,
+    }).toEqual(antes);
+  });
+
+  test('depois da 0003, usuário novo sem papel declarado é recusado pelo banco', async () => {
+    await expect(
+      antigo.query(
+        `insert into plataforma.usuario (empresa_id, email, senha_hash)
+         values ($1, 'novo@oficina.jp', '$argon2id$resumo-de-ensaio')`,
+        [OFICINA],
+      ),
+    ).rejects.toThrow(/null value in column "papel"/);
+  });
+});
+
 describe('Resíduo no cluster', () => {
   test('nenhum papel descartável sobra depois dos testes', async () => {
     const { rows } = await pool.query('select rolname from pg_roles where rolname like $1', [

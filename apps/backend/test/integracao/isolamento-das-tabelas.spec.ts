@@ -62,7 +62,7 @@ const INSERCAO: Record<string, (empresaId: string) => [string, unknown[]] | 'SEM
     [empresaId],
   ],
   'plataforma.usuario': (empresaId) => [
-    `insert into plataforma.usuario (empresa_id, email, senha_hash) values ($1, $2, $3)`,
+    `insert into plataforma.usuario (empresa_id, email, senha_hash, papel) values ($1, $2, $3, 'mecanico')`,
     [empresaId, `novo-${randomUUID()}@oficina.jp`, HASH_DE_TESTE],
   ],
   'plataforma.auditoria': (empresaId) => [
@@ -133,9 +133,9 @@ beforeAll(async () => {
   await semearOficina(admin, { id: OFICINA_A, nome: 'Oficina A', idiomaPadrao: 'pt-BR' });
   await semearOficina(admin, { id: OFICINA_B, nome: 'Oficina B', idiomaPadrao: 'ja' });
   await admin.query(
-    `insert into plataforma.usuario (id, empresa_id, email, senha_hash, idioma) values
-       ($1, $2, 'dono@oficina-a.jp', $5, 'ja'),
-       ($3, $4, 'dono@oficina-b.jp', $5, null)`,
+    `insert into plataforma.usuario (id, empresa_id, email, senha_hash, idioma, papel) values
+       ($1, $2, 'dono@oficina-a.jp', $5, 'ja', 'dono'),
+       ($3, $4, 'dono@oficina-b.jp', $5, null, 'dono')`,
     [USUARIO_DA_A, OFICINA_A, USUARIO_DA_B, OFICINA_B, HASH_DE_TESTE],
   );
   await admin.query(
@@ -507,7 +507,7 @@ describe('Leitura de autenticação: o único uso global (USOS_GLOBAIS)', () => 
     const novoEmail = `novo-${email}`;
     await unidade.emTransacao(contextoDa(OFICINA_A), (c) =>
       c.query(
-        `insert into plataforma.usuario (empresa_id, email, senha_hash) values ($1, $2, $3)`,
+        `insert into plataforma.usuario (empresa_id, email, senha_hash, papel) values ($1, $2, $3, 'mecanico')`,
         [OFICINA_A, email, HASH_DE_TESTE],
       ),
     );
@@ -525,7 +525,7 @@ describe('Leitura de autenticação: o único uso global (USOS_GLOBAIS)', () => 
     await expect(
       unidade.emTransacao(contextoDa(OFICINA_A), async (c) => {
         await c.query(
-          `insert into plataforma.usuario (empresa_id, email, senha_hash) values ($1, $2, $3)`,
+          `insert into plataforma.usuario (empresa_id, email, senha_hash, papel) values ($1, $2, $3, 'mecanico')`,
           [OFICINA_A, fantasma, HASH_DE_TESTE],
         );
         throw new Error('desistiu');
@@ -538,7 +538,7 @@ describe('Leitura de autenticação: o único uso global (USOS_GLOBAIS)', () => 
     await expect(
       unidade.emTransacao(contextoDa(OFICINA_B), (c) =>
         c.query(
-          `insert into plataforma.usuario (empresa_id, email, senha_hash) values ($1, $2, $3)`,
+          `insert into plataforma.usuario (empresa_id, email, senha_hash, papel) values ($1, $2, $3, 'mecanico')`,
           [OFICINA_B, 'dono@oficina-a.jp', HASH_DE_TESTE],
         ),
       ),
@@ -675,7 +675,7 @@ describe('Parâmetros da oficina: dinheiro inteiro, fuso fixo e domínios fechad
   });
 
   test('dado de oficina sem inquilino, ou de inquilino inexistente, não é gravado', async () => {
-    const inserirUsuario = `insert into plataforma.usuario (empresa_id, email, senha_hash) values ($1, 'x@y.jp', $2)`;
+    const inserirUsuario = `insert into plataforma.usuario (empresa_id, email, senha_hash, papel) values ($1, 'x@y.jp', $2, 'dono')`;
     await expect(admin.query(inserirUsuario, [null, HASH_DE_TESTE])).rejects.toThrow(
       /null value in column "empresa_id"/,
     );

@@ -10,6 +10,9 @@ import type { Acesso } from './token';
 
 export const META_ACESSO = 'oficina:acesso';
 
+/** Papel do usuário dentro da oficina (ADR-0020). Os mesmos valores da coluna plataforma.usuario.papel. */
+export type Papel = 'dono' | 'mecanico';
+
 export type DeclaracaoDeAcesso =
   { readonly tipo: 'AUTENTICADA' } | { readonly tipo: 'PUBLICA'; readonly motivo: string };
 

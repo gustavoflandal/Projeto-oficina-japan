@@ -5,6 +5,10 @@
  * demais é a tela de usuários, que ainda não existe. Este arquivo existe agora porque o erro de
  * email repetido precisa de um dono.
  *
+ * ADR-0020: todo usuário tem papel, dono ou mecânico, e quem cadastra é obrigado a declará-lo —
+ * a coluna não tem valor padrão. O primeiro usuário de uma oficina nasce dono, qualquer que seja
+ * o papel pedido: sem isso a oficina poderia nascer sem ninguém que possa administrá-la.
+ *
  * O email é único no sistema inteiro. Cadastrar na oficina B um email da oficina A bate na
  * restrição de unicidade, e a mensagem do banco diz qual email e qual restrição. Daqui sai um
  * erro só, igual para email repetido na própria oficina e em outra, sem o texto do banco.
@@ -24,11 +28,14 @@ import { Inject, Injectable } from '@nestjs/common';
 import type { Idioma } from '../banco/leitura-de-autenticacao';
 import { ContextoDeEmpresa, UnidadeDeTrabalho } from '../banco/unidade-de-trabalho';
 import { ErroDeNegocio } from '../comum/erro';
+import type { Papel } from './declaracoes';
 import { gerarResumoDaSenha, TAMANHO_MINIMO_DA_SENHA } from './senha';
 
 export interface NovoUsuario {
   readonly email: string;
   readonly senha: string;
+  /** Obrigatório, sem padrão. No primeiro usuário da oficina é ignorado: ele nasce dono. */
+  readonly papel: Papel;
   /** Ausente: herda o idioma padrão da oficina. */
   readonly idioma?: Idioma;
 }
@@ -60,10 +67,29 @@ export class CadastroDeUsuario {
     const idioma = novo.idioma ?? null;
     try {
       return await this.unidade.emTransacao(contexto, async (cliente, transacao) => {
+        // Fila por oficina: dois cadastros que se cruzam numa oficina vazia não enxergam o usuário
+        // ainda não confirmado um do outro, e os dois nasceriam donos. A trava na linha da oficina
+        // faz o segundo esperar o COMMIT do primeiro e só então conferir. NO KEY UPDATE, e não
+        // UPDATE: não segura quem só referencia a oficina por chave estrangeira.
+        // Oficina que não existe não trava nada; o insert abaixo falha na chave estrangeira.
+        await cliente.query(`select 1 from plataforma.empresa where id = $1 for no key update`, [
+          transacao.empresaId,
+        ]);
+        // Na mesma transação do cadastro, e como texto, sem nome de instrução preparada
+        // (proibição 13 do DOC-00 §7): instrução nomeada guarda o plano na conexão e, reexecutada
+        // sem contexto de oficina, pode devolver zero linhas sem erro — e zero linhas, aqui, é
+        // "esta oficina não tem usuário": todo mundo nasceria dono.
+        const { rows: existentes } = await cliente.query<{ ha_usuario: boolean }>(
+          `select exists (
+             select 1 from plataforma.usuario where empresa_id = $1
+           ) as ha_usuario`,
+          [transacao.empresaId],
+        );
+        const papel: Papel = existentes[0]!.ha_usuario ? novo.papel : 'dono';
         const { rows } = await cliente.query<{ id: string }>(
-          `insert into plataforma.usuario (empresa_id, email, senha_hash, idioma)
-           values ($1, $2, $3, $4) returning id`,
-          [transacao.empresaId, novo.email.trim().toLowerCase(), resumo, idioma],
+          `insert into plataforma.usuario (empresa_id, email, senha_hash, idioma, papel)
+           values ($1, $2, $3, $4, $5) returning id`,
+          [transacao.empresaId, novo.email.trim().toLowerCase(), resumo, idioma, papel],
         );
         const usuarioId = rows[0]!.id;
         // A auditoria é só de inclusão e não se apaga: não leva email, senha nem resumo.
@@ -72,7 +98,8 @@ export class CadastroDeUsuario {
           entidadeId: usuarioId,
           acao: 'CRIAR',
           requisito: 'RG-001',
-          depois: { idioma },
+          // O papel gravado, não o pedido: é o que vale dali em diante.
+          depois: { idioma, papel },
         });
         return { usuarioId };
       });
