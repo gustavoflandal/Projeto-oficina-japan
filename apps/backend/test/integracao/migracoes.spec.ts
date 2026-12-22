@@ -949,6 +949,40 @@ describe('Migrações reais sobre banco que já tem oficina, usuário, auditoria
     expect(await aplicarMigracoes(comoDonoComum, opcoes)).toEqual([]);
   });
 
+  /**
+   * Migração 0005: piso do telefone normalizado, posto sobre tabela JÁ povoada e com FORCE. O teste
+   * acima já a aplicou, como dono comum, sobre um cliente com telefone: a conferência das linhas
+   * existentes não passa pela política de RLS.
+   */
+  test('a 0005 pôs o piso do telefone sobre o cliente já gravado, e ele continua lá', async () => {
+    const { rows } = await comDado.query(
+      `select conname, convalidated from pg_constraint
+        where conrelid = 'oficina.cliente'::regclass
+          and conname = 'cliente_telefone_normalizado_preenchido'`,
+    );
+    expect(rows).toEqual([
+      { conname: 'cliente_telefone_normalizado_preenchido', convalidated: true },
+    ]);
+    const gravado = await comDado.query(
+      'select telefone, telefone_normalizado from oficina.cliente where id = $1',
+      [CLIENTE],
+    );
+    expect(gravado.rows).toEqual([
+      { telefone: '090-1234-5678', telefone_normalizado: '09012345678' },
+    ]);
+    await expect(
+      comDado.query(
+        `insert into oficina.cliente (empresa_id, nome, nome_normalizado, telefone,
+                                      telefone_normalizado)
+         values ($1, 'Torto', 'TORTO', 'ー', '')`,
+        [OFICINA],
+      ),
+    ).rejects.toMatchObject({
+      code: '23514',
+      constraint: 'cliente_telefone_normalizado_preenchido',
+    });
+  });
+
   test('a restrição do ID de requisito foi trocada sobre a auditoria já gravada: a linha antiga fica e a regra de módulo entra', async () => {
     const { rows } = await comDado.query(
       `insert into plataforma.auditoria
@@ -964,6 +998,82 @@ describe('Migrações reais sobre banco que já tem oficina, usuário, auditoria
       [USUARIO],
     );
     expect(antigas.rows).toEqual([{ requisito: 'RG-001' }]);
+  });
+});
+
+/**
+ * Migração 0005 sobre banco que tem telefone gravado com forma normalizada vazia — o que a 0004
+ * deixava entrar. A migração FALHA, e não passa por cima: a validação da restrição lê as linhas
+ * por fora da política de RLS, então o dono comum, sem contexto, enxerga a linha que viola. O
+ * contrário — restrição dada por validada sem ter visto a linha — é o defeito medido na CAD-1 com
+ * a chave estrangeira (LACUNA-021); aqui é conferido que não acontece com CHECK.
+ */
+describe('Migração 0005 sobre telefone gravado com forma normalizada vazia', () => {
+  const OFICINA = '0c000000-0000-4000-8000-000000000001';
+  const BANCO = 'oficina_teste_migracoes_piso_do_telefone';
+  const DONO_COMUM = `${PREFIXO_DE_PAPEL_DESCARTAVEL}dono_migracoes_piso`;
+  let bancoDoPiso: BancoDeTeste;
+  let porFora: Pool;
+  let comoDonoComum: Pool;
+
+  beforeAll(async () => {
+    bancoDoPiso = await criarBancoDeTeste(BANCO);
+    porFora = new Pool({ connectionString: bancoDoPiso.url });
+    await porFora.query(`drop role if exists ${DONO_COMUM}`);
+    await porFora.query(
+      `create role ${DONO_COMUM} nologin nosuperuser nobypassrls nocreatedb nocreaterole`,
+    );
+    await porFora.query(`alter database ${BANCO} owner to ${DONO_COMUM}`);
+    comoDonoComum = new Pool({
+      connectionString: bancoDoPiso.url,
+      options: `-c role=${DONO_COMUM}`,
+    });
+  });
+
+  afterAll(async () => {
+    if (comoDonoComum !== undefined) await comoDonoComum.end();
+    if (porFora !== undefined) await porFora.end();
+    if (bancoDoPiso !== undefined) await bancoDoPiso.derrubar();
+    await pool.query(`drop role if exists ${DONO_COMUM}`);
+  });
+
+  test('a linha que viola derruba a migração; corrigida a linha, a migração entra', async () => {
+    const opcoesDoPiso = { pasta: pastaPadraoDeMigracoes() };
+    await aplicarMigracoes(comoDonoComum, { pasta: pastaAte('0004') });
+    await porFora.query(
+      `insert into plataforma.empresa
+         (id, nome, taxa_hora_iene, imposto_pontos_base, imposto_modo, imposto_arredondamento,
+          idioma_padrao, shaken_janelas_dias)
+       values ($1, 'Oficina com telefone torto', 8800, 1000, 'SOTOZEI', 'TRUNCAR', 'pt-BR',
+               '{90,60,30}')`,
+      [OFICINA],
+    );
+    const { rows } = await porFora.query<{ id: string }>(
+      `insert into oficina.cliente (empresa_id, nome, nome_normalizado, telefone,
+                                    telefone_normalizado)
+       values ($1, 'Torto', 'TORTO', 'ー', '') returning id`,
+      [OFICINA],
+    );
+    await expect(aplicarMigracoes(comoDonoComum, opcoesDoPiso)).rejects.toThrow(
+      /cliente_telefone_normalizado_preenchido/,
+    );
+    // Nada ficou pela metade: a restrição não existe, e a 0005 não consta como aplicada.
+    const semPiso = await porFora.query(
+      `select 1 from pg_constraint where conname = 'cliente_telefone_normalizado_preenchido'`,
+    );
+    expect(semPiso.rowCount).toBe(0);
+    // O conserto é do dado, e depois dele a mesma migração entra.
+    await porFora.query(
+      `update oficina.cliente set telefone = null, telefone_normalizado = null where id = $1`,
+      [rows[0]!.id],
+    );
+    await aplicarMigracoes(comoDonoComum, opcoesDoPiso);
+    const comPiso = await porFora.query(
+      `select convalidated from pg_constraint
+        where conname = 'cliente_telefone_normalizado_preenchido'`,
+    );
+    expect(comPiso.rows).toEqual([{ convalidated: true }]);
+    expect(await aplicarMigracoes(comoDonoComum, opcoesDoPiso)).toEqual([]);
   });
 });
 

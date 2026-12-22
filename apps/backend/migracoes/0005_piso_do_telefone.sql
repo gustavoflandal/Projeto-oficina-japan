@@ -1,0 +1,23 @@
+-- CAD-1 — Piso do telefone normalizado do cliente (RN-02-006).
+--
+-- A migração 0004 pôs piso na forma normalizada do nome, da leitura e da placa, e deixou o
+-- telefone de fora. A RN-02-006 recusa telefone cuja forma normalizada fica vazia — valor só de
+-- separadores ("ー", "-", "()"), que não disca e não se procura —, e até aqui só a aplicação
+-- segurava isso. O banco prende o que a aplicação pode esquecer: linha gravada por fora da rota,
+-- por importador ou por defeito futuro, com telefone_normalizado vazio casaria com "igual a vazio"
+-- no aviso de duplicata e com "contém vazio" na busca.
+--
+-- Telefone não informado continua nulo, com a forma normalizada nula, e passa: a restrição
+-- cliente_telefone_com_forma_normalizada, da 0004, cuida do par.
+--
+-- A 0004 não se edita: o migrador recusa migração aplicada que mudou de conteúdo.
+--
+-- A tabela pode já ter linha. A conferência das linhas existentes por uma restrição CHECK não
+-- passa pela política de RLS: funciona para o dono do banco, sem superusuário e sem contexto de
+-- oficina, e enxerga TODAS as linhas — diferente da chave estrangeira (LACUNA-021). Se houver
+-- linha com forma normalizada vazia, esta migração FALHA, de propósito: não há valor certo para
+-- pôr no lugar sem perguntar a quem é dono do dado, e a migração não lê nem altera linha de
+-- oficina. O conserto é do dado, por procedimento com contexto de oficina, e depois a migração
+-- entra. O teste de migrações mede as duas coisas, com dono comum sobre banco povoado.
+alter table oficina.cliente
+  add constraint cliente_telefone_normalizado_preenchido check (telefone_normalizado <> '');
