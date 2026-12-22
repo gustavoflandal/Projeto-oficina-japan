@@ -3,7 +3,9 @@
  *
  * RG-016 e ADR-0020: toda rota declara o papel que exige.
  * - Cadastrar, editar, listar, abrir e conferir duplicata: `@Autenticada()`, sem papel específico.
- *   É de propósito — o mecânico cadastra e edita cliente (RN-02-010).
+ *   É de propósito — o mecânico cadastra e edita cliente (RN-02-010). Nessas rotas, o que depende
+ *   de papel — receber cliente arquivado (RN-02-013 [INVIOLÁVEL]) — é decidido no serviço, que lê o
+ *   papel no banco; a rota só repassa o pedido.
  * - Arquivar e desarquivar: `@Autenticada('dono')` (RN-02-009 [INVIOLÁVEL]).
  *
  * A declaração é presa à função exata do método. Decorador que embrulhe o método tem de ficar
@@ -34,8 +36,8 @@ import { z } from 'zod';
 import type { ContextoDeEmpresa } from '../banco/unidade-de-trabalho';
 import { ehJson } from '../comum/corpo-json';
 import { Autenticada, Contexto } from '../seguranca/declaracoes';
-import type { ClienteDaLista, FichaDoCliente } from './cliente.repositorio';
-import { ClienteService, EntradaDeCliente } from './cliente.service';
+import type { FichaDoCliente } from './cliente.repositorio';
+import { ClienteService, ListaDeClientes } from './cliente.service';
 
 /**
  * A forma do corpo, e só a forma. Obrigatoriedade, tamanho e escrita são do serviço, que responde
@@ -49,14 +51,20 @@ const corpoDoCliente = z.strictObject({
   observacao: opcional,
 });
 
-function lerCorpo(requisicao: Request, corpo: unknown): EntradaDeCliente {
-  // ADR-0021: escrita só em JSON, conferido antes de olhar o corpo.
+/** O que está sendo digitado no cadastro, para o aviso de duplicata. Estrito também. */
+const corpoDoAviso = z.strictObject({ nome: opcional, leitura: opcional, telefone: opcional });
+
+function lerCorpo<T>(esquema: z.ZodType<T>, requisicao: Request, corpo: unknown): T {
+  // ADR-0021: corpo só em JSON, conferido antes de olhar o corpo.
   if (!ehJson(requisicao)) throw new UnsupportedMediaTypeException();
-  const lido = corpoDoCliente.safeParse(corpo);
+  const lido = esquema.safeParse(corpo);
   // Sem detalhe do zod: ele repete o valor recebido, e o valor é dado pessoal.
   if (!lido.success) throw new BadRequestException();
   return lido.data;
 }
+
+/** O único valor que pede arquivados na lista. Qualquer outro é recusado, e não adivinhado. */
+const INCLUIR = 'incluir';
 
 /**
  * Um parâmetro de consulta: texto, ou ausente. Repetido (`?busca=a&busca=b`) ou em forma de objeto
@@ -80,36 +88,47 @@ export class ClienteController {
     @Contexto() contexto: ContextoDeEmpresa,
     @Body() corpo: unknown,
   ): Promise<FichaDoCliente> {
-    return this.clientes.criar(contexto, lerCorpo(requisicao, corpo));
-  }
-
-  /** `?busca=` procura por nome, leitura e telefone. Sem ela, ou vazia, a lista inteira. */
-  @Get()
-  @Autenticada()
-  async listar(
-    @Contexto() contexto: ContextoDeEmpresa,
-    @Query() consulta: Record<string, unknown>,
-  ): Promise<{ clientes: ClienteDaLista[] }> {
-    return { clientes: await this.clientes.listar(contexto, lerTermo(consulta, 'busca')) };
+    return this.clientes.criar(contexto, lerCorpo(corpoDoCliente, requisicao, corpo));
   }
 
   /**
-   * O aviso de duplicata do cadastro (RN-02-011): `?nome=`, `?leitura=`, `?telefone=`, com o que
-   * está sendo digitado. Declarada antes de `:id`, para a trilha não ser lida como identificador.
+   * `?busca=` procura por nome, leitura e telefone. Sem ela, ou vazia, a lista inteira, até o teto
+   * (RN-02-012).
+   *
+   * `?arquivados=incluir` PEDE os arquivados junto (RN-02-013 [INVIOLÁVEL]). É pedido, não
+   * permissão: o serviço só atende se o papel lido no banco for dono. Para o mecânico o parâmetro
+   * não muda nada — a rota é a mesma e a resposta é a de quem não pediu.
    */
-  @Get('parecidos')
+  @Get()
   @Autenticada()
-  async parecidos(
+  listar(
     @Contexto() contexto: ContextoDeEmpresa,
     @Query() consulta: Record<string, unknown>,
-  ): Promise<{ clientes: ClienteDaLista[] }> {
-    return {
-      clientes: await this.clientes.parecidos(contexto, {
-        nome: lerTermo(consulta, 'nome'),
-        leitura: lerTermo(consulta, 'leitura'),
-        telefone: lerTermo(consulta, 'telefone'),
-      }),
-    };
+  ): Promise<ListaDeClientes> {
+    const arquivados = lerTermo(consulta, 'arquivados');
+    if (arquivados !== undefined && arquivados !== INCLUIR) throw new BadRequestException();
+    return this.clientes.listar(contexto, lerTermo(consulta, 'busca'), arquivados === INCLUIR);
+  }
+
+  /**
+   * O aviso de duplicata do cadastro (RN-02-011), com o que está sendo digitado. É leitura, e é
+   * POST: nome, leitura e telefone vão no CORPO, nunca na trilha — dado pessoal em endereço fica em
+   * registro de proxy (DOC-02 §6, LACUNA-001). O que vier na trilha não é lido. Não grava nada.
+   */
+  @Post('parecidos')
+  @HttpCode(200)
+  @Autenticada()
+  parecidos(
+    @Req() requisicao: Request,
+    @Contexto() contexto: ContextoDeEmpresa,
+    @Body() corpo: unknown,
+  ): Promise<ListaDeClientes> {
+    const digitado = lerCorpo(corpoDoAviso, requisicao, corpo);
+    return this.clientes.parecidos(contexto, {
+      nome: digitado.nome ?? undefined,
+      leitura: digitado.leitura ?? undefined,
+      telefone: digitado.telefone ?? undefined,
+    });
   }
 
   @Get(':id')
@@ -126,7 +145,7 @@ export class ClienteController {
     @Param('id') id: string,
     @Body() corpo: unknown,
   ): Promise<FichaDoCliente> {
-    return this.clientes.editar(contexto, id, lerCorpo(requisicao, corpo));
+    return this.clientes.editar(contexto, id, lerCorpo(corpoDoCliente, requisicao, corpo));
   }
 
   /** RN-02-009 [INVIOLÁVEL]: só o dono. O corpo não é lido. */

@@ -26,6 +26,7 @@ import { AplicacaoModule } from '../../src/aplicacao.module';
 import { montarAplicacao } from '../../src/aplicacao';
 import { UnidadeDeTrabalho } from '../../src/banco/unidade-de-trabalho';
 import { ClienteRepositorio } from '../../src/cadastro/cliente.repositorio';
+import { ClienteService } from '../../src/cadastro/cliente.service';
 import {
   normalizarTelefone,
   normalizarTexto,
@@ -114,6 +115,11 @@ interface Item {
   leitura: string | null;
   telefone: string | null;
   veiculos: number;
+  arquivado: boolean;
+}
+interface Lista {
+  clientes: Item[];
+  cortada: boolean;
 }
 
 /** Cadastra pela rota e exige o 201: semeadura que falha calada estragaria o cenário seguinte. */
@@ -123,23 +129,31 @@ async function cadastrar(sessao: string, corpo: Corpo): Promise<Ficha> {
   return resposta.body as Ficha;
 }
 
-async function listar(sessao: string, busca?: string): Promise<Item[]> {
-  const resposta = await chamar(
-    'get',
-    '/clientes',
-    sessao,
-    busca === undefined ? {} : { consulta: { busca } },
-  );
+/** A resposta inteira da lista. `consulta` vai como está, para o teste mandar o que quiser. */
+async function pedirLista(sessao: string, consulta: Record<string, string> = {}): Promise<Lista> {
+  const resposta = await chamar('get', '/clientes', sessao, { consulta });
   expect(resposta.status, JSON.stringify(resposta.body)).toBe(200);
-  expect(Object.keys(resposta.body as object)).toEqual(['clientes']);
-  return (resposta.body as { clientes: Item[] }).clientes;
+  expect(Object.keys(resposta.body as object).sort()).toEqual(['clientes', 'cortada']);
+  return resposta.body as Lista;
 }
 
+async function listar(sessao: string, busca?: string): Promise<Item[]> {
+  return (await pedirLista(sessao, busca === undefined ? {} : { busca })).clientes;
+}
+
+/** A lista como o dono a pede quando quer ver também os arquivados (RN-02-013). */
+async function listarComArquivados(sessao: string, busca?: string): Promise<Item[]> {
+  const consulta: Record<string, string> = { arquivados: 'incluir' };
+  if (busca !== undefined) consulta.busca = busca;
+  return (await pedirLista(sessao, consulta)).clientes;
+}
+
+/** O aviso de duplicata: o digitado vai no CORPO, nunca na trilha (DOC-02 §6). */
 async function parecidos(sessao: string, digitado: Record<string, string>): Promise<Item[]> {
-  const resposta = await chamar('get', '/clientes/parecidos', sessao, { consulta: digitado });
+  const resposta = await chamar('post', '/clientes/parecidos', sessao, { corpo: digitado });
   expect(resposta.status, JSON.stringify(resposta.body)).toBe(200);
-  expect(Object.keys(resposta.body as object)).toEqual(['clientes']);
-  return (resposta.body as { clientes: Item[] }).clientes;
+  expect(Object.keys(resposta.body as object).sort()).toEqual(['clientes', 'cortada']);
+  return (resposta.body as Lista).clientes;
 }
 
 const nomes = (clientes: readonly { nome: string }[]): string[] => clientes.map((c) => c.nome);
@@ -177,6 +191,20 @@ async function veiculoSemeado(
     [empresaId, clienteId, placa, opcoes.arquivado ?? false],
   );
   return rows[0]!.id;
+}
+
+/** Clientes em massa, por fora: 250 cadastros pela rota só gastariam tempo. */
+async function clientesSemeados(
+  empresaId: string,
+  quantos: number,
+  prefixo = 'Cliente',
+): Promise<void> {
+  await admin.query(
+    `insert into oficina.cliente (empresa_id, nome, nome_normalizado)
+     select $1, $3 || ' ' || lpad(n::text, 4, '0'), upper($3) || lpad(n::text, 4, '0')
+       from generate_series(1, $2::int) as n`,
+    [empresaId, quantos, prefixo],
+  );
 }
 
 async function auditoriaDe(entidadeId: string): Promise<Record<string, unknown>[]> {
@@ -453,12 +481,74 @@ describe('DOC-02 §5 — cenários', () => {
         leitura: null,
         telefone: '090-1234-5678',
         veiculos: 0,
+        arquivado: false,
       },
     ]);
     // E o cadastro continua possível.
     const outro = await cadastrar(oficina.dono, { nome: 'Gustavo S.', telefone: '090 1234 5678' });
     expect(outro.id).not.toBe(existente.id);
     expect(await contarClientes(oficina.id)).toBe(2);
+  });
+
+  // RN-02-006
+  test('recusar telefone que é só separador', async () => {
+    const oficina = await oficinaNova();
+    const resposta = await chamar('post', '/clientes', oficina.dono, {
+      corpo: { nome: 'Gustavo Silva', telefone: 'ー' },
+    });
+    expect(resposta.status).toBe(422);
+    expect(resposta.body).toEqual(erro('CLI_TELEFONE_SO_SEPARADOR', 'telefone'));
+    expect(requisitoDaRecusa((resposta.body as { correlacao: string }).correlacao)).toBe(
+      'RN-02-006',
+    );
+    expect(await contarClientes(oficina.id)).toBe(0);
+  });
+
+  // RN-02-012
+  test('a lista corta em 200 e avisa', async () => {
+    const oficina = await oficinaNova();
+    await clientesSemeados(oficina.id, 250);
+    expect(await contarClientes(oficina.id)).toBe(250);
+    const lista = await pedirLista(oficina.dono);
+    expect(lista.clientes).toHaveLength(200);
+    expect(lista.cortada).toBe(true);
+  });
+
+  // RN-02-013 [INVIOLÁVEL]
+  test('o dono acha cliente arquivado para desarquivar', async () => {
+    const oficina = await oficinaNova();
+    const cliente = await cadastrar(oficina.dono, { nome: 'Gustavo Silva' });
+    await cadastrar(oficina.dono, { nome: 'Bruno Souza' });
+    await arquivar(oficina.dono, cliente.id);
+    const achados = await listarComArquivados(oficina.dono, 'silva');
+    // Aparece marcado: é com este campo que a tela escreve "arquivado" (RG-011).
+    expect(achados).toEqual([
+      {
+        id: cliente.id,
+        nome: 'Gustavo Silva',
+        leitura: null,
+        telefone: null,
+        veiculos: 0,
+        arquivado: true,
+      },
+    ]);
+    // E o dono consegue desarquivá-lo, com o identificador que a busca devolveu.
+    const resposta = await chamar('post', `/clientes/${achados[0]!.id}/desarquivar`, oficina.dono);
+    expect(resposta.status).toBe(200);
+    expect((await linhaDe(cliente.id)).arquivado).toBe(false);
+    expect(nomes(await listar(oficina.dono, 'silva'))).toEqual(['Gustavo Silva']);
+  });
+
+  // RN-02-013 [INVIOLÁVEL]
+  test('o mecânico não recebe arquivado nem pedindo', async () => {
+    const oficina = await oficinaNova();
+    const cliente = await cadastrar(oficina.dono, { nome: 'Gustavo Silva' });
+    await cadastrar(oficina.dono, { nome: 'Bruno Souza' });
+    await arquivar(oficina.dono, cliente.id);
+    expect(nomes(await listarComArquivados(oficina.mecanico))).toEqual(['Bruno Souza']);
+    expect(await listarComArquivados(oficina.mecanico, 'silva')).toEqual([]);
+    // A premissa: o mesmo pedido, feito pelo dono, traz o arquivado.
+    expect(nomes(await listarComArquivados(oficina.dono, 'silva'))).toEqual(['Gustavo Silva']);
   });
 
   // RN-02-007 [INVIOLÁVEL]
@@ -569,12 +659,18 @@ describe('DOC-02 §5 — cenários', () => {
       );
       // As consultas do próprio repositório, fora da unidade de trabalho: falham, não devolvem
       // zero linhas. Cada uma nesta mesma conexão, que continua sem contexto.
-      await expect(repositorio.listar(reaproveitada, oficina.id, {})).rejects.toThrow(/uuid/);
+      const SO_ATIVOS = { incluirArquivados: false, limite: 10 };
+      await expect(repositorio.listar(reaproveitada, oficina.id, {}, SO_ATIVOS)).rejects.toThrow(
+        /uuid/,
+      );
       await expect(
-        repositorio.listar(reaproveitada, oficina.id, { texto: 'GUSTAVO' }),
+        repositorio.listar(reaproveitada, oficina.id, {}, { incluirArquivados: true, limite: 10 }),
       ).rejects.toThrow(/uuid/);
       await expect(
-        repositorio.parecidos(reaproveitada, oficina.id, { nome: 'GUSTAVOSILVA' }),
+        repositorio.listar(reaproveitada, oficina.id, { texto: 'GUSTAVO' }, SO_ATIVOS),
+      ).rejects.toThrow(/uuid/);
+      await expect(
+        repositorio.parecidos(reaproveitada, oficina.id, { nome: 'GUSTAVOSILVA' }, 10),
       ).rejects.toThrow(/uuid/);
       await expect(repositorio.buscar(reaproveitada, oficina.id, randomUUID())).rejects.toThrow(
         /uuid/,
@@ -716,8 +812,13 @@ describe('Busca: curinga é caractere comum', () => {
       expect(resposta.status, cru).toBe(400);
       expect(JSON.parse(resposta.corpo), cru).toEqual(DADO_INVALIDO);
     }
-    const aviso = await pedidoCru('/clientes/parecidos?nome=%00', oficina.dono);
-    expect(aviso.status).toBe(400);
+    for (const campo of ['nome', 'leitura', 'telefone']) {
+      const aviso = await chamar('post', '/clientes/parecidos', oficina.dono, {
+        corpo: { [campo]: 'a\u0000b' },
+      });
+      expect(aviso.status, campo).toBe(400);
+      expect(aviso.body, campo).toEqual(DADO_INVALIDO);
+    }
   });
 
   test('busca repetida ou em forma de objeto é recusada, e não lida pela metade', async () => {
@@ -725,8 +826,8 @@ describe('Busca: curinga é caractere comum', () => {
       const resposta = await pedidoCru(`/clientes?${cru}`, oficina.dono);
       expect(resposta.status, cru).toBe(400);
     }
-    for (const cru of ['nome=a&nome=b', 'telefone%5Bx%5D=1', 'leitura%5B%5D=%E3%82%A2']) {
-      const resposta = await pedidoCru(`/clientes/parecidos?${cru}`, oficina.dono);
+    for (const cru of ['arquivados=incluir&arquivados=incluir', 'arquivados%5B%5D=incluir']) {
+      const resposta = await pedidoCru(`/clientes?${cru}`, oficina.dono);
       expect(resposta.status, cru).toBe(400);
     }
   });
@@ -749,8 +850,13 @@ describe('Busca: termo que normaliza para vazio (RN-02-004a)', () => {
       telefone: '(080) 1',
     });
     await cadastrar(oficina.dono, { nome: 'Sem Telefone' });
-    // Telefone só de separador: aceito como digitado, e a forma normalizada dele é vazia.
-    await cadastrar(oficina.dono, { nome: 'Telefone Torto', telefone: 'ー' });
+    // Telefone só de separador a rota recusa (RN-02-006), mas o banco não tem piso para ele: uma
+    // linha assim, vinda por fora, não pode casar com termo vazio.
+    await admin.query(
+      `insert into oficina.cliente (empresa_id, nome, nome_normalizado, telefone, telefone_normalizado)
+       values ($1, 'Telefone Torto', 'TELEFONETORTO', 'ー', '')`,
+      [oficina.id],
+    );
     semBusca = await listar(oficina.dono);
     expect(semBusca).toHaveLength(4);
   });
@@ -819,13 +925,15 @@ describe('Busca: termo que normaliza para vazio (RN-02-004a)', () => {
     } as const;
     for (const filtro of [{ texto: '' }, { telefone: '' }, { texto: 'A', telefone: '' }]) {
       await expect(
-        unidade.emTransacao(contexto, (conexao) => repositorio.listar(conexao, oficina.id, filtro)),
+        unidade.emTransacao(contexto, (conexao) =>
+          repositorio.listar(conexao, oficina.id, filtro, { incluirArquivados: false, limite: 10 }),
+        ),
       ).rejects.toThrow(/termo vazio/);
     }
     for (const digitado of [{ nome: '' }, { leitura: '' }, { telefone: '' }]) {
       await expect(
         unidade.emTransacao(contexto, (conexao) =>
-          repositorio.parecidos(conexao, oficina.id, digitado),
+          repositorio.parecidos(conexao, oficina.id, digitado, 10),
         ),
       ).rejects.toThrow(/termo vazio/);
     }
@@ -895,6 +1003,7 @@ describe('Busca por nome, leitura e telefone', () => {
       leitura: null,
       telefone: '０８０ー１１１１ー２２２２',
       veiculos: 0,
+      arquivado: false,
     });
   });
 
@@ -1035,6 +1144,7 @@ describe('Arquivado não reaparece pela porta dos fundos (RN-02-008)', () => {
         leitura: null,
         telefone: '080-1111-2222',
         veiculos: 2,
+        arquivado: false,
       },
     ]);
     const ficha = await chamar('get', `/clientes/${ativo.id}`, oficina.dono);
@@ -1062,8 +1172,8 @@ describe('Arquivado não reaparece pela porta dos fundos (RN-02-008)', () => {
     expect(await listar(oficina.dono)).toMatchObject([{ id: ativo.id, veiculos: 2 }]);
   });
 
-  test('a ficha do arquivado continua abrindo pelo identificador, e diz que está arquivado', async () => {
-    const resposta = await chamar('get', `/clientes/${arquivado.id}`, oficina.mecanico);
+  test('para o dono, a ficha do arquivado continua abrindo pelo identificador, e diz que está arquivado', async () => {
+    const resposta = await chamar('get', `/clientes/${arquivado.id}`, oficina.dono);
     expect(resposta.status).toBe(200);
     expect(resposta.body).toEqual({
       id: arquivado.id,
@@ -1076,8 +1186,8 @@ describe('Arquivado não reaparece pela porta dos fundos (RN-02-008)', () => {
     });
   });
 
-  test('editar o arquivado não o traz de volta', async () => {
-    const resposta = await chamar('patch', `/clientes/${arquivado.id}`, oficina.mecanico, {
+  test('o dono edita o arquivado, e isso não o traz de volta', async () => {
+    const resposta = await chamar('patch', `/clientes/${arquivado.id}`, oficina.dono, {
       corpo: { observacao: 'ligou perguntando do carro' },
     });
     expect(resposta.status).toBe(200);
@@ -1117,6 +1227,377 @@ describe('Arquivado não reaparece pela porta dos fundos (RN-02-008)', () => {
 });
 
 // ---------------------------------------------------------------------------
+// O dono inclui arquivados; o mecânico, nunca (RN-02-013 [INVIOLÁVEL])
+// ---------------------------------------------------------------------------
+
+describe('Arquivados só para o dono (RN-02-013)', () => {
+  let oficina: Oficina;
+  let arquivado: Ficha;
+
+  beforeAll(async () => {
+    oficina = await oficinaNova();
+    arquivado = await cadastrar(oficina.dono, {
+      nome: '山田太郎',
+      leitura: 'ヤマダタロウ',
+      telefone: '090-1234-5678',
+      observacao: 'cliente antigo',
+    });
+    await cadastrar(oficina.dono, { nome: 'Gustavo Silva', leitura: 'グスタボ' });
+    await cadastrar(oficina.dono, { nome: '渡辺', leitura: 'ワタナベ' });
+    await arquivar(oficina.dono, arquivado.id);
+  });
+
+  test('o dono, pedindo, recebe ativos e arquivados na ordem da lista, cada um com a marca', async () => {
+    const lista = await listarComArquivados(oficina.dono);
+    expect(lista.map((c) => [c.nome, c.arquivado])).toEqual([
+      ['Gustavo Silva', false],
+      ['山田太郎', true],
+      ['渡辺', false],
+    ]);
+  });
+
+  test.each([['山田'], ['やまだ'], ['09012345678']])(
+    'o dono, pedindo, acha o arquivado procurando por %s',
+    async (busca) => {
+      expect(await listarComArquivados(oficina.dono, busca)).toEqual([
+        {
+          id: arquivado.id,
+          nome: '山田太郎',
+          leitura: 'ヤマダタロウ',
+          telefone: '090-1234-5678',
+          veiculos: 0,
+          arquivado: true,
+        },
+      ]);
+    },
+  );
+
+  test('sem pedir, nem o dono recebe arquivado', async () => {
+    expect(nomes(await listar(oficina.dono))).toEqual(['Gustavo Silva', '渡辺']);
+    expect(await listar(oficina.dono, '山田')).toEqual([]);
+  });
+
+  /** A parte inviolável: o mecânico pedindo de todo jeito que a rota poderia entender. */
+  test.each([
+    [{ arquivados: 'incluir' }],
+    [{ arquivados: 'incluir', busca: '山田' }],
+    [{ arquivados: 'incluir', busca: 'ー' }],
+    [{ arquivados: 'incluir', busca: '09012345678' }],
+  ])('o mecânico, pedindo com %j, recebe a lista sem o arquivado', async (consulta) => {
+    const lista = await pedirLista(oficina.mecanico, consulta);
+    expect(lista.clientes.map((c) => c.id)).not.toContain(arquivado.id);
+    expect(lista.clientes.every((c) => !c.arquivado)).toBe(true);
+    // E recebe exatamente o que receberia sem pedir.
+    const { arquivados: _fora, ...semPedir } = consulta as Record<string, string>;
+    expect(lista).toEqual(await pedirLista(oficina.mecanico, semPedir));
+  });
+
+  test.each([
+    ['arquivados=true'],
+    ['arquivados=1'],
+    ['arquivados=Incluir'],
+    ['arquivados=todos'],
+    ['arquivados='],
+  ])('valor que não é o do parâmetro (%s) é recusado, para dono e mecânico', async (cru) => {
+    for (const sessao of [oficina.dono, oficina.mecanico]) {
+      const resposta = await pedidoCru(`/clientes?${cru}`, sessao);
+      expect(resposta.status).toBe(400);
+    }
+  });
+
+  test.each([['arquivado=true'], ['incluirArquivados=true'], ['todos=1'], ['arquivado=incluir']])(
+    'parâmetro de outro nome (%s) não inclui arquivado para ninguém',
+    async (cru) => {
+      for (const sessao of [oficina.dono, oficina.mecanico]) {
+        const resposta = await pedidoCru(`/clientes?${cru}`, sessao);
+        expect(resposta.status).toBe(200);
+        expect(resposta.corpo).not.toContain(arquivado.id);
+      }
+    },
+  );
+
+  test('o mecânico não abre a ficha do arquivado: 404 igual ao de cliente que não existe', async () => {
+    const resposta = await chamar('get', `/clientes/${arquivado.id}`, oficina.mecanico);
+    expect(resposta.status).toBe(404);
+    expect(resposta.body).toEqual(NAO_ENCONTRADO);
+    expect(JSON.stringify(resposta.body)).not.toContain('山田');
+  });
+
+  test('o mecânico não edita o arquivado, e a recusa não devolve a ficha: nada muda', async () => {
+    const antes = await linhaDe(arquivado.id);
+    const auditoria = await auditoriaDe(arquivado.id);
+    for (const corpo of [{ observacao: 'x' }, {}, { nome: 'Outro' }, { leitura: '山田' }]) {
+      const resposta = await chamar('patch', `/clientes/${arquivado.id}`, oficina.mecanico, {
+        corpo,
+      });
+      expect(resposta.status, JSON.stringify(corpo)).toBe(404);
+      expect(resposta.body).toEqual(NAO_ENCONTRADO);
+    }
+    expect(await linhaDe(arquivado.id)).toEqual(antes);
+    expect(await auditoriaDe(arquivado.id)).toEqual(auditoria);
+  });
+
+  test('o aviso de duplicata não traz arquivado nem para o dono', async () => {
+    for (const sessao of [oficina.dono, oficina.mecanico]) {
+      expect(await parecidos(sessao, { nome: '山田太郎', telefone: '090-1234-5678' })).toEqual([]);
+      const pedindo = await chamar('post', '/clientes/parecidos', sessao, {
+        corpo: { nome: '山田太郎', arquivados: 'incluir' },
+      });
+      expect(pedindo.status).toBe(400);
+    }
+  });
+
+  test('o papel é lido no pedido: promovido passa a receber, rebaixado deixa de receber', async () => {
+    const outra = await oficinaNova();
+    const cliente = await cadastrar(outra.dono, { nome: 'Gustavo Silva' });
+    await arquivar(outra.dono, cliente.id);
+    await admin.query(`update plataforma.usuario set papel = 'dono' where id = $1`, [
+      outra.mecanicoId,
+    ]);
+    expect(nomes(await listarComArquivados(outra.mecanico))).toEqual(['Gustavo Silva']);
+    expect((await chamar('get', `/clientes/${cliente.id}`, outra.mecanico)).status).toBe(200);
+    await admin.query(`update plataforma.usuario set papel = 'mecanico' where id = $1`, [
+      outra.donoId,
+    ]);
+    expect(await listarComArquivados(outra.dono)).toEqual([]);
+    expect((await chamar('get', `/clientes/${cliente.id}`, outra.dono)).status).toBe(404);
+    expect(
+      (await chamar('patch', `/clientes/${cliente.id}`, outra.dono, { corpo: { nome: 'X' } }))
+        .status,
+    ).toBe(404);
+  });
+
+  /** Por baixo da rota: o repositório e o serviço negam por omissão. */
+  test('no repositório, só `true` exato inclui arquivado; valor torto mantém o filtro', async () => {
+    const repositorio = aplicacao.get(ClienteRepositorio);
+    const unidade = aplicacao.get(UnidadeDeTrabalho);
+    const contexto = {
+      empresaId: oficina.id,
+      autor: { tipo: 'SISTEMA', nome: 'teste-do-cliente' },
+      origem: 'TAREFA',
+    } as const;
+    const listarCom = (incluirArquivados: unknown) =>
+      unidade.emTransacao(contexto, (conexao) =>
+        repositorio.listar(
+          conexao,
+          oficina.id,
+          {},
+          {
+            incluirArquivados: incluirArquivados as boolean,
+            limite: 10,
+          },
+        ),
+      );
+    for (const torto of [false, undefined, null, 'true', 1, 'incluir', {}, []]) {
+      expect(nomes(await listarCom(torto)), String(torto)).toEqual(['Gustavo Silva', '渡辺']);
+    }
+    expect(nomes(await listarCom(true))).toEqual(['Gustavo Silva', '山田太郎', '渡辺']);
+    for (const limite of [0, -1, 1.5, Number.NaN, null, undefined, '10']) {
+      await expect(
+        unidade.emTransacao(contexto, (conexao) =>
+          repositorio.listar(
+            conexao,
+            oficina.id,
+            {},
+            {
+              incluirArquivados: false,
+              limite: limite as number,
+            },
+          ),
+        ),
+        String(limite),
+      ).rejects.toThrow(/sem teto/);
+      await expect(
+        unidade.emTransacao(contexto, (conexao) =>
+          repositorio.parecidos(conexao, oficina.id, { nome: 'A' }, limite as number),
+        ),
+      ).rejects.toThrow(/sem teto/);
+    }
+  });
+
+  test('no serviço, autor que é o sistema ou usuário que não existe não é dono', async () => {
+    const servico = aplicacao.get(ClienteService);
+    const autores = [
+      { tipo: 'SISTEMA', nome: 'importador' },
+      { tipo: 'USUARIO', usuarioId: randomUUID() },
+      { tipo: 'USUARIO', usuarioId: oficina.mecanicoId },
+    ] as const;
+    for (const autor of autores) {
+      const contexto = { empresaId: oficina.id, autor, origem: 'TAREFA' } as const;
+      const lista = await servico.listar(contexto, undefined, true);
+      expect(nomes(lista.clientes), autor.tipo).toEqual(['Gustavo Silva', '渡辺']);
+      await expect(servico.abrir(contexto, arquivado.id)).rejects.toThrow(/CLI_NAO_ENCONTRADO/);
+      await expect(servico.editar(contexto, arquivado.id, { nome: 'X' })).rejects.toThrow(
+        /CLI_NAO_ENCONTRADO/,
+      );
+    }
+    // Dono de OUTRA oficina, com o contexto desta: a RLS não o acha, logo não é dono daqui.
+    const outra = await oficinaNova();
+    const cruzado = {
+      empresaId: oficina.id,
+      autor: { tipo: 'USUARIO', usuarioId: outra.donoId },
+      origem: 'TAREFA',
+    } as const;
+    expect(nomes((await servico.listar(cruzado, undefined, true)).clientes)).toEqual([
+      'Gustavo Silva',
+      '渡辺',
+    ]);
+    // O pedido tem de ser `true` exato também no serviço.
+    const doDono = {
+      empresaId: oficina.id,
+      autor: { tipo: 'USUARIO', usuarioId: oficina.donoId },
+      origem: 'TAREFA',
+    } as const;
+    for (const torto of [undefined, false, 'incluir', 1]) {
+      const lista = await servico.listar(doDono, undefined, torto as boolean);
+      expect(nomes(lista.clientes), String(torto)).toEqual(['Gustavo Silva', '渡辺']);
+    }
+    expect(nomes((await servico.listar(doDono, undefined, true)).clientes)).toHaveLength(3);
+    expect((await linhaDe(arquivado.id)).nome).toBe('山田太郎');
+  });
+
+  test('dono de outra oficina, pedindo arquivados, não recebe o desta', async () => {
+    const outra = await oficinaNova();
+    expect(await listarComArquivados(outra.dono)).toEqual([]);
+    expect(await listarComArquivados(outra.dono, '山田')).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A lista corta em 200 e diz que cortou (RN-02-012)
+// ---------------------------------------------------------------------------
+
+describe('Teto da lista (RN-02-012)', () => {
+  test.each([
+    [199, 199, false],
+    [200, 200, false],
+    [201, 200, true],
+  ])('com %i clientes vêm %i, e cortada é %s', async (quantos, esperados, cortada) => {
+    const oficina = await oficinaNova();
+    await clientesSemeados(oficina.id, quantos);
+    const lista = await pedirLista(oficina.mecanico);
+    expect(lista.clientes).toHaveLength(esperados);
+    expect(lista.cortada).toBe(cortada);
+  });
+
+  test('os 200 que vêm são os primeiros da ordem, e a busca que cabe no teto não diz que cortou', async () => {
+    const oficina = await oficinaNova();
+    await clientesSemeados(oficina.id, 250);
+    const lista = await pedirLista(oficina.dono);
+    expect(lista.clientes[0]!.nome).toBe('Cliente 0001');
+    expect(lista.clientes[199]!.nome).toBe('Cliente 0200');
+    // "Cliente 02": de 0200 a 0250, 51 clientes — quem ficou fora do corte é achado procurando.
+    const busca = await pedirLista(oficina.dono, { busca: 'cliente 02' });
+    expect(busca.clientes).toHaveLength(51);
+    expect(busca.cortada).toBe(false);
+    expect(nomes(busca.clientes)).toContain('Cliente 0250');
+    // A busca que não cabe também corta e avisa.
+    const larga = await pedirLista(oficina.dono, { busca: 'cliente' });
+    expect(larga.clientes).toHaveLength(200);
+    expect(larga.cortada).toBe(true);
+  });
+
+  test('arquivado não ocupa lugar no teto de quem não o recebe', async () => {
+    const oficina = await oficinaNova();
+    await clientesSemeados(oficina.id, 200);
+    await clientesSemeados(oficina.id, 30, 'Arquivo');
+    await admin.query(
+      `update oficina.cliente set arquivado = true where empresa_id = $1 and nome like 'Arquivo%'`,
+      [oficina.id],
+    );
+    const doMecanico = await pedirLista(oficina.mecanico, { arquivados: 'incluir' });
+    expect(doMecanico.clientes).toHaveLength(200);
+    expect(doMecanico.cortada).toBe(false);
+    const doDono = await pedirLista(oficina.dono, { arquivados: 'incluir' });
+    expect(doDono.clientes).toHaveLength(200);
+    expect(doDono.cortada).toBe(true);
+    expect(doDono.clientes.filter((c) => c.arquivado)).toHaveLength(30);
+  });
+
+  test('o aviso de duplicata tem o mesmo teto', async () => {
+    const oficina = await oficinaNova();
+    await admin.query(
+      `insert into oficina.cliente (empresa_id, nome, nome_normalizado)
+       select $1, 'Gustavo Silva', 'GUSTAVOSILVA' from generate_series(1, 201)`,
+      [oficina.id],
+    );
+    const resposta = await chamar('post', '/clientes/parecidos', oficina.dono, {
+      corpo: { nome: 'Gustavo Silva' },
+    });
+    expect((resposta.body as Lista).clientes).toHaveLength(200);
+    expect((resposta.body as Lista).cortada).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// O aviso de duplicata vai no corpo, nunca na trilha (DOC-02 §6)
+// ---------------------------------------------------------------------------
+
+describe('Aviso de duplicata pelo corpo do pedido', () => {
+  let oficina: Oficina;
+  beforeAll(async () => {
+    oficina = await oficinaNova();
+    await cadastrar(oficina.dono, { nome: 'Gustavo Silva', telefone: '090-1234-5678' });
+  });
+
+  test('o que vem na trilha não é lido: só o corpo conta', async () => {
+    const resposta = await request(aplicacao.getHttpServer())
+      .post('/clientes/parecidos?nome=Gustavo%20Silva&telefone=09012345678')
+      .set('Cookie', oficina.dono)
+      .send({});
+    expect(resposta.status).toBe(200);
+    expect(resposta.body).toEqual({ clientes: [], cortada: false });
+  });
+
+  test('não há mais leitura do aviso por GET', async () => {
+    const resposta = await pedidoCru('/clientes/parecidos?nome=Gustavo%20Silva', oficina.dono);
+    // A trilha cai na ficha por identificador, e "parecidos" não é identificador de ninguém.
+    expect(resposta.status).toBe(404);
+    expect(resposta.corpo).not.toContain('Gustavo');
+  });
+
+  test('o aviso não grava nada: nem cliente, nem auditoria', async () => {
+    const auditoriaAntes = await admin.query(
+      'select count(*)::int as n from plataforma.auditoria where empresa_id = $1',
+      [oficina.id],
+    );
+    expect(nomes(await parecidos(oficina.mecanico, { nome: 'gustavo silva' }))).toEqual([
+      'Gustavo Silva',
+    ]);
+    expect(await contarClientes(oficina.id)).toBe(1);
+    const auditoriaDepois = await admin.query(
+      'select count(*)::int as n from plataforma.auditoria where empresa_id = $1',
+      [oficina.id],
+    );
+    expect(auditoriaDepois.rows).toEqual(auditoriaAntes.rows);
+  });
+
+  test.each([
+    ['campo nulo é campo não digitado', { nome: null, telefone: '090 1234 5678' }, 200],
+    ['corpo vazio', {}, 200],
+    ['campo que não é texto', { nome: ['Gustavo Silva'] }, 400],
+    ['número', { telefone: 9012345678 }, 400],
+    ['campo desconhecido', { nome: 'Gustavo Silva', observacao: 'x' }, 400],
+    ['lista', [{ nome: 'Gustavo Silva' }], 400],
+  ])('%s', async (_caso, corpo, status) => {
+    const resposta = await chamar('post', '/clientes/parecidos', oficina.dono, { corpo });
+    expect(resposta.status).toBe(status);
+  });
+
+  test.each([
+    ['formulário', 'application/x-www-form-urlencoded', 'nome=Gustavo+Silva'],
+    ['texto', 'text/plain', '{"nome":"Gustavo Silva"}'],
+  ])('só aceita JSON: %s é 415', async (_caso, tipo, cru) => {
+    const resposta = await request(aplicacao.getHttpServer())
+      .post('/clientes/parecidos')
+      .set('Cookie', oficina.dono)
+      .set('Content-Type', tipo)
+      .send(cru);
+    expect(resposta.status).toBe(415);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 4. Papel cobrado em cada rota (RN-02-009 [INVIOLÁVEL], RN-02-010, ADR-0020)
 // ---------------------------------------------------------------------------
 
@@ -1144,7 +1625,13 @@ describe('Papel em cada rota do cliente', () => {
       corpo: { nome: 'Novo' },
     },
     { verbo: 'get', trilha: '/clientes', exige: 'qualquer', sucesso: 200 },
-    { verbo: 'get', trilha: '/clientes/parecidos', exige: 'qualquer', sucesso: 200 },
+    {
+      verbo: 'post',
+      trilha: '/clientes/parecidos',
+      exige: 'qualquer',
+      sucesso: 200,
+      corpo: { nome: 'Gustavo Silva' },
+    },
     { verbo: 'get', trilha: '/clientes/:id', exige: 'qualquer', sucesso: 200 },
     {
       verbo: 'patch',
@@ -1369,7 +1856,9 @@ describe('Toda consulta de cliente vai como texto, dentro da unidade de trabalho
       () => chamar('post', '/clientes', oficina.dono, { corpo: { nome: 'Outro' } }),
       () => chamar('get', '/clientes', oficina.dono),
       () => chamar('get', '/clientes', oficina.dono, { consulta: { busca: 'silva' } }),
-      () => chamar('get', '/clientes/parecidos', oficina.dono, { consulta: { telefone: '0901' } }),
+      () => chamar('get', '/clientes', oficina.dono, { consulta: { arquivados: 'incluir' } }),
+      () => chamar('get', '/clientes', oficina.mecanico, { consulta: { arquivados: 'incluir' } }),
+      () => chamar('post', '/clientes/parecidos', oficina.dono, { corpo: { telefone: '0901' } }),
       () => chamar('get', `/clientes/${cliente.id}`, oficina.dono),
       () =>
         chamar('patch', `/clientes/${cliente.id}`, oficina.dono, { corpo: { telefone: '080-2' } }),
@@ -1669,6 +2158,29 @@ describe('Telefone e observação', () => {
     expect(await linhaDe(gravado.id)).toMatchObject({ telefone: null, telefone_normalizado: null });
   });
 
+  test.each([['ー'], ['-'], ['・・'], ['()'], ['( - )'], ['（ー）'], ['ｰ'], ['\u2212']])(
+    'recusa telefone %s: só separador',
+    async (telefone) => {
+      expect(normalizarTelefone(telefone)).toBe('');
+      const antes = await contarClientes(oficina.id);
+      const resposta = await chamar('post', '/clientes', oficina.dono, {
+        corpo: { nome: 'Gustavo Silva', telefone },
+      });
+      expect(resposta.status).toBe(422);
+      expect(resposta.body).toEqual(erro('CLI_TELEFONE_SO_SEPARADOR', 'telefone'));
+      expect(await contarClientes(oficina.id)).toBe(antes);
+    },
+  );
+
+  test('nenhum telefone gravado pela rota tem forma normalizada vazia', async () => {
+    const { rows } = await admin.query(
+      `select count(*)::int as n from oficina.cliente
+        where empresa_id = $1 and telefone_normalizado = ''`,
+      [oficina.id],
+    );
+    expect(rows).toEqual([{ n: 0 }]);
+  });
+
   test.each([
     ['51 caracteres', '0'.repeat(51)],
     ['50 caracteres que normalizam em 900', '\uFDFA'.repeat(50)],
@@ -1838,6 +2350,8 @@ describe('Edição', () => {
     [{ nome: 'ー' }, 422, 'CLI_NOME_SO_SEPARADOR', 'nome'],
     [{ leitura: '山田' }, 422, 'CLI_LEITURA_SO_KANA', 'leitura'],
     [{ leitura: 'ー' }, 422, 'CLI_LEITURA_SO_SEPARADOR', 'leitura'],
+    [{ telefone: 'ー' }, 422, 'CLI_TELEFONE_SO_SEPARADOR', 'telefone'],
+    [{ telefone: '()' }, 422, 'CLI_TELEFONE_SO_SEPARADOR', 'telefone'],
     [{ nome: null }, 400, 'API_DADO_INVALIDO', undefined],
     [{ nome: 'a'.repeat(201) }, 400, 'API_DADO_INVALIDO', undefined],
     [{ telefone: '090\u0000' }, 400, 'API_DADO_INVALIDO', undefined],
@@ -1942,14 +2456,19 @@ describe('Auditoria do cadastro de cliente', () => {
         depois: { arquivado: false },
       },
     ]);
-    // LACUNA-001: a auditoria é só de inclusão; dado pessoal gravado nela não sai mais.
+    // LACUNA-001: a auditoria é só de inclusão; dado pessoal gravado nela não sai mais. Só as
+    // colunas de conteúdo: identificador, correlação e momento são sorteio e relógio, e "090"
+    // aparece neles por acaso.
     const { rows } = await admin.query(
-      'select row_to_json(a)::text as tudo from plataforma.auditoria a where entidade_id = $1',
+      `select coalesce(antes::text, '') || coalesce(depois::text, '') || coalesce(justificativa, '')
+                as conteudo
+         from plataforma.auditoria where entidade_id = $1`,
       [cliente.id],
     );
-    for (const { tudo } of rows as { tudo: string }[]) {
+    expect(rows).toHaveLength(4);
+    for (const { conteudo } of rows as { conteudo: string }[]) {
       for (const pessoal of ['Gustavo', 'グスタボ', '090', '080', '9999', 'reservada']) {
-        expect(tudo).not.toContain(pessoal);
+        expect(conteudo).not.toContain(pessoal);
       }
     }
   });
@@ -1973,7 +2492,7 @@ describe('Auditoria do cadastro de cliente', () => {
     );
     const lista = await listar(oficina.dono);
     expect(Object.keys(lista[0]!).sort()).toEqual(
-      ['id', 'leitura', 'nome', 'telefone', 'veiculos'].sort(),
+      ['arquivado', 'id', 'leitura', 'nome', 'telefone', 'veiculos'].sort(),
     );
     // RG-002: a contagem é inteiro, e não texto do bigint.
     expect(lista[0]!.veiculos).toBe(0);

@@ -8,7 +8,14 @@
  *
  * RN-02-007 [INVIOLÁVEL]: não existe operação de remover cliente. Tirar da operação é arquivar.
  * RN-02-009 [INVIOLÁVEL]: quem cobra que só o dono arquive é a guarda, pela declaração da rota
- * (ADR-0020). Este serviço não sabe o papel de quem chama; rota nova que o use declara o papel.
+ * (ADR-0020). `arquivar` e `desarquivar` não conferem o papel de quem chama; rota nova que os use
+ * declara o papel.
+ *
+ * RN-02-013 [INVIOLÁVEL]: cliente arquivado só chega a quem é dono. Aqui a rota não basta — lista,
+ * ficha e edição são as mesmas rotas para os dois papéis —, então o papel do autor é lido NO BANCO,
+ * na mesma transação da consulta (`autorEhDono`), como a guarda faz e nunca do token. Para quem não
+ * é dono, cliente arquivado não existe: a lista não o traz nem pedindo, e ficha e edição respondem
+ * o mesmo "não encontrado" de identificador que não existe.
  *
  * LACUNA-001: a auditoria é só de inclusão, e dado pessoal gravado nela não sai mais. Por isso a
  * auditoria daqui diz QUE campos mudaram, nunca o conteúdo: sem nome, leitura, telefone nem
@@ -18,10 +25,12 @@ import { BadRequestException, HttpStatus, Inject, Injectable } from '@nestjs/com
 import { ContextoDeEmpresa, UnidadeDeTrabalho } from '../banco/unidade-de-trabalho';
 import { ErroDeNegocio } from '../comum/erro';
 import { normalizarTelefone, normalizarTexto, pareceLeitura } from '../comum/forma-normalizada';
+import { ehPapel, papelSatisfaz } from '../seguranca/declaracoes';
 import {
   ClienteDaLista,
   ClienteGravado,
   ClienteRepositorio,
+  Conexao,
   DadosDoCliente,
   FichaDoCliente,
   FiltroDeBusca,
@@ -43,7 +52,22 @@ export interface Digitado {
   readonly telefone?: string;
 }
 
+/** A lista e o aviso de duplicata, com a notícia de corte (RN-02-012). */
+export interface ListaDeClientes {
+  readonly clientes: ClienteDaLista[];
+  /** Havia mais do que o teto: a tela diz isso em texto e manda procurar. */
+  readonly cortada: boolean;
+}
+
+/** RN-02-012: a lista devolve no máximo este tanto. */
+export const LIMITE_DA_LISTA = 200;
+
 const ENTIDADE = 'oficina.cliente';
+
+/** Consulta um a mais que o teto: a sobra é a notícia de que houve corte. */
+function comTeto(linhas: ClienteDaLista[]): ListaDeClientes {
+  return { clientes: linhas.slice(0, LIMITE_DA_LISTA), cortada: linhas.length > LIMITE_DA_LISTA };
+}
 
 /**
  * Teto de cada campo, em caracteres. `[PREMISSA: os números não estão no DOC-02]`. O teto em si
@@ -113,13 +137,19 @@ function validarLeitura(leitura: string | null): { leitura: string; normalizada:
   return { leitura, normalizada };
 }
 
-/** DOC-02 §3: guardado como digitado. A forma normalizada é só para comparar (RN-02-006). */
+/**
+ * DOC-02 §3: guardado como digitado. A forma normalizada é só para comparar. RN-02-006: telefone
+ * cuja forma normalizada fica vazia — só separadores, só parênteses — não disca e não se procura.
+ */
 function validarTelefone(
   telefone: string | null,
 ): { telefone: string; normalizado: string } | null {
   if (telefone === null) return null;
   const normalizado = normalizarTelefone(telefone);
   exigirFormato('telefone', telefone, normalizado);
+  if (normalizado === '') {
+    throw new ErroDeNegocio('CLI_TELEFONE_SO_SEPARADOR', 'RN-02-006', { campo: 'telefone' });
+  }
   return { telefone, normalizado };
 }
 
@@ -215,6 +245,10 @@ export class ClienteService {
     return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
       const gravado = await this.repositorio.travar(conexao, transacao.empresaId, id);
       if (gravado === null) throw naoEncontrado();
+      // RN-02-013: antes de validar o corpo, para a resposta não depender do que foi mandado.
+      if (gravado.arquivado && !(await this.autorEhDono(conexao, transacao.autorId))) {
+        throw naoEncontrado();
+      }
       const pedido = {
         nome: limpar(entrada.nome),
         leitura: limpar(entrada.leitura),
@@ -245,12 +279,19 @@ export class ClienteService {
     });
   }
 
-  /** A ficha pelo identificador, arquivada ou não. Cliente de outra oficina não é achado. */
+  /**
+   * A ficha pelo identificador. Cliente de outra oficina não é achado; cliente arquivado só é
+   * achado pelo dono (RN-02-013).
+   */
   abrir(contexto: ContextoDeEmpresa, id: string): Promise<FichaDoCliente> {
     exigirId(id);
-    return this.unidade.emTransacao(contexto, (conexao, transacao) =>
-      this.ficha(conexao, transacao.empresaId, id),
-    );
+    return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
+      const ficha = await this.ficha(conexao, transacao.empresaId, id);
+      if (ficha.arquivado && !(await this.autorEhDono(conexao, transacao.autorId))) {
+        throw naoEncontrado();
+      }
+      return ficha;
+    });
   }
 
   /**
@@ -258,23 +299,39 @@ export class ClienteService {
    * telefone (RN-02-006), pela forma normalizada. Termo cuja forma fica vazia é busca ausente
    * (RN-02-004a), e isso é decidido forma a forma: `()` é texto e não é telefone, então procura só
    * no nome e na leitura.
+   *
+   * RN-02-012: no máximo `LIMITE_DA_LISTA`, com a notícia de corte.
+   *
+   * RN-02-013 [INVIOLÁVEL]: `pedeArquivados` é só o pedido. Quem decide é o papel do autor, lido no
+   * banco nesta transação: pedido de quem não é dono vale o mesmo que não pedir.
    */
-  listar(contexto: ContextoDeEmpresa, busca?: string): Promise<ClienteDaLista[]> {
+  listar(
+    contexto: ContextoDeEmpresa,
+    busca?: string,
+    pedeArquivados = false,
+  ): Promise<ListaDeClientes> {
     const filtro: FiltroDeBusca = {
       texto: formaDoTermo(busca, normalizarTexto),
       telefone: formaDoTermo(busca, normalizarTelefone),
     };
-    return this.unidade.emTransacao(contexto, (conexao, transacao) =>
-      this.repositorio.listar(conexao, transacao.empresaId, filtro),
-    );
+    return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
+      const incluirArquivados =
+        pedeArquivados === true && (await this.autorEhDono(conexao, transacao.autorId));
+      return comTeto(
+        await this.repositorio.listar(conexao, transacao.empresaId, filtro, {
+          incluirArquivados,
+          limite: LIMITE_DA_LISTA + 1,
+        }),
+      );
+    });
   }
 
   /**
    * RN-02-011: quem já existe e parece ser a mesma pessoa que está sendo cadastrada. É aviso: não
    * impede cadastro nenhum. Campo cuja forma normalizada fica vazia não é procurado; sem nenhum,
-   * ninguém é mostrado (RN-02-004a).
+   * ninguém é mostrado (RN-02-004a). Arquivado não entra, para papel nenhum.
    */
-  parecidos(contexto: ContextoDeEmpresa, digitado: Digitado): Promise<ClienteDaLista[]> {
+  parecidos(contexto: ContextoDeEmpresa, digitado: Digitado): Promise<ListaDeClientes> {
     const formas: FormasDigitadas = {
       nome: formaDoTermo(digitado.nome, normalizarTexto),
       leitura: formaDoTermo(digitado.leitura, normalizarTexto),
@@ -285,10 +342,12 @@ export class ClienteService {
       formas.leitura === undefined &&
       formas.telefone === undefined
     ) {
-      return Promise.resolve([]);
+      return Promise.resolve(comTeto([]));
     }
-    return this.unidade.emTransacao(contexto, (conexao, transacao) =>
-      this.repositorio.parecidos(conexao, transacao.empresaId, formas),
+    return this.unidade.emTransacao(contexto, async (conexao, transacao) =>
+      comTeto(
+        await this.repositorio.parecidos(conexao, transacao.empresaId, formas, LIMITE_DA_LISTA + 1),
+      ),
     );
   }
 
@@ -331,11 +390,23 @@ export class ClienteService {
     });
   }
 
-  private async ficha(
-    conexao: Parameters<ClienteRepositorio['buscar']>[0],
-    empresaId: string,
-    id: string,
-  ): Promise<FichaDoCliente> {
+  /**
+   * RN-02-013 [INVIOLÁVEL]: o autor é dono? Lido no banco, nesta transação, como texto e debaixo
+   * do contexto de oficina — usuário de outra oficina não é achado. Nega por omissão: autor que é
+   * o sistema, usuário que não existe e valor que não é papel não são dono. Consulta que falha é
+   * falha, e segue como falha.
+   */
+  private async autorEhDono(conexao: Conexao, autorId: string | null): Promise<boolean> {
+    if (autorId === null) return false;
+    const { rows } = await conexao.query<{ papel: unknown }>(
+      `select u.papel from plataforma.usuario u where u.id = $1`,
+      [autorId],
+    );
+    const papel = rows[0]?.papel;
+    return ehPapel(papel) && papelSatisfaz(papel, 'dono');
+  }
+
+  private async ficha(conexao: Conexao, empresaId: string, id: string): Promise<FichaDoCliente> {
     const ficha = await this.repositorio.buscar(conexao, empresaId, id);
     if (ficha === null) throw naoEncontrado();
     return ficha;

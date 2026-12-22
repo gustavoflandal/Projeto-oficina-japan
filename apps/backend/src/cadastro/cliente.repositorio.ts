@@ -13,8 +13,13 @@
  * tem o privilégio. Tirar da operação é arquivar.
  *
  * RN-02-008 [INVIOLÁVEL]: `listar` e `parecidos` são os dois lugares que devolvem mais de um
- * cliente, e os dois filtram `not arquivado` na própria consulta, sem parâmetro que desligue. A
- * contagem de veículos, que vai em toda resposta, não conta veículo arquivado (RN-03-010).
+ * cliente, e os dois filtram `not arquivado` na própria consulta. `parecidos` não tem parâmetro
+ * que desligue o filtro. `listar` tem um, `incluirArquivados`, obrigatório e sem valor padrão, que
+ * existe para a RN-02-013: quem o liga é o serviço, e só depois de ler no banco que o autor é dono.
+ * A contagem de veículos, que vai em toda resposta, não conta veículo arquivado (RN-03-010).
+ *
+ * RN-02-012: as duas consultas de lista levam `limit`. Quem chama pede um a mais que o teto e
+ * sabe, pela sobra, que houve corte.
  */
 import { Injectable } from '@nestjs/common';
 import type { PoolClient } from 'pg';
@@ -30,11 +35,22 @@ export interface ClienteDaLista {
   readonly telefone: string | null;
   /** Veículos não arquivados. Inteiro (RG-002). */
   readonly veiculos: number;
+  /** RN-02-013: é com este campo que a tela escreve "arquivado", em texto (RG-011). */
+  readonly arquivado: boolean;
 }
 
 export interface FichaDoCliente extends ClienteDaLista {
   readonly observacao: string | null;
-  readonly arquivado: boolean;
+}
+
+export interface OpcoesDaLista {
+  /**
+   * RN-02-013 [INVIOLÁVEL]: só `true` quando o serviço leu no banco que o autor é dono. Sem valor
+   * padrão de propósito: quem chama decide, e escreve a decisão.
+   */
+  readonly incluirArquivados: boolean;
+  /** Quantas linhas, no máximo (RN-02-012). */
+  readonly limite: number;
 }
 
 /** Os campos que o usuário preenche, cada texto comparável com a sua forma normalizada. */
@@ -76,8 +92,8 @@ export interface FormasDigitadas {
 const VEICULOS = `(select count(*)::int from oficina.veiculo v
                    where v.empresa_id = c.empresa_id and v.cliente_id = c.id and not v.arquivado)`;
 
-const DA_LISTA = `c.id, c.nome, c.leitura, c.telefone, ${VEICULOS} as veiculos`;
-const DA_FICHA = `${DA_LISTA}, c.observacao, c.arquivado`;
+const DA_LISTA = `c.id, c.nome, c.leitura, c.telefone, ${VEICULOS} as veiculos, c.arquivado`;
+const DA_FICHA = `${DA_LISTA}, c.observacao`;
 
 /**
  * RN-02-005: pela forma normalizada da leitura quando ela existe, e pela do nome quando não. A
@@ -103,6 +119,14 @@ function exigirTermo(termo: string | undefined, nome: string): termo is string {
     );
   }
   return true;
+}
+
+/** O teto vai como parâmetro, e tem de ser inteiro positivo: `limit null` seria lista sem teto. */
+function exigirLimite(limite: number): number {
+  if (!Number.isInteger(limite) || limite <= 0) {
+    throw new Error('Consulta de cliente sem teto de linhas: o limite é inteiro positivo');
+  }
+  return limite;
 }
 
 @Injectable()
@@ -172,7 +196,8 @@ export class ClienteRepositorio {
   }
 
   /**
-   * A lista do balcão, só com cliente não arquivado (RN-02-008), na ordem da RN-02-005.
+   * A lista do balcão, na ordem da RN-02-005 e com teto (RN-02-012). Só cliente não arquivado
+   * (RN-02-008), a menos que `incluirArquivados` venha `true` — exatamente `true` (RN-02-013).
    *
    * O termo é procurado com `strpos`, e não com `LIKE`: `strpos` procura o texto como texto, e não
    * existe caractere que ele leia como curinga. `%`, `_` e `\` do que o usuário digitou são
@@ -182,9 +207,12 @@ export class ClienteRepositorio {
     conexao: Conexao,
     empresaId: string,
     filtro: FiltroDeBusca,
+    opcoes: OpcoesDaLista,
   ): Promise<ClienteDaLista[]> {
-    const parametros: unknown[] = [empresaId];
+    const parametros: unknown[] = [empresaId, exigirLimite(opcoes.limite)];
     const condicoes: string[] = [];
+    // Qualquer coisa que não seja `true` mantém o filtro: valor torto não abre a porta.
+    const soAtivos = opcoes.incluirArquivados === true ? '' : 'and not c.arquivado';
     if (exigirTermo(filtro.texto, 'texto')) {
       parametros.push(filtro.texto);
       const n = parametros.length;
@@ -199,8 +227,9 @@ export class ClienteRepositorio {
     const { rows } = await conexao.query<ClienteDaLista>(
       `select ${DA_LISTA}
          from oficina.cliente c
-        where c.empresa_id = $1 and not c.arquivado ${filtragem}
-        order by ${ORDEM}`,
+        where c.empresa_id = $1 ${soAtivos} ${filtragem}
+        order by ${ORDEM}
+        limit $2`,
       parametros,
     );
     return rows;
@@ -209,7 +238,8 @@ export class ClienteRepositorio {
   /**
    * RN-02-011: clientes não arquivados cuja forma normalizada é IGUAL a uma das digitadas. Nome e
    * leitura são conferidos um contra o outro também: quem digita em kana o nome de quem está
-   * gravado com kanji e leitura é a mesma pessoa. Telefone só casa telefone.
+   * gravado com kanji e leitura é a mesma pessoa. Telefone só casa telefone. Arquivado não entra,
+   * para papel nenhum: não há opção que o inclua.
    *
    * Sem forma nenhuma, não consulta e não devolve ninguém (RN-02-004a).
    */
@@ -217,8 +247,9 @@ export class ClienteRepositorio {
     conexao: Conexao,
     empresaId: string,
     digitado: FormasDigitadas,
+    limite: number,
   ): Promise<ClienteDaLista[]> {
-    const parametros: unknown[] = [empresaId];
+    const parametros: unknown[] = [empresaId, exigirLimite(limite)];
     const condicoes: string[] = [];
     for (const campo of ['nome', 'leitura'] as const) {
       const forma = digitado[campo];
@@ -236,7 +267,8 @@ export class ClienteRepositorio {
       `select ${DA_LISTA}
          from oficina.cliente c
         where c.empresa_id = $1 and not c.arquivado and (${condicoes.join(' or ')})
-        order by ${ORDEM}`,
+        order by ${ORDEM}
+        limit $2`,
       parametros,
     );
     return rows;
