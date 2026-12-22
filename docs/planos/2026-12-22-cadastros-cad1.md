@@ -328,6 +328,14 @@ de endurecimento da entrada]`.
 - Modificar: `apps/backend/src/banco/contrato-de-tabelas.ts`
 - Teste: `apps/backend/test/integracao/contrato-de-tabelas.spec.ts`, `apps/backend/test/integracao/isolamento-das-tabelas.spec.ts`
 
+**Herança vermelha, apurada na Task 2 e confirmada por simulação:** o caso
+"as quatro tabelas desta migração existem e são as de dado de oficina do contrato", em
+`contrato-de-tabelas.spec.ts`, compara a lista de tabelas do contrato com as quatro da migração
+`0002`. **Qualquer tabela nova no contrato o quebra**, e esta tarefa declara duas. O teste é da
+FND-2 e não tem defeito: ele apenas supõe que o contrato tem quatro tabelas de dado de oficina.
+Atualizá-lo para as seis é trabalho desta tarefa, e o teste tem de continuar afirmando a mesma
+coisa — que o contrato e o banco batem — e não virar uma lista frouxa.
+
 **Interfaces:**
 - Produz: `oficina.cliente` e `oficina.veiculo`, e as duas entradas novas em
   `CONTRATO_DE_TABELAS` com `isolamento: 'empresa_id'` e privilégios `['SELECT','INSERT','UPDATE']`
