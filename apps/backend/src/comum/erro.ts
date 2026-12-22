@@ -4,6 +4,9 @@
  * RG-008: o corpo não leva texto de interface. Ele leva um código estável, e a interface traduz o
  * código pelo i18n, em português ou japonês. Por isso, diferente do chassi de origem, não existe
  * o campo `mensagem`.
+ *
+ * RG-010: o ID de requisito também não vai para o cliente. Ele fica só no registro de execução,
+ * junto da correlação, que é o código que o usuário informa ao suporte.
  */
 import {
   ArgumentsHost,
@@ -19,12 +22,11 @@ import { correlacaoAtual } from './correlacao';
 export interface CorpoDeErro {
   codigo: string;
   campo?: string;
-  requisito?: string;
   detalhes?: Record<string, string>;
   correlacao: string;
 }
 
-/** Violação de regra de negócio: sempre cita o requisito. */
+/** Violação de regra de negócio: sempre cita o requisito, que só o registro de execução vê. */
 export class ErroDeNegocio extends Error {
   constructor(
     readonly codigo: string,
@@ -35,7 +37,7 @@ export class ErroDeNegocio extends Error {
       detalhes?: Record<string, string>;
     } = {},
   ) {
-    // A mensagem é só para o registro de execução; o usuário recebe o código.
+    // A mensagem é interna; o usuário recebe o código.
     super(`${codigo} (${requisito})`);
     this.name = 'ErroDeNegocio';
     if (!/^[A-Z]{2,4}_[A-Z0-9_]+$/.test(codigo)) {
@@ -65,11 +67,7 @@ export function montarErro(
   correlacao: string,
 ): { status: number; corpo: CorpoDeErro } {
   if (excecao instanceof ErroDeNegocio) {
-    const corpo: CorpoDeErro = {
-      codigo: excecao.codigo,
-      requisito: excecao.requisito,
-      correlacao,
-    };
+    const corpo: CorpoDeErro = { codigo: excecao.codigo, correlacao };
     if (excecao.opcoes.campo !== undefined) corpo.campo = excecao.opcoes.campo;
     if (excecao.opcoes.detalhes !== undefined) corpo.detalhes = excecao.opcoes.detalhes;
     return { status: excecao.opcoes.status ?? HttpStatus.UNPROCESSABLE_ENTITY, corpo };
@@ -90,9 +88,22 @@ export class FiltroDeErro implements ExceptionFilter {
     const resposta = host.switchToHttp().getResponse<Response>();
     const correlacao = correlacaoAtual() ?? 'sem-correlacao';
     const { status, corpo } = montarErro(excecao, correlacao);
-    if (status >= 500) {
-      this.registro.error(excecao instanceof Error ? excecao : String(excecao));
-    }
+    this.registrar(excecao, status, corpo);
     resposta.status(status).json(corpo);
+  }
+
+  /**
+   * Toda resposta de erro fica no registro, para a correlação citada ao suporte achar algo. No 4xx
+   * não vão a mensagem nem os detalhes da exceção, que podem repetir dado do cliente.
+   */
+  private registrar(excecao: unknown, status: number, corpo: CorpoDeErro): void {
+    const requisito = excecao instanceof ErroDeNegocio ? ` requisito=${excecao.requisito}` : '';
+    const linha = `status=${status} codigo=${corpo.codigo} correlacao=${corpo.correlacao}${requisito}`;
+    if (status < 500) {
+      this.registro.log(linha);
+      return;
+    }
+    const erro = excecao instanceof Error ? excecao : new Error(String(excecao));
+    this.registro.error(`${linha}: ${erro.message}`, erro.stack);
   }
 }

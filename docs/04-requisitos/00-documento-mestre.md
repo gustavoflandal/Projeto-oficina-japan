@@ -71,7 +71,18 @@ Comandos reais, com saída anexada ao relatório, e relatório em
 `docs/relatorios/SESSAO-<id>-relatorio.md` com a matriz requisito → arquivo → teste, lacunas e
 débitos. Commit em branch própria e pull request; o merge é do dono do projeto.
 
-A linha de comandos exata será fixada na sessão FND-1, junto com o ambiente.
+Linha de comandos, fixada na sessão FND-1:
+
+```
+docker compose up -d --build --wait
+pnpm build && pnpm test && pnpm test:integration
+curl -f localhost:3100/health/ready
+```
+
+Antes: `.env` preenchido a partir de `.env.exemplo`, `pnpm install --frozen-lockfile` e a variável
+de ambiente `TESTE_BANCO_URL_ADMIN` apontando para um superusuário do PostgreSQL 16 (o do compose:
+`postgres://USUARIO:SENHA@127.0.0.1:PORTA/postgres`). A bateria roda duas vezes seguidas, sem teste
+pulado. No Windows, use PowerShell 7 (ou Git Bash) e `curl.exe`.
 
 ## 7. Proibições
 
