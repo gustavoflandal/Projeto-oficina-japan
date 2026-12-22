@@ -1,7 +1,9 @@
+import { SetMetadata } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import {
   Autenticada,
   DeclaracaoDeAcesso,
+  declaracaoDeAcesso,
   ehPapel,
   papelSatisfaz,
   META_ACESSO,
@@ -121,6 +123,157 @@ describe('Declaração de acesso', () => {
       );
     },
   );
+
+  /**
+   * Decorador que embrulha o método devolve uma função nova, sem o metadado da antiga. Procurar a
+   * declaração anterior no metadado não a acharia; o registro é por classe e nome do método.
+   */
+  describe('decorador que embrulha o método, no meio de duas declarações', () => {
+    const Embrulhado = (): MethodDecorator => (_alvo, _nome, descritor) => {
+      const original = descritor.value as unknown as (...argumentos: unknown[]) => unknown;
+      (descritor as PropertyDescriptor).value = function (this: unknown, ...a: unknown[]) {
+        return original.apply(this, a);
+      };
+      return descritor;
+    };
+
+    test("@Publica sobre embrulho sobre @Autenticada('dono') derruba a carga", () => {
+      expect(() => {
+        class Controlador {
+          @Publica('aberta por engano')
+          @Embrulhado()
+          @Autenticada('dono')
+          arquivar(): void {}
+        }
+        return Controlador;
+      }).toThrow(/Controlador\.arquivar já tem declaração de acesso/);
+    });
+
+    test("@Autenticada('dono') sobre embrulho sobre @Publica também", () => {
+      expect(() => {
+        class Controlador {
+          @Autenticada('dono')
+          @Embrulhado()
+          @Embrulhado()
+          @Publica('sonda')
+          arquivar(): void {}
+        }
+        return Controlador;
+      }).toThrow(/Controlador\.arquivar já tem declaração de acesso/);
+    });
+
+    test('embrulho por cima da declaração: a função que sobra não tem declaração que valha', () => {
+      class Controlador {
+        @Embrulhado()
+        @Autenticada('dono')
+        arquivar(): void {}
+      }
+      expect(declaracaoDeAcesso(Controlador.prototype.arquivar)).toBeUndefined();
+    });
+
+    test('método de mesmo nome em outra classe, e na subclasse, declara a sua', () => {
+      class Base {
+        @Autenticada('dono')
+        arquivar(): void {}
+      }
+      class Outra {
+        @Publica('sonda')
+        arquivar(): void {}
+      }
+      class Filha extends Base {
+        @Autenticada()
+        override arquivar(): void {}
+      }
+      expect(declaracaoDeAcesso(Base.prototype.arquivar)).toEqual({
+        tipo: 'AUTENTICADA',
+        exigePapel: 'dono',
+      });
+      expect(declaracaoDeAcesso(Outra.prototype.arquivar)).toMatchObject({ tipo: 'PUBLICA' });
+      expect(declaracaoDeAcesso(Filha.prototype.arquivar)).toEqual({ tipo: 'AUTENTICADA' });
+    });
+  });
+
+  /**
+   * META_ACESSO é exportado, e SetMetadata cru grava com ele sem passar por @Autenticada nem por
+   * @Publica. `declaracaoDeAcesso` é a leitura da guarda: só devolve o que nasceu nos dois.
+   */
+  describe('procedência da declaração', () => {
+    test('declaração feita por @Autenticada e por @Publica é lida', () => {
+      class Controlador {
+        @Autenticada('dono')
+        fechada(): void {}
+
+        @Publica('sonda')
+        aberta(): void {}
+      }
+      expect(declaracaoDeAcesso(Controlador.prototype.fechada)).toEqual({
+        tipo: 'AUTENTICADA',
+        exigePapel: 'dono',
+      });
+      expect(declaracaoDeAcesso(Controlador.prototype.aberta)).toEqual({
+        tipo: 'PUBLICA',
+        motivo: 'sonda',
+      });
+    });
+
+    test('método sem declaração, e o que não é função, não têm declaração', () => {
+      class Controlador {
+        rota(): void {}
+      }
+      expect(declaracaoDeAcesso(Controlador.prototype.rota)).toBeUndefined();
+      for (const estranho of [undefined, null, 'rota', {}, 1]) {
+        expect(declaracaoDeAcesso(estranho)).toBeUndefined();
+      }
+    });
+
+    test.each<[string, DeclaracaoDeAcesso]>([
+      ['PUBLICA', { tipo: 'PUBLICA', motivo: 'forjada' }],
+      ['AUTENTICADA sem papel', { tipo: 'AUTENTICADA' }],
+      ['AUTENTICADA de mecânico', { tipo: 'AUTENTICADA', exigePapel: 'mecanico' }],
+    ])(
+      "SetMetadata cru (%s) sobre @Autenticada('dono') não vale: a rota fica sem declaração",
+      (_, forjada) => {
+        class Controlador {
+          @SetMetadata(META_ACESSO, forjada)
+          @Autenticada('dono')
+          arquivar(): void {}
+        }
+        // O metadado cru está lá, com a forma certa...
+        expect(new Reflector().get(META_ACESSO, Controlador.prototype.arquivar)).toEqual(forjada);
+        // ...e não é declaração. Nem a forjada vale, nem a de baixo volta: fecha.
+        expect(declaracaoDeAcesso(Controlador.prototype.arquivar)).toBeUndefined();
+      },
+    );
+
+    test('SetMetadata cru sozinho, e cópia campo a campo de uma declaração de verdade, não valem', () => {
+      class Controlador {
+        @Publica('sonda')
+        aberta(): void {}
+
+        @SetMetadata(META_ACESSO, { tipo: 'PUBLICA', motivo: 'sonda' })
+        copia(): void {}
+      }
+      const verdadeira = declaracaoDeAcesso(Controlador.prototype.aberta)!;
+      expect(declaracaoDeAcesso(Controlador.prototype.copia)).toBeUndefined();
+      class Outro {
+        @SetMetadata(META_ACESSO, { ...verdadeira })
+        copia(): void {}
+      }
+      expect(declaracaoDeAcesso(Outro.prototype.copia)).toBeUndefined();
+    });
+
+    test('a declaração não pode ser alterada depois de feita', () => {
+      class Controlador {
+        @Autenticada('dono')
+        arquivar(): void {}
+      }
+      const declaracao = declaracaoDeAcesso(Controlador.prototype.arquivar)!;
+      expect(Object.isFrozen(declaracao)).toBe(true);
+      expect(() => {
+        (declaracao as { tipo: string }).tipo = 'PUBLICA';
+      }).toThrow(TypeError);
+    });
+  });
 
   /** ADR-0020: o dono faz tudo. O papel declarado na rota é o mínimo. */
   test('papel exigido é papel mínimo: o dono satisfaz qualquer exigência', () => {

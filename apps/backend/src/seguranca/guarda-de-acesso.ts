@@ -23,15 +23,13 @@
  *  sessão de endurecimento da autenticação, antes da ASS-1]
  */
 import { CanActivate, ExecutionContext, HttpStatus, Inject, Injectable } from '@nestjs/common';
-import { Reflector } from '@nestjs/core';
 import { UnidadeDeTrabalho, VARIAVEL_DE_EMPRESA } from '../banco/unidade-de-trabalho';
 import { ErroDeNegocio } from '../comum/erro';
 import { CONFIGURACAO, Configuracao } from '../config/configuracao';
 import {
   contextoDoAcesso,
-  DeclaracaoDeAcesso,
+  declaracaoDeAcesso,
   ehPapel,
-  META_ACESSO,
   papelSatisfaz,
   RequisicaoComAcesso,
 } from './declaracoes';
@@ -67,16 +65,14 @@ const LER_PAPEL = `select current_setting('${VARIAVEL_DE_EMPRESA}') as empresa_d
 @Injectable()
 export class GuardaDeAcesso implements CanActivate {
   constructor(
-    @Inject(Reflector) private readonly reflector: Reflector,
     @Inject(CONFIGURACAO) private readonly config: Configuracao,
     @Inject(UnidadeDeTrabalho) private readonly unidade: UnidadeDeTrabalho,
   ) {}
 
   async canActivate(contexto: ExecutionContext): Promise<boolean> {
-    const declaracao = this.reflector.get<DeclaracaoDeAcesso | undefined>(
-      META_ACESSO,
-      contexto.getHandler(),
-    );
+    // Só vale declaração que nasceu em @Autenticada ou @Publica; metadado posto por outro caminho
+    // é rota sem declaração.
+    const declaracao = declaracaoDeAcesso(contexto.getHandler());
     if (declaracao === undefined) {
       throw new ErroDeNegocio('SEG_SEM_PERMISSAO', REQUISITO, { status: HttpStatus.FORBIDDEN });
     }

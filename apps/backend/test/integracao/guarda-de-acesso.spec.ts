@@ -26,6 +26,7 @@ import {
   Post,
   Put,
   RequestMethod,
+  SetMetadata,
 } from '@nestjs/common';
 import { DiscoveryService, MetadataScanner, ModulesContainer, Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
@@ -44,6 +45,7 @@ import { CadastroDeUsuario } from '../../src/seguranca/cadastro-de-usuario';
 import {
   Autenticada,
   DeclaracaoDeAcesso,
+  declaracaoDeAcesso,
   META_ACESSO,
   Papel,
   Publica,
@@ -64,6 +66,65 @@ const SENHA = `ensaio-${randomBytes(12).toString('hex')}`;
 
 /** Quantas vezes o corpo de cada rota de ensaio rodou: recusa de verdade não chega nele. */
 const atendidas = { soDoDono: 0, deTodos: 0, doMecanico: 0 };
+
+/** Quantas vezes rodou o corpo de uma rota cuja declaração não vale: tem de ficar em zero. */
+let indevidas = 0;
+
+/**
+ * Decorador que embrulha o método, como fazem os de cache, de medição e de transação: devolve uma
+ * função NOVA. O metadado que um decorador de baixo gravou fica na função antiga.
+ */
+const Embrulhado = (): MethodDecorator => (_alvo, _nome, descritor) => {
+  const original = descritor.value as unknown as (...argumentos: unknown[]) => unknown;
+  const embrulho = function (this: unknown, ...argumentos: unknown[]): unknown {
+    return original.apply(this, argumentos);
+  };
+  (descritor as PropertyDescriptor).value = embrulho;
+  return descritor;
+};
+
+/**
+ * Rotas com cara de protegida e declaração que não vale (RG-016). Nenhuma pode atender.
+ * `@Publica` sobre `@Embrulhado` sobre `@Autenticada` não está aqui porque nem carrega: é teste
+ * de unidade, em declaracoes.spec.ts.
+ */
+@Controller('ensaio/forjada')
+class ControladorForjado {
+  // Metadado cru, com a mesma chave, por cima da declaração de verdade.
+  @Post('publica-sobre-dono')
+  @SetMetadata(META_ACESSO, { tipo: 'PUBLICA', motivo: 'forjada' })
+  @Autenticada('dono')
+  publicaSobreDono() {
+    indevidas += 1;
+    return { atendida: true };
+  }
+
+  // Metadado cru sozinho: tem a forma de uma declaração e não nasceu em @Publica.
+  @Post('so-publica')
+  @SetMetadata(META_ACESSO, { tipo: 'PUBLICA', motivo: 'forjada' })
+  soPublica() {
+    indevidas += 1;
+    return { atendida: true };
+  }
+
+  // Rebaixa a exigência de dono para "qualquer usuário".
+  @Post('autenticada-sobre-dono')
+  @SetMetadata(META_ACESSO, { tipo: 'AUTENTICADA' })
+  @Autenticada('dono')
+  autenticadaSobreDono() {
+    indevidas += 1;
+    return { atendida: true };
+  }
+
+  // A declaração ficou na função antiga: a rota que o Nest atende não tem nenhuma.
+  @Post('embrulhada')
+  @Embrulhado()
+  @Autenticada()
+  embrulhada() {
+    indevidas += 1;
+    return { atendida: true };
+  }
+}
 
 /**
  * Rotas de ensaio, só deste teste, presas à mesma montagem do processo: a guarda global e o
@@ -99,7 +160,7 @@ class ControladorDeEnsaio {
   }
 }
 
-@Module({ controllers: [ControladorDeEnsaio] })
+@Module({ controllers: [ControladorDeEnsaio, ControladorForjado] })
 class EnsaioModule {}
 
 let banco: BancoMigrado;
@@ -213,6 +274,7 @@ beforeEach(() => {
   atendidas.soDoDono = 0;
   atendidas.deTodos = 0;
   atendidas.doMecanico = 0;
+  indevidas = 0;
 });
 
 afterEach(() => {
@@ -325,6 +387,43 @@ describe('As recusas da guarda citam a RG-016', () => {
     ['mecânico em rota de dono', 403, () => chamar('so-do-dono', tokenDe(mecanico))],
   ])('%s', async (_, situacao, pedido) => {
     expect(await requisitoDaRecusa(pedido, situacao)).toBe('RG-016');
+  });
+});
+
+/**
+ * RG-016 [INVIOLÁVEL]: rota que parece declarada e não está. A guarda só aceita declaração que
+ * nasceu em @Autenticada ou @Publica; metadado com a mesma chave e a mesma forma, posto por outro
+ * caminho, é rota sem declaração — negada, com ou sem token, de qualquer papel.
+ */
+describe('Declaração que não nasceu em @Autenticada ou @Publica não vale', () => {
+  const FORJADAS = ['publica-sobre-dono', 'so-publica', 'autenticada-sobre-dono', 'embrulhada'];
+
+  test.each(FORJADAS)('%s: negada sem token, e o corpo da rota não roda', async (rota) => {
+    const resposta = await request(aplicacao.getHttpServer()).post(`/ensaio/forjada/${rota}`);
+    expect(resposta.status).toBe(403);
+    expect(resposta.body).toEqual(SEM_PERMISSAO);
+    expect(indevidas).toBe(0);
+  });
+
+  test.each(FORJADAS)('%s: negada também para o dono e para o mecânico', async (rota) => {
+    for (const usuario of [dono, mecanico]) {
+      const resposta = await request(aplicacao.getHttpServer())
+        .post(`/ensaio/forjada/${rota}`)
+        .set('Authorization', `Bearer ${tokenDe(usuario)}`);
+      expect(resposta.status).toBe(403);
+      expect(resposta.body).toEqual(SEM_PERMISSAO);
+    }
+    expect(indevidas).toBe(0);
+  });
+
+  test('negada antes de qualquer consulta ao banco', async () => {
+    const espiao = vi.spyOn(unidade, 'emTransacao');
+    for (const rota of FORJADAS) {
+      await request(aplicacao.getHttpServer())
+        .post(`/ensaio/forjada/${rota}`)
+        .set('Authorization', `Bearer ${tokenDe(dono)}`);
+    }
+    expect(espiao).not.toHaveBeenCalled();
   });
 });
 
@@ -662,7 +761,7 @@ describe('A leitura do papel acontece dentro do contexto de oficina', () => {
   });
 });
 
-describe('Consulta que falha é recusa, nunca permissão', () => {
+describe('Consulta que falha é falha: nunca permissão, nunca recusa disfarçada (RG-016)', () => {
   test('banco que falha na leitura do papel: 500, e o corpo da rota não roda', async () => {
     vi.spyOn(unidade, 'emTransacao').mockRejectedValue(new Error('conexão perdida'));
     for (const rota of ['so-do-dono', 'de-todos'] as const) {
@@ -727,7 +826,10 @@ interface RotaRegistrada {
   readonly metodo: string;
   readonly trilha: string;
   readonly onde: string;
+  /** A declaração que a guarda aceita: a que nasceu em @Autenticada ou @Publica. */
   readonly declaracao: DeclaracaoDeAcesso | undefined;
+  /** Há metadado de acesso no método que a guarda NÃO aceita: posto por outro caminho. */
+  readonly forjada: boolean;
 }
 
 const lista = (valor: unknown): string[] =>
@@ -757,7 +859,10 @@ function rotasRegistradas(app: INestApplication): RotaRegistrada[] {
       const metodoDaClasse = (prototipo as Record<string, unknown>)[nome] as () => unknown;
       const verbo = Reflect.getMetadata('method', metodoDaClasse) as RequestMethod | undefined;
       if (verbo === undefined) continue;
-      const declaracao = reflector.get<DeclaracaoDeAcesso | undefined>(META_ACESSO, metodoDaClasse);
+      // A mesma leitura da guarda. O metadado cru só serve para dizer por que a rota foi recusada.
+      const declaracao = declaracaoDeAcesso(metodoDaClasse);
+      const forjada =
+        declaracao === undefined && reflector.get(META_ACESSO, metodoDaClasse) !== undefined;
       for (const base of bases) {
         for (const trilha of lista(Reflect.getMetadata('path', metodoDaClasse) ?? '')) {
           rotas.push({
@@ -765,6 +870,7 @@ function rotasRegistradas(app: INestApplication): RotaRegistrada[] {
             trilha: juntarTrilha(base, trilha),
             onde: `${classe}.${nome}`,
             declaracao,
+            forjada,
           });
         }
       }
@@ -780,6 +886,10 @@ function defeitosDeDeclaracao(rotas: readonly RotaRegistrada[]): string[] {
   const defeitos: string[] = [];
   for (const rota of rotas) {
     const nome = `${rota.metodo} ${rota.trilha} (${rota.onde})`;
+    if (rota.forjada) {
+      defeitos.push(`${nome}: declaração de acesso que não nasceu em @Autenticada ou @Publica`);
+      continue;
+    }
     if (rota.declaracao === undefined) {
       defeitos.push(`${nome}: sem declaração de acesso`);
       continue;
@@ -857,10 +967,17 @@ describe('Varredura das rotas registradas (foco de revisão 3)', () => {
       tipo: 'AUTENTICADA',
       exigePapel: 'mecanico',
     });
-    // A única rota de ensaio sem declaração é acusada, e só ela.
-    expect(defeitosDeDeclaracao(rotas)).toEqual([
-      'POST /ensaio/sem-declaracao (ControladorDeEnsaio.semDeclaracao): sem declaração de acesso',
-    ]);
+    // As rotas de ensaio erradas de propósito são acusadas, e só elas.
+    const forjada = 'declaração de acesso que não nasceu em @Autenticada ou @Publica';
+    expect(defeitosDeDeclaracao(rotas).sort()).toEqual(
+      [
+        `POST /ensaio/forjada/autenticada-sobre-dono (ControladorForjado.autenticadaSobreDono): ${forjada}`,
+        'POST /ensaio/forjada/embrulhada (ControladorForjado.embrulhada): sem declaração de acesso',
+        `POST /ensaio/forjada/publica-sobre-dono (ControladorForjado.publicaSobreDono): ${forjada}`,
+        `POST /ensaio/forjada/so-publica (ControladorForjado.soPublica): ${forjada}`,
+        'POST /ensaio/sem-declaracao (ControladorDeEnsaio.semDeclaracao): sem declaração de acesso',
+      ].sort(),
+    );
   });
 
   /**
