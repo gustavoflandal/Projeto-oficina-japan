@@ -13,7 +13,7 @@
  * O que a leitura decide:
  * - usuário que não está na oficina do token (registro removido, ou escondido pela RLS): 401, o
  *   mesmo de um token inválido, em toda rota autenticada, exija ela papel ou não;
- * - papel diferente do que a rota exige, ou valor que não é papel: 403;
+ * - papel que não alcança o mínimo que a rota exige, ou valor que não é papel: 403;
  * - consulta que falha: a falha segue como falha (500). Nunca vira permissão, e nunca vira "sem
  *   papel" — erro lido como ausência seria recusa silenciosa escondendo um defeito.
  *
@@ -32,6 +32,7 @@ import {
   DeclaracaoDeAcesso,
   ehPapel,
   META_ACESSO,
+  papelSatisfaz,
   RequisicaoComAcesso,
 } from './declaracoes';
 import { Acesso, lerTokenDeAcesso } from './token';
@@ -46,16 +47,19 @@ const ESQUEMA = 'Bearer ';
 const REQUISITO = 'RG-016';
 
 /**
- * Uma linha sempre, com ou sem usuário. A primeira coluna lê a variável de contexto do jeito que
- * as políticas RLS leem, sem o segundo argumento: fora da unidade de trabalho a consulta FALHA
- * por construção, exista o usuário ou não, e a guarda ainda confere que o contexto é o do token.
+ * Uma linha sempre, com ou sem usuário: o contexto em que a consulta rodou e, debaixo da RLS, o
+ * papel do usuário (usuário de outra oficina não é achado).
  *
- * A política RLS sozinha já fez a consulta falhar sem contexto nos ensaios com PostgreSQL 16,
- * inclusive para usuário que não existe. Mas ali a falha depende de o banco avaliar a política
- * numa busca por chave que não acha linha — e vazio sem erro, aqui, seria lido como "usuário não
- * existe". A coluna tira essa dependência.
+ * O que cada parte segura, medido em guarda-de-acesso.spec.ts — nenhuma promete mais que isto:
+ * - A política RLS da tabela faz a consulta falhar sem contexto. É a defesa principal (RG-001).
+ * - A primeira coluna lê a variável na forma estrita, sem o segundo argumento (`missing_ok`).
+ *   Numa conexão que NUNCA recebeu contexto ela faz a consulta falhar no banco mesmo sem a RLS.
+ *   Só isso: numa conexão que já teve contexto, a variável volta como texto vazio, sem erro.
+ * - Esse caso, e o de contexto de outra oficina, quem pega é a conferência em `lerPapel`, que
+ *   compara a coluna com a oficina do token e lança. A coluna existe para alimentar a conferência.
  *
- * A subconsulta lê o papel debaixo da RLS: usuário de outra oficina não é achado.
+ * RG-016: nas três a saída é falha (500), nunca recusa. Com `missing_ok` a primeira deixaria de
+ * ser falha do banco.
  */
 const LER_PAPEL = `select current_setting('${VARIAVEL_DE_EMPRESA}') as empresa_do_contexto,
         (select u.papel from plataforma.usuario u where u.id = $1) as papel`;
@@ -103,7 +107,8 @@ export class GuardaDeAcesso implements CanActivate {
     if (!ehPapel(papel)) {
       throw new ErroDeNegocio('SEG_SEM_PERMISSAO', REQUISITO, { status: HttpStatus.FORBIDDEN });
     }
-    if (declaracao.exigePapel !== undefined && papel !== declaracao.exigePapel) {
+    // Papel mínimo: o dono satisfaz qualquer exigência (ADR-0020).
+    if (declaracao.exigePapel !== undefined && !papelSatisfaz(papel, declaracao.exigePapel)) {
       throw new ErroDeNegocio('SEG_SEM_PERMISSAO', REQUISITO, { status: HttpStatus.FORBIDDEN });
     }
     requisicao.acesso = acesso;

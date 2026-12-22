@@ -63,7 +63,7 @@ const SENHA_DO_BANCO = randomBytes(24).toString('hex');
 const SENHA = `ensaio-${randomBytes(12).toString('hex')}`;
 
 /** Quantas vezes o corpo de cada rota de ensaio rodou: recusa de verdade não chega nele. */
-const atendidas = { soDoDono: 0, deTodos: 0 };
+const atendidas = { soDoDono: 0, deTodos: 0, doMecanico: 0 };
 
 /**
  * Rotas de ensaio, só deste teste, presas à mesma montagem do processo: a guarda global e o
@@ -82,6 +82,13 @@ class ControladorDeEnsaio {
   @Autenticada()
   deTodos() {
     atendidas.deTodos += 1;
+    return { atendida: true };
+  }
+
+  @Post('do-mecanico')
+  @Autenticada('mecanico')
+  doMecanico() {
+    atendidas.doMecanico += 1;
     return { atendida: true };
   }
 
@@ -125,7 +132,7 @@ async function usuarioNovo(papel: Papel, empresaId = OFICINA_A): Promise<string>
 const tokenDe = (usuarioId: string, empresaId = OFICINA_A): string =>
   emitirTokenDeAcesso({ empresaId, usuarioId }, SEGREDO_DO_TOKEN);
 
-type Rota = 'so-do-dono' | 'de-todos' | 'sem-declaracao';
+type Rota = 'so-do-dono' | 'de-todos' | 'do-mecanico' | 'sem-declaracao';
 
 function chamar(rota: Rota, token?: string) {
   const pedido = request(aplicacao.getHttpServer()).post(`/ensaio/${rota}`);
@@ -205,6 +212,7 @@ afterAll(async () => {
 beforeEach(() => {
   atendidas.soDoDono = 0;
   atendidas.deTodos = 0;
+  atendidas.doMecanico = 0;
 });
 
 afterEach(() => {
@@ -251,6 +259,27 @@ describe('Papel exigido pela rota (ADR-0020)', () => {
     expect((await chamar('de-todos', tokenDe(mecanico))).status).toBe(201);
     expect((await chamar('de-todos', tokenDe(dono))).status).toBe(201);
     expect(atendidas.deTodos).toBe(2);
+  });
+
+  /**
+   * O papel declarado é o MÍNIMO. ADR-0020: "o dono faz tudo" — rota que exige mecânico não pode
+   * recusar o dono.
+   */
+  test('papel exigido é papel mínimo: rota de mecânico aceita o mecânico e o dono', async () => {
+    expect((await chamar('do-mecanico', tokenDe(mecanico))).status).toBe(201);
+    expect((await chamar('do-mecanico', tokenDe(dono))).status).toBe(201);
+    expect(atendidas.doMecanico).toBe(2);
+    // E o mínimo não vale ao contrário: mecânico segue fora da rota de dono.
+    const recusa = await chamar('so-do-dono', tokenDe(mecanico));
+    expect(recusa.status).toBe(403);
+    expect(recusa.body).toEqual(SEM_PERMISSAO);
+    expect(atendidas.soDoDono).toBe(0);
+  });
+
+  test('rota de mecânico ainda exige token e usuário que existe', async () => {
+    expect((await chamar('do-mecanico')).body).toEqual(NAO_AUTENTICADO);
+    expect((await chamar('do-mecanico', tokenDe(randomUUID()))).body).toEqual(NAO_AUTENTICADO);
+    expect(atendidas.doMecanico).toBe(0);
   });
 
   test('sem token, a rota de dono responde não autenticado, e não sem permissão', async () => {
@@ -378,14 +407,14 @@ describe('Usuário que não está no banco é recusado', () => {
       expect(resposta.status, rota).toBe(401);
       expect(resposta.body, rota).toEqual(NAO_AUTENTICADO);
     }
-    expect(atendidas).toEqual({ soDoDono: 1, deTodos: 1 });
+    expect(atendidas).toEqual({ soDoDono: 1, deTodos: 1, doMecanico: 0 });
   });
 
   test('usuário que nunca existiu é recusado, inclusive em rota sem exigência de papel', async () => {
     const token = tokenDe(randomUUID());
     expect((await chamar('so-do-dono', token)).body).toEqual(NAO_AUTENTICADO);
     expect((await chamar('de-todos', token)).body).toEqual(NAO_AUTENTICADO);
-    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0 });
+    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0, doMecanico: 0 });
   });
 
   test('dono de uma oficina com token de outra não é achado: a RLS esconde o registro', async () => {
@@ -397,7 +426,7 @@ describe('Usuário que não está no banco é recusado', () => {
       expect(resposta.status, rota).toBe(401);
       expect(resposta.body, rota).toEqual(NAO_AUTENTICADO);
     }
-    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0 });
+    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0, doMecanico: 0 });
   });
 });
 
@@ -511,7 +540,7 @@ describe('A leitura do papel acontece dentro do contexto de oficina', () => {
         await cliente.end();
       }
     }
-    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0 });
+    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0, doMecanico: 0 });
   });
 
   test('conexão que já serviu a OUTRA oficina e ficou sem contexto: falha, e não herda a oficina anterior', async () => {
@@ -534,7 +563,87 @@ describe('A leitura do papel acontece dentro do contexto de oficina', () => {
         await cliente.end();
       }
     }
-    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0 });
+    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0, doMecanico: 0 });
+  });
+
+  /**
+   * As duas defesas da própria guarda, com a RLS fora da conta: a conexão é do superusuário do
+   * teste, que ignora RLS mesmo com FORCE. Nos dois testes acima quem derruba a consulta pode ser
+   * a política; aqui ela não existe, o usuário É achado, e sobra só o que a guarda escreveu.
+   *
+   * RG-016: consulta sem contexto é FALHA do banco, não recusa. A leitura da variável na consulta
+   * tem de ser a forma estrita, sem o segundo argumento (`missing_ok`): com ele o banco devolveria
+   * nulo sem erro.
+   */
+  async function conexaoQueIgnoraRls(): Promise<Client> {
+    const url = new URL(process.env.TESTE_BANCO_URL_ADMIN!);
+    url.pathname = `/${NOME_DO_BANCO}`;
+    const cliente = new Client({ connectionString: url.toString() });
+    await cliente.connect();
+    const { rows } = await cliente.query<{ ignora: boolean }>(
+      `select rolsuper or rolbypassrls as ignora from pg_roles where rolname = current_user`,
+    );
+    expect(rows).toEqual([{ ignora: true }]);
+    return cliente;
+  }
+
+  test('sem RLS e sem contexto nenhum: é a consulta que falha, no banco, pela variável ausente', async () => {
+    for (const [caso, usuarioId] of usuarios()) {
+      const cliente = await conexaoQueIgnoraRls();
+      try {
+        const { falhas } = desligarOContexto(cliente);
+        for (const rota of ['so-do-dono', 'de-todos', 'do-mecanico'] as const) {
+          const resposta = await chamar(rota, tokenDe(usuarioId));
+          expect(resposta.status, `${caso}, ${rota}`).toBe(500);
+          expect(resposta.body, `${caso}, ${rota}`).toEqual(ERRO_INTERNO);
+        }
+        expect(falhas, caso).toHaveLength(3);
+        for (const falha of falhas) {
+          // Erro do PostgreSQL, com o código dele — não a conferência da guarda, que viria depois.
+          expect(falha, caso).toMatchObject({
+            code: '42704',
+            message: 'unrecognized configuration parameter "app.empresa_id"',
+          });
+        }
+      } finally {
+        vi.restoreAllMocks();
+        await cliente.end();
+      }
+    }
+    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0, doMecanico: 0 });
+  });
+
+  test('sem RLS, em conexão que já teve contexto: a variável volta vazia sem erro, e quem nega é a conferência da guarda', async () => {
+    const cliente = await conexaoQueIgnoraRls();
+    try {
+      await cliente.query('begin');
+      await cliente.query(`select set_config('app.empresa_id', $1, true)`, [OFICINA_A]);
+      await cliente.query('commit');
+      // A premissa: aqui o banco não acusa nada, e o papel do dono é lido de fato.
+      const { rows } = await cliente.query(
+        `select current_setting('app.empresa_id') as contexto,
+                (select papel from plataforma.usuario where id = $1) as papel`,
+        [dono],
+      );
+      expect(rows).toEqual([{ contexto: '', papel: 'dono' }]);
+
+      const { falhas } = desligarOContexto(cliente);
+      for (const rota of ['so-do-dono', 'de-todos', 'do-mecanico'] as const) {
+        const resposta = await chamar(rota, tokenDe(dono));
+        expect(resposta.status, rota).toBe(500);
+        expect(resposta.body, rota).toEqual(ERRO_INTERNO);
+      }
+      expect(falhas).toHaveLength(3);
+      for (const falha of falhas) {
+        expect((falha as Error).message).toBe(
+          'A leitura do papel rodou fora do contexto de oficina do token',
+        );
+      }
+    } finally {
+      vi.restoreAllMocks();
+      await cliente.end();
+    }
+    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0, doMecanico: 0 });
   });
 
   test('contexto de outra oficina que não a do token: a guarda acusa em vez de ler', async () => {
@@ -549,7 +658,7 @@ describe('A leitura do papel acontece dentro do contexto de oficina', () => {
       expect(resposta.status, rota).toBe(500);
       expect(resposta.body, rota).toEqual(ERRO_INTERNO);
     }
-    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0 });
+    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0, doMecanico: 0 });
   });
 });
 
@@ -561,7 +670,7 @@ describe('Consulta que falha é recusa, nunca permissão', () => {
       expect(resposta.status, rota).toBe(500);
       expect(resposta.body, rota).toEqual(ERRO_INTERNO);
     }
-    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0 });
+    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0, doMecanico: 0 });
   });
 
   test('a falha não deixa rastro: o pedido seguinte do mesmo dono é atendido', async () => {
@@ -585,7 +694,7 @@ describe('Consulta que falha é recusa, nunca permissão', () => {
           estranho,
           usuario,
         ]);
-        for (const rota of ['so-do-dono', 'de-todos'] as const) {
+        for (const rota of ['so-do-dono', 'de-todos', 'do-mecanico'] as const) {
           const resposta = await chamar(rota, tokenDe(usuario));
           expect(resposta.status, `"${estranho}", ${rota}`).toBe(403);
           expect(resposta.body, `"${estranho}", ${rota}`).toEqual(SEM_PERMISSAO);
@@ -598,7 +707,7 @@ describe('Consulta que falha é recusa, nunca permissão', () => {
            add constraint usuario_papel_check check (papel in ('dono', 'mecanico'))`,
       );
     }
-    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0 });
+    expect(atendidas).toEqual({ soDoDono: 0, deTodos: 0, doMecanico: 0 });
     expect((await chamar('so-do-dono', tokenDe(usuario))).status).toBe(201);
   });
 });
@@ -744,6 +853,10 @@ describe('Varredura das rotas registradas (foco de revisão 3)', () => {
       rotas.find((rota) => rota.trilha === trilha)?.declaracao;
     expect(declaracaoDe('/ensaio/so-do-dono')).toEqual({ tipo: 'AUTENTICADA', exigePapel: 'dono' });
     expect(declaracaoDe('/ensaio/de-todos')).toEqual({ tipo: 'AUTENTICADA' });
+    expect(declaracaoDe('/ensaio/do-mecanico')).toEqual({
+      tipo: 'AUTENTICADA',
+      exigePapel: 'mecanico',
+    });
     // A única rota de ensaio sem declaração é acusada, e só ela.
     expect(defeitosDeDeclaracao(rotas)).toEqual([
       'POST /ensaio/sem-declaracao (ControladorDeEnsaio.semDeclaracao): sem declaração de acesso',
