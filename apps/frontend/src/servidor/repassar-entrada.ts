@@ -1,31 +1,52 @@
 /**
- * Leva o pedido de entrada do navegador até a API e traz a resposta de volta, sem mexer.
+ * Leva o pedido de entrada e o de renovação do navegador até a API e traz a resposta de volta.
  *
- * A página fala só com a própria origem; o endereço da API fica no servidor. Este é o único
- * caminho repassado: não é um repasse genérico.
+ * A página fala só com a própria origem; o endereço da API fica no servidor. São dois caminhos
+ * repassados, cada um com a sua função: não é um repasse genérico.
  *
- * RG-015 [INVIOLÁVEL]: o corpo leva a senha e a resposta leva o token. Nada daqui vai para o
- * registro, nem em caso de falha.
+ * RG-015 [INVIOLÁVEL]: o corpo da entrada leva a senha, e o cookie leva o token. Nada daqui vai
+ * para o registro, nem em caso de falha.
  *
- * A rota não tem autenticação — é a porta de entrada. Por isso o corpo nunca é lido inteiro antes
- * de se saber o tamanho: o que passa do teto é recusado pelo tamanho declarado, sem ler, e a
- * leitura conta os bytes e desiste no pedaço que passa do teto.
+ * A sessão mora num cookie `HttpOnly` que a API escreve e este repasse entrega sem mexer
+ * (LACUNA-018). O navegador manda cookie sozinho, inclusive em pedido disparado por outra página,
+ * e a entrada passou a deixar sessão no navegador de quem a recebe. Por isso, antes de ler o
+ * corpo e de chamar a API, o pedido é conferido:
+ * - `Origin`, quando vem, tem de ser exatamente a origem pública da configuração;
+ * - `Sec-Fetch-Site`, quando vem, tem de ser `same-origin`;
+ * - na entrada, o tipo de conteúdo tem de ser `application/json`. Formulário de outra página só
+ *   consegue mandar os três tipos simples, e antes eles eram reescritos para JSON aqui.
+ * Pedido sem `Origin` e sem `Sec-Fetch-Site` passa: navegador manda `Origin` em todo POST que sai
+ * de outra origem, e o cookie `SameSite=Strict` não acompanha pedido de outro sítio.
+ *
+ * O que a conferência de origem NÃO é: freio de tentativas. Quem monta o pedido fora do navegador
+ * escreve o `Origin` que quiser, ou nenhum.
+ *
+ * A entrada não tem autenticação — é a porta de entrada. Por isso o corpo nunca é lido inteiro
+ * antes de se saber o tamanho: o que passa do teto é recusado pelo tamanho declarado, sem ler, e a
+ * leitura conta os bytes e desiste no pedaço que passa do teto. O teto protege a memória deste
+ * servidor; também não é freio de tentativas.
  *
  * [DEBITO: LACUNA-014 — a API vê todos os pedidos de entrada vindos deste servidor: o endereço de
  *  quem pediu não segue adiante. O freio de tentativas por origem terá de ser feito aqui, ou este
  *  repasse terá de levar o endereço à API de um jeito que ela possa confiar — sessão-alvo: a de
  *  endurecimento da autenticação, antes da ASS-1]
- * [DEBITO: LACUNA-018 — o repasse aceita pedido de qualquer origem (não confere Origin nem
- *  Sec-Fetch-Site) e com qualquer tipo de conteúdo. Hoje a resposta não cria cookie, então pedido
- *  forjado de outra página não ganha nada; passa a importar quando a sessão for para cookie —
- *  sessão-alvo: a que decidir a LACUNA-018]
+ * [DEBITO: toda rota futura deste servidor que levar o cookie de sessão à API precisa passar por
+ *  `deOutroSitio` antes de qualquer trabalho. Aqui são só duas, conferidas uma a uma; a API
+ *  confere de novo o `Origin` em toda rota, mas só se o repasse o levar junto, como estes levam —
+ *  sessão-alvo: a primeira que criar rota de dado no frontend (CAD-1, Task 7)]
  */
 import { CABECALHO_DE_CORRELACAO, lerCorrelacao } from '../entrada/correlacao';
 
 export interface DependenciasDoRepasse {
   readonly apiUrl: string;
+  /** A origem em que o navegador vê o sistema, como vem da configuração. */
+  readonly origemPublica: string;
   readonly buscar: typeof fetch;
 }
+
+const COOKIE_DE_SESSAO = 'oficina_sessao';
+/** As letras de um token assinado: base64url e ponto. */
+const FORMA_DE_TOKEN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)*$/;
 
 /**
  * Em bytes. Email e senha têm teto de 200 caracteres cada na API; o que passa disto não é
@@ -41,6 +62,98 @@ const recusa = (situacao: number): Response =>
   new Response(null, { status: situacao, headers: SEM_CACHE });
 
 type Corpo = { readonly lido: string } | { readonly recusado: 400 | 413 };
+
+/**
+ * Se o pedido veio de outro lugar que não a própria página do sistema. Comparação exata: sem
+ * lista, sem curinga, sem "termina com". Um cabeçalho bom não compensa o outro ruim.
+ */
+function deOutroSitio(requisicao: Request, origemPublica: string): boolean {
+  const origem = requisicao.headers.get('origin');
+  if (origem !== null && origem !== origemPublica) return true;
+  const sitio = requisicao.headers.get('sec-fetch-site');
+  return sitio !== null && sitio !== 'same-origin';
+}
+
+function ehJson(requisicao: Request): boolean {
+  const tipo = requisicao.headers.get('content-type');
+  if (tipo === null) return false;
+  return tipo.split(';')[0]!.trim().toLowerCase() === 'application/json';
+}
+
+/**
+ * O cookie de sessão que o navegador mandou, pronto para seguir à API, ou null. Os outros cookies
+ * não seguem. Repetido não vale nenhum: não há como saber qual é o do servidor.
+ */
+function cookieDeSessaoDoPedido(requisicao: Request): string | null {
+  const cabecalho = requisicao.headers.get('cookie');
+  if (cabecalho === null) return null;
+  const valores: string[] = [];
+  for (const par of cabecalho.split(';')) {
+    const igual = par.indexOf('=');
+    if (igual === -1 || par.slice(0, igual).trim() !== COOKIE_DE_SESSAO) continue;
+    valores.push(par.slice(igual + 1).trim());
+  }
+  const valor = valores[0];
+  if (valores.length !== 1 || valor === undefined || !FORMA_DE_TOKEN.test(valor)) return null;
+  return `${COOKIE_DE_SESSAO}=${valor}`;
+}
+
+/**
+ * O `Set-Cookie` de sessão que a API escreveu, inteiro, ou null se ela não escreveu exatamente um
+ * com a forma combinada: `HttpOnly`, `SameSite=Strict`, `Path=/` e nenhum `Domain`. O `Secure` é
+ * decisão da API, pelo ambiente dela, e atravessa como veio. Cookie de outro nome não atravessa.
+ */
+function cookieDeSessaoDaApi(daApi: Response): string | null {
+  const deSessao = daApi.headers
+    .getSetCookie()
+    .filter((cookie) => cookie.startsWith(`${COOKIE_DE_SESSAO}=`));
+  const cookie = deSessao[0];
+  if (deSessao.length !== 1 || cookie === undefined) return null;
+  const [par, ...resto] = cookie.split(';');
+  if (!FORMA_DE_TOKEN.test(par!.slice(COOKIE_DE_SESSAO.length + 1))) return null;
+  const atributos = resto.map((atributo) => atributo.trim().toLowerCase());
+  const tem = (atributo: string): boolean => atributos.includes(atributo);
+  if (!tem('httponly') || !tem('samesite=strict') || !tem('path=/')) return null;
+  if (atributos.some((atributo) => atributo.startsWith('domain'))) return null;
+  return cookie;
+}
+
+/**
+ * Chama a API e monta a resposta para o navegador. Só a situação, o corpo, a correlação e — em
+ * resposta 200 — o cookie de sessão voltam. Nenhum outro cabeçalho da API atravessa.
+ *
+ * 200 sem o cookie de sessão na forma combinada vira 502: entregá-lo seria dizer à tela que há
+ * sessão quando o navegador não ficou com nenhuma, ou ficou com uma mal guardada.
+ */
+async function chamarApi(
+  requisicao: Request,
+  { apiUrl, buscar }: DependenciasDoRepasse,
+  caminho: string,
+  enviar: { readonly cabecalhos: Record<string, string>; readonly corpo?: string },
+): Promise<Response> {
+  const paraApi = { ...enviar.cabecalhos };
+  // Já conferida: se veio, é a origem pública. Vai junto para a API conferir de novo.
+  const origem = requisicao.headers.get('origin');
+  if (origem !== null) paraApi.origin = origem;
+  const daApi = await buscar(`${apiUrl}${caminho}`, {
+    method: 'POST',
+    headers: paraApi,
+    body: enviar.corpo,
+    cache: 'no-store',
+    redirect: 'error',
+    signal: AbortSignal.timeout(TEMPO_LIMITE_MS),
+  });
+  const cabecalhos = new Headers({ ...SEM_CACHE, 'content-type': 'application/json' });
+  // A correlação é o código que o dono da oficina informa ao suporte (RG-010).
+  const correlacao = lerCorrelacao(daApi.headers.get(CABECALHO_DE_CORRELACAO));
+  if (correlacao !== undefined) cabecalhos.set(CABECALHO_DE_CORRELACAO, correlacao);
+  if (daApi.status === 200) {
+    const cookie = cookieDeSessaoDaApi(daApi);
+    if (cookie === null) return recusa(502);
+    cabecalhos.append('set-cookie', cookie);
+  }
+  return new Response(await daApi.text(), { status: daApi.status, headers: cabecalhos });
+}
 
 /**
  * Lê o corpo sem nunca guardar mais que o teto. O tamanho declarado é conferido antes, para
@@ -79,25 +192,38 @@ async function lerCorpoAteOTeto(requisicao: Request): Promise<Corpo> {
 
 export async function repassarEntrada(
   requisicao: Request,
-  { apiUrl, buscar }: DependenciasDoRepasse,
+  dependencias: DependenciasDoRepasse,
 ): Promise<Response> {
   try {
+    if (deOutroSitio(requisicao, dependencias.origemPublica)) return recusa(403);
+    if (!ehJson(requisicao)) return recusa(415);
     const corpo = await lerCorpoAteOTeto(requisicao);
     if ('recusado' in corpo) return recusa(corpo.recusado);
-    const daApi = await buscar(`${apiUrl}/autenticacao/entrar`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: corpo.lido,
-      cache: 'no-store',
-      redirect: 'error',
-      signal: AbortSignal.timeout(TEMPO_LIMITE_MS),
+    // Nada de cookie nem de autorização de quem pediu segue adiante: a entrada não tem sessão.
+    return await chamarApi(requisicao, dependencias, '/autenticacao/entrar', {
+      cabecalhos: { 'content-type': 'application/json' },
+      corpo: corpo.lido,
     });
-    // Só a situação, o corpo e a correlação voltam. Nenhum outro cabeçalho da API atravessa.
-    const cabecalhos: Record<string, string> = { ...SEM_CACHE, 'content-type': 'application/json' };
-    // A correlação é o código que o dono da oficina informa ao suporte (RG-010).
-    const correlacao = lerCorrelacao(daApi.headers.get(CABECALHO_DE_CORRELACAO));
-    if (correlacao !== undefined) cabecalhos[CABECALHO_DE_CORRELACAO] = correlacao;
-    return new Response(await daApi.text(), { status: daApi.status, headers: cabecalhos });
+  } catch {
+    return recusa(502);
+  }
+}
+
+/**
+ * Renovação: só o cookie de sessão segue para a API. O corpo do pedido não é lido — a renovação
+ * não tem corpo — e pedido sem um cookie de sessão é 401 aqui mesmo, sem chamar a API.
+ */
+export async function repassarRenovacao(
+  requisicao: Request,
+  dependencias: DependenciasDoRepasse,
+): Promise<Response> {
+  try {
+    if (deOutroSitio(requisicao, dependencias.origemPublica)) return recusa(403);
+    const cookie = cookieDeSessaoDoPedido(requisicao);
+    if (cookie === null) return recusa(401);
+    return await chamarApi(requisicao, dependencias, '/autenticacao/renovar', {
+      cabecalhos: { cookie },
+    });
   } catch {
     return recusa(502);
   }

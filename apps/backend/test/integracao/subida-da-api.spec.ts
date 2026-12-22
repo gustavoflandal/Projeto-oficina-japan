@@ -68,6 +68,7 @@ function ambiente(bancoUrl: string): NodeJS.ProcessEnv {
     OFICINA_PORTA: '3100',
     BANCO_URL: bancoUrl,
     SEGREDO_DO_TOKEN: randomBytes(32).toString('hex'),
+    OFICINA_ORIGEM_PUBLICA: 'http://localhost:3101',
   };
 }
 
@@ -80,7 +81,14 @@ async function subir(bancoUrl: string): Promise<INestApplication> {
 }
 
 function configuracaoCom(bancoUrl: string): Configuracao {
-  return { bancoUrl, porta: 3100, segredoDoToken: 'x'.repeat(32), ambiente: 'local' };
+  return {
+    bancoUrl,
+    porta: 3100,
+    segredoDoToken: 'x'.repeat(32),
+    ambiente: 'local',
+    origemPublica: 'http://localhost:3101',
+    cookieSeguro: false,
+  };
 }
 
 /** A mensagem da recusa. Falha o teste se a API subir. */

@@ -8,6 +8,8 @@ const config: Configuracao = {
   porta: 3100,
   segredoDoToken: 's'.repeat(32),
   ambiente: 'local',
+  origemPublica: 'http://localhost:3101',
+  cookieSeguro: false,
 };
 /** Dublê da leitura: este teste é do serviço, sem banco. Email nenhum existe. */
 const semUsuario = { porEmail: async () => null } as unknown as LeituraDeAutenticacao;

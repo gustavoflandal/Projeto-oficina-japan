@@ -1,7 +1,21 @@
-import { BadRequestException, Body, Controller, HttpCode, Inject, Post } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Inject,
+  Post,
+  Req,
+  Res,
+} from '@nestjs/common';
+import type { Response } from 'express';
 import { z } from 'zod';
-import { AutenticacaoService, SessaoAberta } from './autenticacao.service';
-import { Publica } from './declaracoes';
+import { ErroDeNegocio } from '../comum/erro';
+import { CONFIGURACAO, Configuracao } from '../config/configuracao';
+import { AutenticacaoService, SessaoAberta, SessaoRenovada } from './autenticacao.service';
+import { lerCookieDeSessao, montarCookieDeSessao } from './cookie-de-sessao';
+import { Autenticada, Publica, RequisicaoComAcesso } from './declaracoes';
 
 /**
  * Os limites dependem só do que veio, nunca do que existe no banco. O teto da senha impede que
@@ -20,15 +34,65 @@ const entrada = z.strictObject({
 
 @Controller('autenticacao')
 export class AutenticacaoController {
-  constructor(@Inject(AutenticacaoService) private readonly autenticacao: AutenticacaoService) {}
+  constructor(
+    @Inject(AutenticacaoService) private readonly autenticacao: AutenticacaoService,
+    @Inject(CONFIGURACAO) private readonly config: Configuracao,
+  ) {}
 
+  /**
+   * A origem do pedido já foi conferida pela guarda, antes de chegar aqui (ver `guarda-de-acesso`).
+   * Isso não é freio de tentativas: a LACUNA-014 continua aberta.
+   */
   @Post('entrar')
   @HttpCode(200)
   @Publica('Entrada no sistema com email e senha: é aqui que o token nasce')
-  entrar(@Body() corpo: unknown): Promise<SessaoAberta> {
+  async entrar(
+    @Body() corpo: unknown,
+    @Res({ passthrough: true }) resposta: Response,
+  ): Promise<SessaoAberta> {
     const lido = entrada.safeParse(corpo);
     // Sem detalhe do zod na exceção: ele repete o valor recebido, e o valor pode ser a senha.
     if (!lido.success) throw new BadRequestException();
-    return this.autenticacao.entrar(lido.data);
+    const { token, sessao } = await this.autenticacao.entrar(lido.data);
+    this.gravarSessao(resposta, token, sessao.expiraEmSegundos);
+    return sessao;
+  }
+
+  /**
+   * Troca o cookie de sessão por outro, de prazo cheio.
+   *
+   * @Autenticada() sem papel: exige sessão válida de usuário que existe na oficina — a guarda lê o
+   * usuário no banco agora — e nenhum papel. Dono e mecânico renovam a própria sessão.
+   *
+   * A renovação é do cookie, e só dele: token que chegou pelo cabeçalho de autorização passa pela
+   * guarda, mas não renova. Corpo e consulta não são lidos.
+   */
+  @Post('renovar')
+  @HttpCode(200)
+  @Autenticada()
+  renovar(
+    @Req() requisicao: RequisicaoComAcesso,
+    @Res({ passthrough: true }) resposta: Response,
+  ): SessaoRenovada {
+    const acesso = requisicao.acesso;
+    if (acesso === undefined) {
+      throw new Error('Rota sem acesso resolvido: falta declarar a rota como @Autenticada');
+    }
+    if (lerCookieDeSessao(requisicao.headers.cookie) === null) {
+      throw new ErroDeNegocio('SEG_NAO_AUTENTICADO', 'RG-016', { status: HttpStatus.UNAUTHORIZED });
+    }
+    const { token, sessao } = this.autenticacao.renovar(acesso);
+    this.gravarSessao(resposta, token, sessao.expiraEmSegundos);
+    return sessao;
+  }
+
+  /** `Secure` vem da configuração tipada (`cookieSeguro`): aqui não se lê ambiente. */
+  private gravarSessao(resposta: Response, token: string, validadeEmSegundos: number): void {
+    resposta.setHeader(
+      'Set-Cookie',
+      montarCookieDeSessao(token, validadeEmSegundos, this.config.cookieSeguro),
+    );
+    // Resposta que cria sessão não pode ficar guardada em cache nenhum pelo caminho.
+    resposta.setHeader('Cache-Control', 'no-store');
   }
 }

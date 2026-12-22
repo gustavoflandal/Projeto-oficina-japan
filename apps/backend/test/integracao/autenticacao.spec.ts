@@ -12,6 +12,7 @@
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Controller, Get, INestApplication, Inject, Module, Post } from '@nestjs/common';
+import type { Response as RespostaHttp } from 'supertest';
 import * as jwt from 'jsonwebtoken';
 import { escapeIdentifier, escapeLiteral, Pool } from 'pg';
 import request from 'supertest';
@@ -26,7 +27,11 @@ import { POOL_BANCO } from '../../src/infra/infra.module';
 import { CadastroDeUsuario } from '../../src/seguranca/cadastro-de-usuario';
 import { Autenticada, Contexto, Publica } from '../../src/seguranca/declaracoes';
 import { gerarResumoDaSenha, senhaConfere } from '../../src/seguranca/senha';
-import { lerTokenDeAcesso, VALIDADE_DO_ACESSO_SEGUNDOS } from '../../src/seguranca/token';
+import {
+  emitirTokenDeAcesso,
+  lerTokenDeAcesso,
+  VALIDADE_DO_ACESSO_SEGUNDOS,
+} from '../../src/seguranca/token';
 import { BancoMigrado, criarBancoMigrado } from './apoio/banco-migrado';
 import { derrubarPapeisDescartaveis, nomeDePapelDescartavel } from './apoio/papeis-de-teste';
 import { semearOficina } from './apoio/semeadura';
@@ -43,6 +48,12 @@ const SENHA_ERRADA = `errada-${randomBytes(12).toString('hex')}`;
 const EMAIL_DA_A = 'dono@oficina-a.jp';
 const EMAIL_DA_B = 'dono@oficina-b.jp';
 const EMAIL_DE_NINGUEM = 'ninguem@oficina-c.jp';
+const EMAIL_DO_MECANICO = 'mecanico@oficina-a.jp';
+const SENHA_DO_MECANICO = `pneu-${randomBytes(12).toString('hex')}`;
+
+/** O endereço em que o navegador vê o sistema: é a única origem de que a API aceita pedido. */
+const ORIGEM = 'http://localhost:3101';
+const ORIGEM_DE_PRODUCAO = 'https://balcao.oficina.example';
 
 const RESUMO_NO_ERRO = '$argon2id$v=19$m=65536,t=3,p=4$c2FsZGV0ZXN0ZQ$aGFzaGRlZW5zYWlv';
 
@@ -96,6 +107,8 @@ let papelDaApi: string;
 let cadastro: CadastroDeUsuario;
 let usuarioDaA: string;
 let usuarioDaB: string;
+/** A mesma API em ambiente de produção, no mesmo banco: é nela que o cookie sai com Secure. */
+let deProducao: INestApplication;
 
 /** Tudo o que o processo escreveu na saída: é aqui que credencial não pode aparecer. */
 const saida: string[] = [];
@@ -116,23 +129,60 @@ function capturarSaida(): void {
 
 const servidor = () => aplicacao.getHttpServer();
 
+function pedirRenovacao(cabecalhos: Record<string, string> = {}, em = servidor()) {
+  const pedido = request(em).post('/autenticacao/renovar');
+  for (const [nome, valor] of Object.entries(cabecalhos)) void pedido.set(nome, valor);
+  return pedido.send();
+}
+
+/** Token assinado com o segredo certo, com emissão e vencimento escolhidos (segundos de agora). */
+function tokenAssinado(usuarioId: string, emitidoHa: number, venceEm: number): string {
+  const agora = Math.floor(Date.now() / 1000);
+  const token = jwt.sign(
+    { emp: OFICINA_A, iat: agora - emitidoHa, exp: agora + venceEm },
+    SEGREDO_DO_TOKEN,
+    { algorithm: 'HS256', subject: usuarioId, issuer: 'oficina' },
+  );
+  tokensEmitidos.push(token);
+  return token;
+}
+
 function pedirEntrada(corpo: unknown, correlacao?: string) {
   const pedido = request(servidor()).post('/autenticacao/entrar');
   if (correlacao !== undefined) void pedido.set('x-correlacao', correlacao);
   return pedido.send(corpo as object);
 }
 
-async function entrar(email: string, senha: string): Promise<string> {
-  const resposta = await pedirEntrada({ email, senha });
-  expect(resposta.status).toBe(200);
-  const token = (resposta.body as { tokenDeAcesso: string }).tokenDeAcesso;
+/** Os cookies que a resposta manda gravar, cada um inteiro, com os atributos. */
+function cookiesDa(resposta: RespostaHttp): string[] {
+  const bruto = resposta.headers['set-cookie'] as string[] | string | undefined;
+  if (bruto === undefined) return [];
+  return Array.isArray(bruto) ? bruto : [bruto];
+}
+
+/** O token que a resposta entregou no cookie de sessão. Falha se não houver exatamente um. */
+function tokenNoCookie(resposta: RespostaHttp): string {
+  const cookies = cookiesDa(resposta);
+  expect(cookies).toHaveLength(1);
+  const achado = /^oficina_sessao=([^;]+);/.exec(cookies[0]!);
+  expect(achado, 'a resposta não trouxe o cookie oficina_sessao').not.toBeNull();
+  const token = achado![1]!;
   tokensEmitidos.push(token);
   return token;
 }
 
+const cookieCom = (token: string): string => `oficina_sessao=${token}`;
+
+async function entrar(email: string, senha: string): Promise<string> {
+  const resposta = await pedirEntrada({ email, senha });
+  expect(resposta.status).toBe(200);
+  return tokenNoCookie(resposta);
+}
+
+/** O token segue como o navegador o manda: no cookie de sessão. */
 function chamarRotaProtegida(opcoes: { token?: string; corpo?: object; consulta?: object }) {
   const pedido = request(servidor()).post('/ensaio/protegida');
-  if (opcoes.token !== undefined) void pedido.set('Authorization', `Bearer ${opcoes.token}`);
+  if (opcoes.token !== undefined) void pedido.set('Cookie', cookieCom(opcoes.token));
   if (opcoes.consulta !== undefined) void pedido.query(opcoes.consulta);
   return pedido.send(opcoes.corpo ?? {});
 }
@@ -164,13 +214,15 @@ beforeAll(async () => {
   url.username = papelDaApi;
   url.password = SENHA_DO_BANCO;
 
-  const configuracao = carregarConfiguracao({
+  const ambiente = {
     TZ: 'Asia/Tokyo',
     OFICINA_AMBIENTE: 'local',
     OFICINA_PORTA: '3100',
     BANCO_URL: url.toString(),
     SEGREDO_DO_TOKEN,
-  });
+    OFICINA_ORIGEM_PUBLICA: ORIGEM,
+  };
+  const configuracao = carregarConfiguracao(ambiente);
   @Module({ imports: [AplicacaoModule.com(configuracao), EnsaioModule] })
   class RaizDeEnsaio {}
   aplicacao = await montarAplicacao(
@@ -179,6 +231,18 @@ beforeAll(async () => {
     new RegistroMascarado(segredosDa(configuracao)),
   );
   await aplicacao.init();
+
+  const configuracaoDeProducao = carregarConfiguracao({
+    ...ambiente,
+    OFICINA_AMBIENTE: 'producao',
+    OFICINA_ORIGEM_PUBLICA: ORIGEM_DE_PRODUCAO,
+  });
+  deProducao = await montarAplicacao(
+    AplicacaoModule.com(configuracaoDeProducao),
+    configuracaoDeProducao,
+    new RegistroMascarado(segredosDa(configuracaoDeProducao)),
+  );
+  await deProducao.init();
 
   // Os usuários entram pelo caminho real: a aplicação, como oficina_app, debaixo da RLS.
   cadastro = aplicacao.get(CadastroDeUsuario);
@@ -197,12 +261,21 @@ beforeAll(async () => {
       papel: 'dono',
     })
   ).usuarioId;
+  await cadastro.criar(contextoDa(OFICINA_A), {
+    email: EMAIL_DO_MECANICO,
+    senha: SENHA_DO_MECANICO,
+    papel: 'mecanico',
+  });
 });
 
 afterAll(async () => {
   vi.restoreAllMocks();
   try {
-    await aplicacao?.close();
+    try {
+      await deProducao?.close();
+    } finally {
+      await aplicacao?.close();
+    }
   } finally {
     try {
       await banco?.derrubar();
@@ -297,18 +370,15 @@ describe('Cadastro de usuário', () => {
 });
 
 describe('Entrada', () => {
-  test('email e senha certos devolvem o token, a validade e o idioma — e mais nada', async () => {
+  test('email e senha certos devolvem no corpo a validade e o idioma — e mais nada', async () => {
     const resposta = await pedirEntrada({ email: EMAIL_DA_A, senha: SENHA_DA_A });
     expect(resposta.status).toBe(200);
-    expect(Object.keys(resposta.body as object).sort()).toEqual([
-      'expiraEmSegundos',
-      'idioma',
-      'tokenDeAcesso',
-    ]);
-    const corpo = resposta.body as { tokenDeAcesso: string; expiraEmSegundos: number };
-    tokensEmitidos.push(corpo.tokenDeAcesso);
-    expect(corpo.expiraEmSegundos).toBe(VALIDADE_DO_ACESSO_SEGUNDOS);
-    expect(lerTokenDeAcesso(corpo.tokenDeAcesso, SEGREDO_DO_TOKEN)).toEqual({
+    // O token não está mais aqui: a página não tem o que guardar, e script nenhum tem o que ler.
+    expect(Object.keys(resposta.body as object).sort()).toEqual(['expiraEmSegundos', 'idioma']);
+    expect((resposta.body as { expiraEmSegundos: number }).expiraEmSegundos).toBe(
+      VALIDADE_DO_ACESSO_SEGUNDOS,
+    );
+    expect(lerTokenDeAcesso(tokenNoCookie(resposta), SEGREDO_DO_TOKEN)).toEqual({
       empresaId: OFICINA_A,
       usuarioId: usuarioDaA,
     });
@@ -316,7 +386,7 @@ describe('Entrada', () => {
 
   test('a senha nunca volta em claro nem em hash na resposta', async () => {
     const r = await pedirEntrada({ email: EMAIL_DA_A, senha: SENHA_DA_A });
-    tokensEmitidos.push((r.body as { tokenDeAcesso: string }).tokenDeAcesso);
+    tokenNoCookie(r);
     const tudo = JSON.stringify(r.body) + JSON.stringify(r.headers);
     expect(tudo).not.toContain(SENHA_DA_A);
     expect(tudo).not.toMatch(/\$argon2/);
@@ -331,10 +401,8 @@ describe('Entrada', () => {
   test('o idioma é o do usuário ou, sem ele, o padrão da oficina', async () => {
     const daA = await pedirEntrada({ email: EMAIL_DA_A, senha: SENHA_DA_A });
     const daB = await pedirEntrada({ email: EMAIL_DA_B, senha: SENHA_DA_B });
-    tokensEmitidos.push(
-      (daA.body as { tokenDeAcesso: string }).tokenDeAcesso,
-      (daB.body as { tokenDeAcesso: string }).tokenDeAcesso,
-    );
+    tokenNoCookie(daA);
+    tokenNoCookie(daB);
     // A oficina A é pt-BR e o usuário dela escolheu ja; o da B herda o ja da oficina.
     expect((daA.body as { idioma: string }).idioma).toBe('ja');
     expect((daB.body as { idioma: string }).idioma).toBe('ja');
@@ -574,6 +642,426 @@ describe('Nada revela que um email existe', () => {
       expect(recusa).toBeInstanceOf(Error);
       expect(recusa).not.toBeInstanceOf(ErroDeNegocio);
     });
+  });
+});
+
+describe('Sessão em cookie (LACUNA-018)', () => {
+  const entrarEmProducao = () =>
+    request(deProducao.getHttpServer())
+      .post('/autenticacao/entrar')
+      .send({ email: EMAIL_DA_A, senha: SENHA_DA_A });
+
+  test('a entrada devolve o token em cookie, não no corpo', async () => {
+    const resposta = await entrarEmProducao();
+    expect(resposta.status).toBe(200);
+    const token = tokenNoCookie(resposta);
+    expect(lerTokenDeAcesso(token, SEGREDO_DO_TOKEN)).toEqual({
+      empresaId: OFICINA_A,
+      usuarioId: usuarioDaA,
+    });
+    // O cookie inteiro, atributo por atributo: nenhum a menos, e nenhum Domain a mais.
+    expect(cookiesDa(resposta)[0]).toBe(
+      `oficina_sessao=${token}; Max-Age=${VALIDADE_DO_ACESSO_SEGUNDOS}; Path=/; HttpOnly; ` +
+        'SameSite=Strict; Secure',
+    );
+    // O corpo não contém o token: nem no campo antigo, nem em outro, nem em pedaço.
+    expect(resposta.body).toEqual({
+      expiraEmSegundos: VALIDADE_DO_ACESSO_SEGUNDOS,
+      idioma: 'ja',
+    });
+    expect(resposta.body).not.toHaveProperty('tokenDeAcesso');
+    expect(resposta.text).not.toContain(token);
+    expect(resposta.text).not.toContain(token.split('.')[2]!);
+    expect(resposta.text).not.toMatch(/eyJ/);
+    // Resposta que cria sessão não fica guardada em cache nenhum pelo caminho.
+    expect(resposta.headers['cache-control']).toBe('no-store');
+  });
+
+  test('só o ambiente local tira o Secure, e tira só ele', async () => {
+    const resposta = await pedirEntrada({ email: EMAIL_DA_A, senha: SENHA_DA_A });
+    const token = tokenNoCookie(resposta);
+    expect(cookiesDa(resposta)[0]).toBe(
+      `oficina_sessao=${token}; Max-Age=${VALIDADE_DO_ACESSO_SEGUNDOS}; Path=/; HttpOnly; ` +
+        'SameSite=Strict',
+    );
+  });
+
+  test('entrada recusada não cria cookie: nem por senha errada, nem por corpo malformado', async () => {
+    const senhaErrada = await pedirEntrada({ email: EMAIL_DA_A, senha: SENHA_ERRADA });
+    expect(senhaErrada.status).toBe(401);
+    expect(cookiesDa(senhaErrada)).toEqual([]);
+    const malformado = await pedirEntrada({ email: EMAIL_DA_A });
+    expect(malformado.status).toBe(400);
+    expect(cookiesDa(malformado)).toEqual([]);
+  });
+
+  test('a guarda aceita o token vindo do cookie', async () => {
+    const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    const resposta = await request(servidor())
+      .post('/ensaio/protegida')
+      .set('Cookie', `tema=escuro; ${cookieCom(token)}; outro=1`)
+      .send({});
+    expect(resposta.status).toBe(201);
+    expect(resposta.body).toEqual({
+      empresaId: OFICINA_A,
+      autor: { tipo: 'USUARIO', usuarioId: usuarioDaA },
+      oficinas: ['Oficina A'],
+    });
+  });
+
+  test('o cabeçalho de autorização continua valendo para quem não é navegador', async () => {
+    const resposta = await request(servidor())
+      .post('/ensaio/protegida')
+      .set('Authorization', `Bearer ${await entrar(EMAIL_DA_B, SENHA_DA_B)}`)
+      .send({});
+    expect(resposta.status).toBe(201);
+    expect((resposta.body as { empresaId: string }).empresaId).toBe(OFICINA_B);
+  });
+
+  test('token em dois lugares ao mesmo tempo é recusado: não se escolhe um', async () => {
+    const daA = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    const daB = await entrar(EMAIL_DA_B, SENHA_DA_B);
+    for (const [noCookie, noCabecalho] of [
+      [daA, daB],
+      [daB, daA],
+      [daA, daA],
+    ] as const) {
+      const resposta = await request(servidor())
+        .post('/ensaio/protegida')
+        .set('Cookie', cookieCom(noCookie))
+        .set('Authorization', `Bearer ${noCabecalho}`)
+        .send({});
+      expect(resposta.status).toBe(401);
+      expect((resposta.body as { codigo: string }).codigo).toBe('SEG_NAO_AUTENTICADO');
+    }
+  });
+
+  test('cookie de sessão repetido no mesmo pedido é recusado, na ordem que for', async () => {
+    const daA = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    const daB = await entrar(EMAIL_DA_B, SENHA_DA_B);
+    for (const cookie of [
+      `${cookieCom(daA)}; ${cookieCom(daB)}`,
+      `${cookieCom(daB)}; ${cookieCom(daA)}`,
+      `${cookieCom(daA)}; ${cookieCom(daA)}`,
+    ]) {
+      const resposta = await request(servidor())
+        .post('/ensaio/protegida')
+        .set('Cookie', cookie)
+        .send({});
+      expect(resposta.status).toBe(401);
+    }
+  });
+
+  test.each([
+    ['cookie com outro nome', (token: string) => `sessao=${token}`],
+    ['valor entre aspas', (token: string) => `oficina_sessao="${token}"`],
+    [
+      'token com esquema Bearer dentro do cookie',
+      (token: string) => `oficina_sessao=Bearer ${token}`,
+    ],
+    ['valor vazio', () => 'oficina_sessao='],
+  ])('cookie malformado (%s) é recusado', async (_caso, montar) => {
+    const resposta = await request(servidor())
+      .post('/ensaio/protegida')
+      .set('Cookie', montar(await entrar(EMAIL_DA_A, SENHA_DA_A)))
+      .send({});
+    expect(resposta.status).toBe(401);
+  });
+});
+
+describe('Renovação da sessão (LACUNA-017, só a renovação)', () => {
+  test('renovar devolve cookie novo e prazo novo', async () => {
+    // Emitido há dez minutos: faltam cinco para vencer.
+    const antigo = tokenAssinado(usuarioDaA, 600, 300);
+    const resposta = await pedirRenovacao({ Cookie: cookieCom(antigo) });
+    expect(resposta.status).toBe(200);
+    expect(resposta.body).toEqual({ expiraEmSegundos: VALIDADE_DO_ACESSO_SEGUNDOS });
+    const novo = tokenNoCookie(resposta);
+    expect(novo).not.toBe(antigo);
+    expect(cookiesDa(resposta)[0]).toBe(
+      `oficina_sessao=${novo}; Max-Age=${VALIDADE_DO_ACESSO_SEGUNDOS}; Path=/; HttpOnly; ` +
+        'SameSite=Strict',
+    );
+    expect(lerTokenDeAcesso(novo, SEGREDO_DO_TOKEN)).toEqual({
+      empresaId: OFICINA_A,
+      usuarioId: usuarioDaA,
+    });
+    const vencimentoDe = (token: string) => (jwt.decode(token) as { exp: number }).exp;
+    const agora = Math.floor(Date.now() / 1000);
+    expect(vencimentoDe(novo) - vencimentoDe(antigo)).toBeGreaterThanOrEqual(595);
+    expect(vencimentoDe(novo)).toBeGreaterThanOrEqual(agora + VALIDADE_DO_ACESSO_SEGUNDOS - 5);
+    expect(vencimentoDe(novo)).toBeLessThanOrEqual(agora + VALIDADE_DO_ACESSO_SEGUNDOS);
+    expect(resposta.text).not.toMatch(/eyJ/);
+    expect(resposta.headers['cache-control']).toBe('no-store');
+    // E o cookie novo abre a rota protegida.
+    expect((await chamarRotaProtegida({ token: novo })).status).toBe(201);
+  });
+
+  test('em produção o cookie renovado também sai com Secure', async () => {
+    const resposta = await pedirRenovacao(
+      { Cookie: cookieCom(tokenAssinado(usuarioDaA, 600, 300)) },
+      deProducao.getHttpServer(),
+    );
+    expect(resposta.status).toBe(200);
+    expect(cookiesDa(resposta)[0]).toMatch(/; HttpOnly; SameSite=Strict; Secure$/);
+  });
+
+  test('o token renovado leva só os identificadores, como o da entrada', async () => {
+    const resposta = await pedirRenovacao({
+      Cookie: cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A)),
+    });
+    const conteudo = jwt.decode(tokenNoCookie(resposta)) as Record<string, unknown>;
+    expect(Object.keys(conteudo).sort()).toEqual(['emp', 'exp', 'iat', 'iss', 'sub']);
+  });
+
+  test('renovar exige o cookie: sem token nenhum é 401, e não cria cookie', async () => {
+    const resposta = await pedirRenovacao();
+    expect(resposta.status).toBe(401);
+    expect(resposta.body).toEqual({
+      codigo: 'SEG_NAO_AUTENTICADO',
+      correlacao: expect.any(String),
+    });
+    expect(cookiesDa(resposta)).toEqual([]);
+  });
+
+  test('renovar exige o cookie: token válido só no cabeçalho de autorização não renova', async () => {
+    const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    // O mesmo token abre rota protegida pelo cabeçalho; a renovação é do cookie, e só dele.
+    const resposta = await pedirRenovacao({ Authorization: `Bearer ${token}` });
+    expect(resposta.status).toBe(401);
+    expect((resposta.body as { codigo: string }).codigo).toBe('SEG_NAO_AUTENTICADO');
+    expect(cookiesDa(resposta)).toEqual([]);
+  });
+
+  test('renovar com cookie expirado é recusado com 401', async () => {
+    // Assinatura certa, usuário que existe: a única coisa errada é o prazo, vencido há 1 s.
+    const vencido = tokenAssinado(usuarioDaA, 901, -1);
+    const resposta = await pedirRenovacao({ Cookie: cookieCom(vencido) });
+    expect(resposta.status).toBe(401);
+    expect(resposta.body).toEqual({
+      codigo: 'SEG_NAO_AUTENTICADO',
+      correlacao: expect.any(String),
+    });
+    expect(cookiesDa(resposta)).toEqual([]);
+    // O mesmo token, ainda dentro do prazo, renova: quem recusou acima foi o vencimento.
+    const vigente = await pedirRenovacao({ Cookie: cookieCom(tokenAssinado(usuarioDaA, 899, 1)) });
+    expect(vigente.status).toBe(200);
+    tokenNoCookie(vigente);
+  });
+
+  test('cookie com assinatura de outro segredo não renova', async () => {
+    const forjado = jwt.sign({ emp: OFICINA_A }, 'outro-segredo-com-32-caracteres!!!!', {
+      algorithm: 'HS256',
+      subject: usuarioDaA,
+      issuer: 'oficina',
+      expiresIn: 600,
+    });
+    const resposta = await pedirRenovacao({ Cookie: cookieCom(forjado) });
+    expect(resposta.status).toBe(401);
+    expect(cookiesDa(resposta)).toEqual([]);
+  });
+
+  test('quem não está mais na oficina não renova, mesmo com token ainda no prazo', async () => {
+    // A guarda lê o usuário no banco a cada pedido (ADR-0020): a renovação passa por ela.
+    const deQuemSaiu = emitirTokenDeAcesso(
+      { empresaId: OFICINA_A, usuarioId: randomUUID() },
+      SEGREDO_DO_TOKEN,
+    );
+    tokensEmitidos.push(deQuemSaiu);
+    const resposta = await pedirRenovacao({ Cookie: cookieCom(deQuemSaiu) });
+    expect(resposta.status).toBe(401);
+    expect(cookiesDa(resposta)).toEqual([]);
+    // Usuário de uma oficina com token dizendo outra: a RLS não o acha lá.
+    const deOutraOficina = emitirTokenDeAcesso(
+      { empresaId: OFICINA_B, usuarioId: usuarioDaA },
+      SEGREDO_DO_TOKEN,
+    );
+    tokensEmitidos.push(deOutraOficina);
+    expect((await pedirRenovacao({ Cookie: cookieCom(deOutraOficina) })).status).toBe(401);
+  });
+
+  test('a renovação não troca de usuário nem de oficina: sai quem entrou', async () => {
+    const resposta = await pedirRenovacao({
+      Cookie: cookieCom(await entrar(EMAIL_DA_B, SENHA_DA_B)),
+    });
+    expect(lerTokenDeAcesso(tokenNoCookie(resposta), SEGREDO_DO_TOKEN)).toEqual({
+      empresaId: OFICINA_B,
+      usuarioId: usuarioDaB,
+    });
+  });
+
+  test('a rota não exige papel: o mecânico renova a própria sessão, e não é recusado', async () => {
+    const doMecanico = await entrar(EMAIL_DO_MECANICO, SENHA_DO_MECANICO);
+    const resposta = await pedirRenovacao({ Cookie: cookieCom(doMecanico) });
+    expect(resposta.status).toBe(200);
+    tokenNoCookie(resposta);
+  });
+
+  test('corpo e consulta não entram na renovação: não há como pedir a sessão de outro', async () => {
+    const resposta = await request(servidor())
+      .post('/autenticacao/renovar')
+      .query({ empresaId: OFICINA_B, usuarioId: usuarioDaB })
+      .set('Cookie', cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A)))
+      .send({ empresaId: OFICINA_B, usuarioId: usuarioDaB, expiraEmSegundos: 999_999 });
+    expect(resposta.status).toBe(200);
+    expect(resposta.body).toEqual({ expiraEmSegundos: VALIDADE_DO_ACESSO_SEGUNDOS });
+    expect(lerTokenDeAcesso(tokenNoCookie(resposta), SEGREDO_DO_TOKEN)).toEqual({
+      empresaId: OFICINA_A,
+      usuarioId: usuarioDaA,
+    });
+  });
+});
+
+describe('Pedido de outro sítio (foco de revisão 1)', () => {
+  const ORIGEM_RECUSADA = { codigo: 'SEG_ORIGEM_RECUSADA', correlacao: expect.any(String) };
+
+  /** Espiões no que custa: a leitura do login (banco e argon2) e a transação da guarda. */
+  function vigiarTrabalho() {
+    const leitura = vi.spyOn(aplicacao.get(LeituraDeAutenticacao), 'porEmail');
+    const transacao = vi.spyOn(aplicacao.get(UnidadeDeTrabalho), 'emTransacao');
+    const pool = aplicacao.get<Pool>(POOL_BANCO);
+    const consulta = vi.spyOn(pool, 'query');
+    const conexao = vi.spyOn(pool, 'connect');
+    return {
+      chamadas: () =>
+        leitura.mock.calls.length +
+        transacao.mock.calls.length +
+        consulta.mock.calls.length +
+        conexao.mock.calls.length,
+      soltar: () =>
+        [leitura, transacao, consulta, conexao].forEach((espiao) => espiao.mockRestore()),
+    };
+  }
+
+  const OUTRAS_ORIGENS = [
+    ['outro sítio', 'https://sitio-de-terceiro.example'],
+    ['mesmo endereço em outra porta', 'http://localhost:3000'],
+    ['mesmo endereço em outro esquema', 'https://localhost:3101'],
+    ['endereço que começa igual', 'http://localhost:3101.sitio-de-terceiro.example'],
+    ['subdomínio do endereço', 'http://app.localhost:3101'],
+    ['origem opaca', 'null'],
+    ['a origem certa com barra', `${ORIGEM}/`],
+    ['a origem certa em outra caixa', 'HTTP://LOCALHOST:3101'],
+    ['a origem certa seguida de outra', `${ORIGEM}, https://sitio-de-terceiro.example`],
+  ] as const;
+
+  test.each(OUTRAS_ORIGENS)(
+    'entrar com Origin de %s é recusado antes de qualquer trabalho',
+    async (_caso, origem) => {
+      const trabalho = vigiarTrabalho();
+      try {
+        // Credenciais certas: se a origem não fosse conferida, isto abriria sessão.
+        const resposta = await request(servidor())
+          .post('/autenticacao/entrar')
+          .set('Origin', origem)
+          .send({ email: EMAIL_DA_A, senha: SENHA_DA_A });
+        expect(resposta.status).toBe(403);
+        expect(resposta.body).toEqual(ORIGEM_RECUSADA);
+        expect(cookiesDa(resposta)).toEqual([]);
+        expect(trabalho.chamadas()).toBe(0);
+      } finally {
+        trabalho.soltar();
+      }
+    },
+  );
+
+  test.each(OUTRAS_ORIGENS)(
+    'renovar com Origin de %s é recusado antes de qualquer trabalho',
+    async (_caso, origem) => {
+      const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+      const trabalho = vigiarTrabalho();
+      try {
+        // Cookie válido: é o pedido que o navegador da vítima mandaria.
+        const resposta = await pedirRenovacao({ Cookie: cookieCom(token), Origin: origem });
+        expect(resposta.status).toBe(403);
+        expect(resposta.body).toEqual(ORIGEM_RECUSADA);
+        expect(cookiesDa(resposta)).toEqual([]);
+        expect(trabalho.chamadas()).toBe(0);
+      } finally {
+        trabalho.soltar();
+      }
+    },
+  );
+
+  test('os espiões enxergam o trabalho quando ele acontece: a contagem acima não é cega', async () => {
+    const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    const trabalho = vigiarTrabalho();
+    try {
+      await pedirEntrada({ email: EMAIL_DA_A, senha: SENHA_ERRADA });
+      const depoisDaEntrada = trabalho.chamadas();
+      expect(depoisDaEntrada).toBeGreaterThan(0);
+      tokenNoCookie(await pedirRenovacao({ Cookie: cookieCom(token) }));
+      expect(trabalho.chamadas()).toBeGreaterThan(depoisDaEntrada);
+    } finally {
+      trabalho.soltar();
+    }
+  });
+
+  test('a origem recusada não chega nem a ter o corpo conferido: malformado também é 403', async () => {
+    const resposta = await request(servidor())
+      .post('/autenticacao/entrar')
+      .set('Origin', 'https://sitio-de-terceiro.example')
+      .send({ qualquer: 'coisa' });
+    expect(resposta.status).toBe(403);
+    expect(resposta.body).toEqual(ORIGEM_RECUSADA);
+  });
+
+  test('com a origem do próprio sistema, entrar e renovar são atendidos', async () => {
+    const entrada = await request(servidor())
+      .post('/autenticacao/entrar')
+      .set('Origin', ORIGEM)
+      .send({ email: EMAIL_DA_A, senha: SENHA_DA_A });
+    expect(entrada.status).toBe(200);
+    const renovacao = await pedirRenovacao({
+      Cookie: cookieCom(tokenNoCookie(entrada)),
+      Origin: ORIGEM,
+    });
+    expect(renovacao.status).toBe(200);
+    tokenNoCookie(renovacao);
+  });
+
+  test('sem Origin, entrar e renovar continuam atendidos', async () => {
+    // Quem não manda Origin não é página de outro sítio: navegador manda Origin em todo POST que
+    // sai de outra origem, e o cookie SameSite=Strict não acompanha pedido de outra página.
+    const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    const renovacao = await pedirRenovacao({ Cookie: cookieCom(token) });
+    expect(renovacao.status).toBe(200);
+    tokenNoCookie(renovacao);
+  });
+
+  test('cada API confere a própria origem: a de produção recusa a origem local', async () => {
+    const daLocal = await request(deProducao.getHttpServer())
+      .post('/autenticacao/entrar')
+      .set('Origin', ORIGEM)
+      .send({ email: EMAIL_DA_A, senha: SENHA_DA_A });
+    expect(daLocal.status).toBe(403);
+    const daPropria = await request(deProducao.getHttpServer())
+      .post('/autenticacao/entrar')
+      .set('Origin', ORIGEM_DE_PRODUCAO)
+      .send({ email: EMAIL_DA_A, senha: SENHA_DA_A });
+    expect(daPropria.status).toBe(200);
+    tokenNoCookie(daPropria);
+  });
+
+  test('a conferência vale para toda rota, não só para as duas: protegida, pública e sem declaração', async () => {
+    const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    const origem = 'https://sitio-de-terceiro.example';
+    const protegida = await request(servidor())
+      .post('/ensaio/protegida')
+      .set('Cookie', cookieCom(token))
+      .set('Origin', origem)
+      .send({});
+    expect(protegida.status).toBe(403);
+    expect(protegida.body).toEqual(ORIGEM_RECUSADA);
+    const publica = await request(servidor()).get('/health/live').set('Origin', origem);
+    expect(publica.status).toBe(403);
+    expect(publica.body).toEqual(ORIGEM_RECUSADA);
+  });
+
+  test('a recusa por origem fica no registro com o código, sem repetir a origem recebida', () => {
+    const log = logCapturado();
+    expect(log).toContain('SEG_ORIGEM_RECUSADA');
+    expect(log).not.toContain('sitio-de-terceiro');
   });
 });
 

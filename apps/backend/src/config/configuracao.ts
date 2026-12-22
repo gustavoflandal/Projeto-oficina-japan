@@ -20,6 +20,16 @@ export interface Configuracao {
   /** Segredo que assina o token de acesso. Mínimo de 32 caracteres. */
   readonly segredoDoToken: string;
   readonly ambiente: Ambiente;
+  /**
+   * A origem em que o navegador vê o sistema — o endereço do frontend —, escrita como o navegador
+   * a manda no cabeçalho `Origin`. Pedido que traz outra origem é recusado pela guarda.
+   */
+  readonly origemPublica: string;
+  /**
+   * Se o cookie de sessão sai com `Secure`. Só o ambiente `local`, que roda em http, o tira. É
+   * daqui que a decisão sai: o código que escreve o cookie não lê ambiente nenhum.
+   */
+  readonly cookieSeguro: boolean;
 }
 
 export interface ConfiguracaoDeMigracao {
@@ -63,6 +73,19 @@ const regraDoSegredo = exige('deve ter ao menos 32 caracteres');
 
 const senhaDePapel = () => z.string(exige('deve ser um texto'));
 
+const regraDaOrigem = exige('deve ser só a origem do sistema, como https://oficina.example');
+
+/** A origem como o navegador a escreve, ou null se o valor traz mais que uma origem. */
+function origemDe(valor: string): string | null {
+  if (!URL.canParse(valor)) return null;
+  const url = new URL(valor);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (url.username !== '' || url.password !== '') return null;
+  if (url.pathname !== '/' || url.search !== '' || url.hash !== '') return null;
+  if (/[?#,\s]/.test(valor)) return null;
+  return url.origin;
+}
+
 /** Vale para as duas cargas. RG-004 [INVIOLÁVEL]: JST também fora do compose e dos testes. */
 const comum = z.object({
   TZ: z.literal('Asia/Tokyo', exige('deve ser Asia/Tokyo')),
@@ -73,6 +96,9 @@ const esquemaDaApi = comum.extend({
   OFICINA_PORTA: z.string(regraDaPorta).refine(ehPorta, regraDaPorta).transform(Number),
   BANCO_URL: enderecoPostgres(),
   SEGREDO_DO_TOKEN: z.string(regraDoSegredo).min(32, regraDoSegredo),
+  OFICINA_ORIGEM_PUBLICA: z
+    .string(regraDaOrigem)
+    .refine((valor) => origemDe(valor) !== null, regraDaOrigem),
 });
 
 const esquemaDeMigracao = comum.extend({
@@ -111,11 +137,23 @@ function validar<T extends z.ZodType>(esquema: T, fonte: NodeJS.ProcessEnv): z.o
 /** Configuração da API. */
 export function carregarConfiguracao(fonte: NodeJS.ProcessEnv): Configuracao {
   const lido = validar(esquemaDaApi, fonte);
+  const origemPublica = origemDe(lido.OFICINA_ORIGEM_PUBLICA);
+  if (origemPublica === null) throw new Error('A origem pública passou da validação sem origem');
+  const cookieSeguro = lido.OFICINA_AMBIENTE !== 'local';
+  // Cookie com Secure não é aceito pelo navegador numa página http. A API subiria, a entrada
+  // responderia 200 e ninguém ficaria dentro, sem nenhuma pista. Cai aqui, na subida.
+  if (cookieSeguro && !origemPublica.startsWith('https://')) {
+    throw new ErroDeConfiguracao([
+      `OFICINA_ORIGEM_PUBLICA deve ser https quando OFICINA_AMBIENTE é ${lido.OFICINA_AMBIENTE}`,
+    ]);
+  }
   return Object.freeze({
     bancoUrl: lido.BANCO_URL,
     porta: lido.OFICINA_PORTA,
     segredoDoToken: lido.SEGREDO_DO_TOKEN,
     ambiente: lido.OFICINA_AMBIENTE,
+    origemPublica,
+    cookieSeguro,
   });
 }
 

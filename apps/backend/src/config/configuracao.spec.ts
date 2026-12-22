@@ -11,10 +11,16 @@ const semTz = {
   BANCO_URL: 'postgres://oficina_app:senha-do-app@127.0.0.1:5432/oficina_dev',
   BANCO_URL_MIGRACAO: 'postgres://postgres:senha-do-dono@127.0.0.1:5432/oficina_dev',
   SEGREDO_DO_TOKEN: 'segredo-de-teste-com-32-caracteres!!',
+  OFICINA_ORIGEM_PUBLICA: 'http://localhost:3101',
   OFICINA_APP_SENHA: 'senha-de-teste-do-app',
   OFICINA_WORKER_SENHA: 'senha-de-teste-do-worker',
 };
 const valido = { ...semTz, TZ: 'Asia/Tokyo' };
+const emProducao = {
+  ...valido,
+  OFICINA_AMBIENTE: 'producao',
+  OFICINA_ORIGEM_PUBLICA: 'https://balcao.oficina.example',
+};
 
 function problemasDe(
   fonte: NodeJS.ProcessEnv,
@@ -37,11 +43,63 @@ describe('Configuração', () => {
       porta: 3100,
       segredoDoToken: valido.SEGREDO_DO_TOKEN,
       ambiente: 'local',
+      origemPublica: 'http://localhost:3101',
+      cookieSeguro: false,
     });
     expect(Object.isFrozen(configuracao)).toBe(true);
-    expect(carregarConfiguracao({ ...valido, OFICINA_AMBIENTE: 'producao' }).ambiente).toBe(
-      'producao',
-    );
+    expect(carregarConfiguracao(emProducao).ambiente).toBe('producao');
+  });
+
+  describe('origem pública e cookie de sessão', () => {
+    test('o cookie só sai sem Secure no ambiente local; em produção, sempre com', () => {
+      expect(carregarConfiguracao(valido).cookieSeguro).toBe(false);
+      expect(carregarConfiguracao(emProducao).cookieSeguro).toBe(true);
+    });
+
+    test('a origem pública é obrigatória: sem ela a API não sabe de quem aceitar pedido', () => {
+      expect(problemasDe({ ...valido, OFICINA_ORIGEM_PUBLICA: undefined })).toEqual([
+        'OFICINA_ORIGEM_PUBLICA ausente',
+      ]);
+      expect(problemasDe({ ...valido, OFICINA_ORIGEM_PUBLICA: '  ' })).toEqual([
+        'OFICINA_ORIGEM_PUBLICA ausente',
+      ]);
+    });
+
+    test('a origem é guardada como o navegador a escreve no cabeçalho Origin', () => {
+      const origemDe = (valor: string) =>
+        carregarConfiguracao({ ...valido, OFICINA_ORIGEM_PUBLICA: valor }).origemPublica;
+      expect(origemDe('http://localhost:3101/')).toBe('http://localhost:3101');
+      expect(origemDe('HTTP://LocalHost:3101')).toBe('http://localhost:3101');
+      // A porta padrão do esquema não aparece no cabeçalho.
+      expect(origemDe('http://balcao.oficina.example:80')).toBe('http://balcao.oficina.example');
+    });
+
+    test.each([
+      'balcao.oficina.example',
+      'ftp://balcao.oficina.example',
+      'https://balcao.oficina.example/entrar',
+      'https://balcao.oficina.example/?x=1',
+      'https://balcao.oficina.example/#x',
+      'https://usuario:senha-vazada@balcao.oficina.example',
+      'https://a.example, https://b.example',
+      '*',
+      'null',
+    ])('origem que não é só uma origem (%s) derruba a carga', (valor) => {
+      const problemas = problemasDe({ ...valido, OFICINA_ORIGEM_PUBLICA: valor });
+      expect(problemas).toEqual([
+        'OFICINA_ORIGEM_PUBLICA deve ser só a origem do sistema, como https://oficina.example',
+      ]);
+      expect(problemas.join(' ')).not.toMatch(/vazad/);
+    });
+
+    test('em produção a origem tem de ser https: cookie Secure não volta por http', () => {
+      // Sem esta recusa a API subiria, a entrada responderia 200 e o navegador jogaria o cookie
+      // fora: ninguém entraria, e nada diria por quê.
+      expect(
+        problemasDe({ ...emProducao, OFICINA_ORIGEM_PUBLICA: 'http://balcao.oficina.example' }),
+      ).toEqual(['OFICINA_ORIGEM_PUBLICA deve ser https quando OFICINA_AMBIENTE é producao']);
+      expect(() => carregarConfiguracao(emProducao)).not.toThrow();
+    });
   });
 
   test('variável ausente derruba a carga nomeando a variável', () => {
@@ -64,6 +122,7 @@ describe('Configuração', () => {
       'OFICINA_PORTA ausente',
       'BANCO_URL ausente',
       'SEGREDO_DO_TOKEN ausente',
+      'OFICINA_ORIGEM_PUBLICA ausente',
     ]);
   });
 
@@ -164,7 +223,13 @@ describe('Separação entre a API e o migrador', () => {
 });
 
 describe('Segredos do processo, para a máscara do log (RG-015)', () => {
-  const base = { porta: 3100, segredoDoToken: 's'.repeat(32), ambiente: 'local' as const };
+  const base = {
+    porta: 3100,
+    segredoDoToken: 's'.repeat(32),
+    ambiente: 'local' as const,
+    origemPublica: 'http://localhost:3101',
+    cookieSeguro: false,
+  };
 
   it('lista o segredo do token e a senha do banco, como veio e decodificada', () => {
     const segredos = segredosDa({ ...base, bancoUrl: 'postgres://app:p%40ss%2Fw0rd@db:5432/x' });

@@ -233,6 +233,7 @@ beforeAll(async () => {
     OFICINA_PORTA: '3100',
     BANCO_URL: url.toString(),
     SEGREDO_DO_TOKEN,
+    OFICINA_ORIGEM_PUBLICA: 'http://localhost:3101',
   });
   @Module({ imports: [AplicacaoModule.com(configuracao), EnsaioModule] })
   class RaizDeEnsaio {}
@@ -968,10 +969,14 @@ describe('Varredura das rotas registradas (foco de revisão 3)', () => {
         'GET /health/live',
         'GET /health/ready',
         'POST /autenticacao/entrar',
+        'POST /autenticacao/renovar',
       ]),
     );
     const entrada = rotas.find((rota) => rota.trilha === '/autenticacao/entrar');
     expect(entrada?.declaracao).toMatchObject({ tipo: 'PUBLICA' });
+    // Exige sessão válida e nenhum papel: dono e mecânico renovam a própria sessão.
+    const renovacao = rotas.find((rota) => rota.trilha === '/autenticacao/renovar');
+    expect(renovacao?.declaracao).toEqual({ tipo: 'AUTENTICADA' });
   });
 
   test('a varredura não deixa rota de fora: bate com o que o Express atende', () => {

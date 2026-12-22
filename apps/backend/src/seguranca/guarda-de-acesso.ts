@@ -17,15 +17,32 @@
  * - consulta que falha: a falha segue como falha (500). Nunca vira permissão, e nunca vira "sem
  *   papel" — erro lido como ausência seria recusa silenciosa escondendo um defeito.
  *
- * [DEBITO: LACUNA-017 — a guarda passou a consultar o banco, mas só o papel. Token emitido segue
- *  valendo até vencer para usuário que continua cadastrado, e oficina inadimplente não é
- *  bloqueada aqui. Revogação de sessão e bloqueio na hora usam este mesmo caminho — sessão-alvo:
- *  sessão de endurecimento da autenticação, antes da ASS-1]
+ * De onde o token vem (LACUNA-018): do cookie de sessão, que é como o navegador o manda, ou do
+ * cabeçalho de autorização, para quem não é navegador. Nos dois ao mesmo tempo, o pedido é
+ * recusado: escolher um seria deixar quem montou o pedido decidir qual vale.
+ *
+ * Origem do pedido. Com a sessão em cookie, o navegador manda a credencial sozinho, inclusive em
+ * pedido disparado por outra página. Por isso, antes de qualquer outra coisa — antes de ler a
+ * declaração, o token ou o banco —, pedido que traz `Origin` diferente da origem do sistema é
+ * recusado, em TODA rota, pública ou não. Rota nova já nasce coberta; não há o que lembrar.
+ * - Pedido sem `Origin` passa: navegador manda `Origin` em todo POST que sai de outra origem, e o
+ *   cookie é `SameSite=Strict`. Quem não manda `Origin` não é página de terceiro.
+ * - A API não é chamada pelo navegador, e sim pelo servidor do frontend, que confere a origem
+ *   primeiro e repassa o cabeçalho. Esta conferência é a segunda, para o dia em que a primeira
+ *   falhar ou alguém expuser a API direto.
+ * - Isto NÃO é freio de tentativas. Quem monta o pedido fora do navegador escreve o `Origin` que
+ *   quiser, ou nenhum. A LACUNA-014 continua aberta.
+ *
+ * [DEBITO: revogação de token — sessão de endurecimento da entrada. A guarda consulta o banco, mas
+ *  só o papel: token emitido segue valendo, e sendo renovável, para usuário que continua
+ *  cadastrado, e oficina inadimplente não é bloqueada aqui. É a metade aberta da LACUNA-017;
+ *  revogação e bloqueio na hora usam este mesmo caminho — antes da ASS-1]
  */
 import { CanActivate, ExecutionContext, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { UnidadeDeTrabalho, VARIAVEL_DE_EMPRESA } from '../banco/unidade-de-trabalho';
 import { ErroDeNegocio } from '../comum/erro';
 import { CONFIGURACAO, Configuracao } from '../config/configuracao';
+import { lerCookieDeSessao } from './cookie-de-sessao';
 import {
   contextoDoAcesso,
   declaracaoDeAcesso,
@@ -62,6 +79,23 @@ const REQUISITO = 'RG-016';
 const LER_PAPEL = `select current_setting('${VARIAVEL_DE_EMPRESA}') as empresa_do_contexto,
         (select u.papel from plataforma.usuario u where u.id = $1) as papel`;
 
+/**
+ * O token do pedido, ou texto vazio — que nenhuma leitura de token aceita.
+ *
+ * Cookie de sessão e cabeçalho de autorização juntos dão vazio, ainda que tragam o mesmo token;
+ * cookie de sessão repetido, também (ver `lerCookieDeSessao`).
+ */
+function tokenDoPedido(requisicao: RequisicaoComAcesso): string {
+  const cabecalho = requisicao.headers.authorization;
+  const doCookie = lerCookieDeSessao(requisicao.headers.cookie);
+  if (cabecalho !== undefined) {
+    return doCookie === null && cabecalho.startsWith(ESQUEMA)
+      ? cabecalho.slice(ESQUEMA.length)
+      : '';
+  }
+  return doCookie ?? '';
+}
+
 @Injectable()
 export class GuardaDeAcesso implements CanActivate {
   constructor(
@@ -70,6 +104,14 @@ export class GuardaDeAcesso implements CanActivate {
   ) {}
 
   async canActivate(contexto: ExecutionContext): Promise<boolean> {
+    const requisicao = contexto.switchToHttp().getRequest<RequisicaoComAcesso>();
+    // Primeiro de tudo. Comparação exata com a origem da configuração: sem lista, sem curinga,
+    // sem "termina com". O valor recebido não vai para o erro nem para o registro.
+    const origem = requisicao.headers.origin;
+    if (origem !== undefined && origem !== this.config.origemPublica) {
+      throw new ErroDeNegocio('SEG_ORIGEM_RECUSADA', REQUISITO, { status: HttpStatus.FORBIDDEN });
+    }
+
     // Só vale declaração que nasceu em @Autenticada ou @Publica; metadado posto por outro caminho
     // é rota sem declaração.
     const declaracao = declaracaoDeAcesso(contexto.getHandler());
@@ -78,13 +120,7 @@ export class GuardaDeAcesso implements CanActivate {
     }
     if (declaracao.tipo === 'PUBLICA') return true;
 
-    const requisicao = contexto.switchToHttp().getRequest<RequisicaoComAcesso>();
-    const cabecalho = requisicao.headers.authorization;
-    const token =
-      cabecalho !== undefined && cabecalho.startsWith(ESQUEMA)
-        ? cabecalho.slice(ESQUEMA.length)
-        : '';
-    const acesso = lerTokenDeAcesso(token, this.config.segredoDoToken);
+    const acesso = lerTokenDeAcesso(tokenDoPedido(requisicao), this.config.segredoDoToken);
     if (acesso === null) {
       throw new ErroDeNegocio('SEG_NAO_AUTENTICADO', REQUISITO, {
         status: HttpStatus.UNAUTHORIZED,

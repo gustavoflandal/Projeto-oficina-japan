@@ -1,24 +1,25 @@
 /**
- * Onde o token de acesso fica: numa variável deste módulo, na memória da aba. Em nenhum outro
- * lugar — nem localStorage, nem sessionStorage, nem cookie escrito pela página.
+ * O que a aba sabe da sessão: quando ela vence e em que idioma o usuário lê. Mais nada.
  *
- * Por quê: a tela é um balcão de oficina, às vezes um celular que passa de mão em mão, e o token
- * da FND-2 não pode ser revogado (LACUNA-017). O que fosse gravado no aparelho ficaria lá, válido,
- * depois de a aba fechar, e não existe rota para matá-lo. Na memória, fechar ou recarregar a aba
- * apaga o token.
+ * O token não fica aqui, nem em lugar nenhum que a página alcance: a sessão mora num cookie
+ * `HttpOnly` que a API escreve e o navegador manda sozinho (fecha a LACUNA-018). Script da página,
+ * inclusive o injetado, não consegue lê-lo. O prazo serve para a tela saber quando pedir renovação
+ * (`entrada/renovar.ts`).
  *
- * O que continua exposto: script injetado na página consegue usar o token enquanto a aba está
- * aberta (como conseguiria em qualquer armazenamento que a página lê), e quem pega o aparelho com
- * a aba aberta está dentro até o token vencer.
- *
- * [LACUNA-018: guardar a sessão fora do alcance de script pede cookie HttpOnly emitido pelo
- *  servidor, com renovação e revogação — é a mesma decisão da LACUNA-017]
+ * O que mudou de lugar, e não sumiu:
+ * - Recarregar a página apaga esta memória, mas não a sessão. A aba recarregada não sabe o prazo
+ *   nem o idioma até perguntar: renovar devolve o prazo; o idioma, hoje, só a entrada devolve.
+ * - O cookie fica no aparelho até vencer. Fechar a aba não encerra mais a sessão, e a página não
+ *   consegue apagar um cookie `HttpOnly`.
+ *   [DEBITO: não existe rota de sair. Num celular que passa de mão em mão, quem pega o aparelho
+ *    está dentro enquanto o cookie valer, e nada na tela o apaga — sessão-alvo: a que entregar a
+ *    primeira tela depois da entrada (CAD-1, Task 7), junto com a revogação da LACUNA-017]
+ * - Script injetado não lê o token, mas ainda faz pedidos com a sessão enquanto a aba está aberta.
  */
 import type { Idioma } from '../i18n/idioma';
 
 export interface Sessao {
-  readonly tokenDeAcesso: string;
-  /** Instante em que o token vence, em milissegundos desde a época. */
+  /** Instante em que a sessão vence, em milissegundos desde a época. */
   readonly expiraEm: number;
   readonly idioma: Idioma;
 }
@@ -27,14 +28,17 @@ let atual: Sessao | null = null;
 
 export function guardarSessao(sessao: Sessao): void {
   // O módulo também é carregado no servidor, onde esta variável seria uma só para todos os
-  // usuários. Lá o token de um apareceria para o outro.
+  // usuários. Lá o prazo e o idioma de um apareceriam para o outro.
   if (typeof window === 'undefined') {
     throw new Error('A sessão só é guardada no navegador');
   }
-  atual = sessao;
+  if (!Number.isSafeInteger(sessao.expiraEm)) throw new Error('Prazo inválido ao guardar a sessão');
+  // Só os dois campos são copiados: o que vier a mais no objeto — um token, por descuido — não
+  // fica ao alcance da página.
+  atual = { expiraEm: sessao.expiraEm, idioma: sessao.idioma };
 }
 
-/** A sessão, se o token ainda vale em `agora` (milissegundos desde a época). Vencida, é apagada. */
+/** A sessão, se ainda vale em `agora` (milissegundos desde a época). Vencida, é apagada. */
 export function sessaoVigente(agora: number): Sessao | null {
   if (!Number.isSafeInteger(agora)) throw new Error('Instante inválido ao consultar a sessão');
   if (atual !== null && agora >= atual.expiraEm) atual = null;

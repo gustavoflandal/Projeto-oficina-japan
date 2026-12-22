@@ -32,6 +32,8 @@ describe('entrar', () => {
     expect(CAMINHO_DA_ENTRADA).toBe('/api/autenticacao/entrar');
     expect(chamadas[0]?.init?.method).toBe('POST');
     expect(chamadas[0]?.init?.cache).toBe('no-store');
+    // O cookie de sessão volta na resposta: o pedido vai à própria origem, com credencial.
+    expect(chamadas[0]?.init?.credentials).toBe('same-origin');
     expect(new Headers(chamadas[0]?.init?.headers).get('content-type')).toBe('application/json');
     expect(JSON.parse(String(chamadas[0]?.init?.body))).toEqual(credenciais);
   });
@@ -70,14 +72,32 @@ describe('entrar', () => {
   });
 
   test('entrada aceita vira sessão com o instante de vencimento e o idioma do usuário', async () => {
-    const resultado = await entrarCom(() =>
-      json(200, { tokenDeAcesso: 'token-de-ensaio', expiraEmSegundos: 900, idioma: 'ja' }),
-    );
-    expect(resultado).toEqual({
+    const resultado = await entrarCom(() => json(200, { expiraEmSegundos: 900, idioma: 'ja' }));
+    expect(resultado).toStrictEqual({
       situacao: 'ENTROU',
-      sessao: { tokenDeAcesso: 'token-de-ensaio', expiraEm: AGORA + 900_000, idioma: 'ja' },
+      sessao: { expiraEm: AGORA + 900_000, idioma: 'ja' },
     });
   });
+
+  test.each([
+    ['token em texto', 'token-de-ensaio'],
+    ['token vazio', ''],
+    ['token que não é texto', 7],
+  ])(
+    'o token não chega à página: se o corpo ainda trouxer um (%s), ele não entra na sessão',
+    async (_caso, tokenDeAcesso) => {
+      // A sessão mora no cookie HttpOnly. O campo antigo não é lido, nem para validar: com ele ou
+      // sem ele, o resultado é o mesmo, e o valor não aparece em lugar nenhum do que a tela recebe.
+      const resultado = await entrarCom(() =>
+        json(200, { tokenDeAcesso, expiraEmSegundos: 900, idioma: 'ja' }),
+      );
+      expect(resultado).toStrictEqual({
+        situacao: 'ENTROU',
+        sessao: { expiraEm: AGORA + 900_000, idioma: 'ja' },
+      });
+      expect(JSON.stringify(resultado)).not.toContain('token');
+    },
+  );
 
   test('email inexistente e senha errada dão o mesmo resultado, sem nada além da situação', async () => {
     // A API responde igual nos dois casos; o que muda de um pedido para outro é a correlação.
@@ -137,9 +157,9 @@ describe('entrar', () => {
     );
 
     test('resposta 200 malformada também leva o código: é falha que o suporte precisa achar', async () => {
-      expect(await entrarCom(() => comCabecalho(200, CODIGO, { tokenDeAcesso: '' }))).toStrictEqual(
-        { situacao: 'INDISPONIVEL', correlacao: CODIGO },
-      );
+      expect(
+        await entrarCom(() => comCabecalho(200, CODIGO, { expiraEmSegundos: 0 })),
+      ).toStrictEqual({ situacao: 'INDISPONIVEL', correlacao: CODIGO });
     });
 
     test.each([401, 400, 413])(
@@ -182,14 +202,14 @@ describe('entrar', () => {
   });
 
   test.each([
-    ['sem token', { expiraEmSegundos: 900, idioma: 'pt-BR' }],
-    ['token vazio', { tokenDeAcesso: '', expiraEmSegundos: 900, idioma: 'pt-BR' }],
-    ['token que não é texto', { tokenDeAcesso: 7, expiraEmSegundos: 900, idioma: 'pt-BR' }],
-    ['validade quebrada', { tokenDeAcesso: 't', expiraEmSegundos: 900.5, idioma: 'pt-BR' }],
-    ['validade zero', { tokenDeAcesso: 't', expiraEmSegundos: 0, idioma: 'pt-BR' }],
-    ['validade em texto', { tokenDeAcesso: 't', expiraEmSegundos: '900', idioma: 'pt-BR' }],
-    ['idioma desconhecido', { tokenDeAcesso: 't', expiraEmSegundos: 900, idioma: 'en' }],
-    ['sem idioma', { tokenDeAcesso: 't', expiraEmSegundos: 900 }],
+    ['sem validade', { idioma: 'pt-BR' }],
+    ['só o token, como a API antiga mandava', { tokenDeAcesso: 't' }],
+    ['validade quebrada', { expiraEmSegundos: 900.5, idioma: 'pt-BR' }],
+    ['validade zero', { expiraEmSegundos: 0, idioma: 'pt-BR' }],
+    ['validade negativa', { expiraEmSegundos: -900, idioma: 'pt-BR' }],
+    ['validade em texto', { expiraEmSegundos: '900', idioma: 'pt-BR' }],
+    ['idioma desconhecido', { expiraEmSegundos: 900, idioma: 'en' }],
+    ['sem idioma', { expiraEmSegundos: 900 }],
     ['corpo nulo', null],
     ['lista', []],
   ])('resposta 200 malformada (%s) não abre sessão', async (_nome, corpo) => {

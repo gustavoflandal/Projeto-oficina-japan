@@ -561,6 +561,8 @@ describe('Pool da aplicação', () => {
         porta: 3100,
         segredoDoToken: 'x'.repeat(32),
         ambiente: 'local',
+        origemPublica: 'http://localhost:3101',
+        cookieSeguro: false,
       });
       const { rows } = await pool.query(
         `select current_database() as banco, current_setting('application_name') as aplicacao`,

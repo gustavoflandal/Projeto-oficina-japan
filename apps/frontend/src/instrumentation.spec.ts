@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { register } from './instrumentation';
 
 class ProcessoEncerrado extends Error {}
@@ -17,9 +17,22 @@ function vigiarSubida(): { saidas: Array<string | number | null | undefined>; li
 }
 
 describe('subida do servidor do frontend', () => {
+  beforeEach(() => {
+    vi.stubEnv('OFICINA_ORIGEM_PUBLICA', 'http://localhost:3101');
+  });
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  test('sem a origem pública o processo é encerrado com código 1 e a variável é nomeada', () => {
+    vi.stubEnv('OFICINA_API_URL', 'http://127.0.0.1:3100');
+    vi.stubEnv('OFICINA_ORIGEM_PUBLICA', '');
+    const { saidas, linhas } = vigiarSubida();
+    expect(() => register()).toThrow(ProcessoEncerrado);
+    expect(saidas).toEqual([1]);
+    expect(linhas).toHaveLength(1);
+    expect(linhas[0]).toContain('OFICINA_ORIGEM_PUBLICA ausente');
   });
 
   test('sem o endereço da API o processo é encerrado com código 1 e a variável é nomeada', () => {

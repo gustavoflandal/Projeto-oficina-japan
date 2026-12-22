@@ -3,8 +3,8 @@
 /**
  * O estado da tela de entrada: o que foi digitado e em que situação a tentativa está.
  *
- * A senha sai da memória da tela assim que a tentativa termina, aceita ou recusada. O token vai
- * para a sessão em memória e para mais lugar nenhum.
+ * A senha sai da memória da tela assim que a tentativa termina, aceita ou recusada. O token não
+ * passa pela tela: fica no cookie `HttpOnly`. O que a tela guarda é só o prazo e o idioma.
  *
  * [DEBITO: depois de entrar, a tela só confirma; falta levar à tela Início, que ainda não existe —
  *  sessão-alvo: a primeira sessão que entregar tela depois da entrada (CAD-1)]

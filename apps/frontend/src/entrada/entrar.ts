@@ -10,6 +10,9 @@
  * (RG-010); sem ele, "não foi possível entrar agora" não deixa pista nenhuma para quem atende.
  * Quando a falha é do caminho — sem rede, ou a API fora do ar — não há código: nenhum registro
  * foi feito para ele apontar.
+ *
+ * O token não passa por aqui: a resposta o traz num cookie `HttpOnly`, que o navegador guarda e a
+ * página não lê. Do corpo saem só o prazo e o idioma; qualquer outro campo é ignorado.
  */
 import { idiomaDaApi } from '../i18n/idioma';
 import { CABECALHO_DE_CORRELACAO, lerCorrelacao } from './correlacao';
@@ -41,13 +44,12 @@ const INDISPONIVEL: ResultadoDaEntrada = Object.freeze({ situacao: 'INDISPONIVEL
 
 function lerSessao(corpo: unknown, agora: number): Sessao | null {
   if (typeof corpo !== 'object' || corpo === null) return null;
-  const { tokenDeAcesso, expiraEmSegundos, idioma } = corpo as Record<string, unknown>;
-  if (typeof tokenDeAcesso !== 'string' || tokenDeAcesso === '') return null;
+  const { expiraEmSegundos, idioma } = corpo as Record<string, unknown>;
   if (typeof expiraEmSegundos !== 'number' || !Number.isSafeInteger(expiraEmSegundos)) return null;
   if (expiraEmSegundos <= 0) return null;
   const idiomaDoUsuario = idiomaDaApi(idioma);
   if (idiomaDoUsuario === null) return null;
-  return { tokenDeAcesso, expiraEm: agora + expiraEmSegundos * 1000, idioma: idiomaDoUsuario };
+  return { expiraEm: agora + expiraEmSegundos * 1000, idioma: idiomaDoUsuario };
 }
 
 export async function entrar(
@@ -56,7 +58,7 @@ export async function entrar(
 ): Promise<ResultadoDaEntrada> {
   // Depende só do que foi digitado, nunca do que existe no banco. A senha não é aparada.
   if (credenciais.email.trim() === '' || credenciais.senha === '') return FALTA_PREENCHER;
-  // O relógio é lido antes do pedido: na dúvida, a sessão vence um pouco antes do token.
+  // O relógio é lido antes do pedido: na dúvida, o prazo da tela vence um pouco antes do cookie.
   const inicio = agora();
   try {
     const resposta = await buscar(CAMINHO_DA_ENTRADA, {
@@ -64,6 +66,8 @@ export async function entrar(
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ email: credenciais.email, senha: credenciais.senha }),
       cache: 'no-store',
+      // Mesma origem, dito e não suposto: é nesta resposta que o cookie de sessão chega.
+      credentials: 'same-origin',
     });
     // 400 é dado que a API recusou pelo formato, e 413 pelo tamanho. Para quem digitou, é a
     // mesma recusa.

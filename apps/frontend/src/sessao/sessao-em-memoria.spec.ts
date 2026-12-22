@@ -3,7 +3,6 @@ import { esquecerSessao, guardarSessao, sessaoVigente, type Sessao } from './ses
 
 const AGORA = Date.parse('2027-04-01T00:00:00Z');
 const sessao: Sessao = {
-  tokenDeAcesso: 'token-de-ensaio',
   expiraEm: AGORA + 900_000,
   idioma: 'pt',
 };
@@ -19,7 +18,7 @@ function armazenamentoQueAcusa(nome: string): Storage {
   });
 }
 
-describe('sessão guardada só na memória da aba', () => {
+describe('o que a aba sabe da sessão: só o prazo e o idioma, na memória', () => {
   beforeEach(() => {
     vi.stubGlobal('window', {});
     vi.stubGlobal('localStorage', armazenamentoQueAcusa('localStorage'));
@@ -40,11 +39,11 @@ describe('sessão guardada só na memória da aba', () => {
     expect(sessaoVigente(AGORA)).toEqual(sessao);
   });
 
-  test('no instante em que o token vence a sessão deixa de valer e é apagada', () => {
+  test('no instante em que o prazo vence a sessão deixa de valer e é apagada', () => {
     guardarSessao(sessao);
     expect(sessaoVigente(sessao.expiraEm - 1)).toEqual(sessao);
     expect(sessaoVigente(sessao.expiraEm)).toBeNull();
-    // Apagada de vez: relógio do aparelho voltando atrás não ressuscita o token.
+    // Apagada de vez: relógio do aparelho voltando atrás não ressuscita o prazo.
     expect(sessaoVigente(AGORA)).toBeNull();
   });
 
@@ -56,10 +55,29 @@ describe('sessão guardada só na memória da aba', () => {
 
   test('uma entrada nova substitui a anterior', () => {
     guardarSessao(sessao);
-    const outra: Sessao = { ...sessao, tokenDeAcesso: 'outro-token', idioma: 'ja' };
+    const outra: Sessao = { expiraEm: AGORA + 1_800_000, idioma: 'ja' };
     guardarSessao(outra);
     expect(sessaoVigente(AGORA)).toEqual(outra);
   });
+
+  test('o token não fica na aba: o que for entregue a mais não é guardado', () => {
+    // Quem chama com um objeto que ainda traz o token (uma resposta antiga, um descuido) não
+    // consegue deixá-lo ao alcance de script: só o prazo e o idioma são copiados.
+    const comToken = { ...sessao, tokenDeAcesso: 'token-de-ensaio' };
+    guardarSessao(comToken);
+    const guardada = sessaoVigente(AGORA);
+    expect(guardada).toStrictEqual({ expiraEm: sessao.expiraEm, idioma: 'pt' });
+    expect(JSON.stringify(guardada)).not.toContain('token-de-ensaio');
+    expect(guardada).not.toBe(comToken);
+  });
+
+  test.each([Number.NaN, 1.5, Infinity, '900' as unknown as number])(
+    'prazo quebrado (%s) não é guardado',
+    (expiraEm) => {
+      expect(() => guardarSessao({ expiraEm, idioma: 'pt' })).toThrow();
+      expect(sessaoVigente(AGORA)).toBeNull();
+    },
+  );
 
   test.each([Number.NaN, 1.5, Infinity])('relógio quebrado (%s) falha fechado', (agora) => {
     guardarSessao(sessao);
