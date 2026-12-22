@@ -29,3 +29,6 @@ tmp/
 # Cobertura e build incremental
 coverage/
 *.tsbuildinfo
+
+# Next.js
+next-env.d.ts

@@ -23,6 +23,7 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 | LACUNA-015 | O DOC-00 não tem ID de requisito para autenticação. Os erros e a auditoria da FND-2 citam `RG-001` de forma provisória | Matriz requisito → arquivo → teste da autenticação | Aberta |
 | LACUNA-016 | Convite de usuário confirmado por email. Sem ele, a recusa de cadastro de email repetido ainda diz a um usuário autenticado que o email já é de alguém | Rota ou tela de cadastro de usuário | Aberta |
 | LACUNA-017 | Renovação e revogação do token de acesso. Hoje o token vale 15 minutos, não se renova e não pode ser revogado; a guarda não consulta o banco | Primeira tela, e o bloqueio de oficina inadimplente valer na hora (ASS-1) | Aberta |
+| LACUNA-018 | Onde a sessão do navegador mora. Hoje o token fica só na memória da aba, porque a API entrega o token no corpo e não há renovação nem revogação. Guardá-lo fora do alcance de script pede cookie `HttpOnly` emitido pelo servidor. Ver o detalhe abaixo | Primeira tela depois da entrada | Aberta |
 
 ## Detalhe das lacunas
 
@@ -74,3 +75,27 @@ orículo de tempo — bloquear só email que existe diria quais existem.
 no plano de sessões, **antes da ASS-1**. As LACUNA-016 e LACUNA-017 são candidatas à mesma sessão;
 a LACUNA-015 é do revisor de especificação. No código, os pontos estão marcados com `[DEBITO]` e
 o número da lacuna em `apps/backend/src/seguranca/`.
+
+### LACUNA-018 — sessão do navegador (apurado em 21/12/2026, Task 8 da FND-2)
+
+A tela de entrada guarda o token de acesso numa variável, na memória da aba
+(`apps/frontend/src/sessao/sessao-em-memoria.ts`). Nada vai para `localStorage`, `sessionStorage`
+ou cookie. Foi o que deu para fazer só com o que a autenticação da FND-2 entrega.
+
+O que essa escolha custa e o que deixa exposto:
+
+- Recarregar a página ou fechar a aba encerra a sessão. Somado ao token de 15 minutos sem
+  renovação (LACUNA-017), o balcão entra de novo várias vezes por dia.
+- Script injetado na página consegue usar o token enquanto a aba está aberta. A memória não
+  protege contra isso; só evita deixar o token gravado no aparelho.
+- Quem pega o celular com a aba aberta está dentro até o token vencer. Não há botão de sair,
+  porque ainda não há tela depois da entrada, e não há como revogar o token no servidor.
+
+Precisa de decisão do dono do projeto, junto com a LACUNA-017, sobre pelo menos:
+
+- quem emite o cookie de sessão `HttpOnly`: a API (como o chassi faz, com tabela de sessão) ou o
+  servidor do frontend, que hoje já repassa a entrada;
+- se a página passa a falar com a API só pelo servidor do frontend ou direto, o que pede regra de
+  origem cruzada na API, que hoje não existe;
+- política de conteúdo (`Content-Security-Policy` para script) no frontend, que hoje só proíbe a
+  página de ser embutida.
