@@ -347,6 +347,14 @@ um que prende o migrador com migrações de ensaio, e outro que aplica a **pasta
 um banco semeado com oficina, usuário, assinatura e auditoria, afirmando só que não falha e que as
 linhas continuam lá. A `0004` desta tarefa passa por esse segundo bloco automaticamente.
 
+**Armadilha apontada na re-revisão da Task 2, não medida:** o teste migra como **superusuário**, que
+ignora RLS. Em produção o migrador é o dono do banco, não superusuário (ADR-0013, PostgreSQL
+gerenciado), e `FORCE ROW LEVEL SECURITY` aplica a política **também ao dono da tabela**. Então um
+`update` de preenchimento numa migração, sobre tabela com RLS forçado e sem contexto de oficina
+definido, **passa no teste e falha em produção**. A `0004` desta tarefa cria tabela nova e não
+precisa preencher nada; se em algum momento precisar, o preenchimento vem antes de ligar o `FORCE`,
+ou dentro de contexto. Vale conferir ao escrever.
+
 **O que esta tarefa acrescenta a ele:** o bloco só semeia o que existe na `0002`. Depois que
 `oficina.cliente` e `oficina.veiculo` existirem, a semeadura precisa incluí-las, senão uma migração
 futura que quebre sobre `oficina.cliente` povoada não é acusada. Uma linha na semeadura, e é
