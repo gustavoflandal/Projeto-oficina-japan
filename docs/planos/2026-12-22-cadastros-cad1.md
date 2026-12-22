@@ -23,6 +23,16 @@ ADR-0018, ADR-0019, ADR-0020.
 ponta. **CAD-1B** são as Tasks 8 e 9, o veículo. Cada metade fecha com relatório e pull request
 próprios.
 
+## Onde moram os testes
+
+Teste de integração vive em `apps/backend/test/integracao/<nome>.spec.ts` — é o único lugar que a
+bateria de integração inclui (`test/integracao/**/*.spec.ts`). Teste posto em `apps/backend/src/`
+cai na bateria de **unidade**, sem banco, e passa sem nunca ter tocado o PostgreSQL. Teste de
+unidade do backend e todo teste do frontend ficam ao lado do arquivo que testam.
+
+**Toda semeadura de usuário declara o papel.** Desde a migração `0003` a coluna não tem valor
+padrão, então `insert` cru em `plataforma.usuario` sem `papel` falha por coluna nula.
+
 ## Restrições globais
 
 Valem para toda tarefa, sem repetição nos passos:
@@ -172,7 +182,7 @@ git commit -m "forma normalizada de texto e heurística de placa japonesa"
 **Arquivos:**
 - Criar: `apps/backend/migracoes/0003_papel_do_usuario.sql`
 - Modificar: `apps/backend/src/seguranca/cadastro-de-usuario.ts`, `apps/backend/src/seguranca/declaracoes.ts` (só para exportar o tipo `Papel`)
-- Teste: `apps/backend/src/banco/migrar.integracao.spec.ts` (caso novo), `apps/backend/src/seguranca/cadastro-de-usuario.integracao.spec.ts`
+- Teste: `apps/backend/test/integracao/migracoes.spec.ts` (caso novo), `apps/backend/test/integracao/cadastro-de-usuario.spec.ts` (novo)
 
 **Interfaces:**
 - Consome: o migrador `aplicarMigracoes(pool, { pasta, registrar? })` da FND-1, sem alteração.
@@ -210,7 +220,7 @@ trabalho (proibição 13).
 
 - [ ] **Passo 5: rodar e ver passar**
 
-Rode: `pnpm --filter backend test:integration cadastro-de-usuario migrar`
+Rode: `pnpm --filter backend test:integration cadastro-de-usuario migracoes`
 Esperado: PASSA, zero pulados.
 
 - [ ] **Passo 6: commit**
@@ -221,7 +231,7 @@ Esperado: PASSA, zero pulados.
 
 **Arquivos:**
 - Modificar: `apps/backend/src/seguranca/declaracoes.ts`, `apps/backend/src/seguranca/guarda-de-acesso.ts`
-- Teste: `apps/backend/src/seguranca/guarda-de-acesso.integracao.spec.ts`
+- Teste: `apps/backend/test/integracao/guarda-de-acesso.spec.ts` (novo)
 
 **Interfaces:**
 - Consome: `Papel` da Task 2; `UnidadeDeTrabalho` e `contextoDoAcesso(acesso)` já existentes.
@@ -268,7 +278,7 @@ na LACUNA-012 e que todo usuário vê tudo. Fechada pelo ADR-0020.
 
 **Arquivos:**
 - Modificar: `apps/backend/src/seguranca/autenticacao.controller.ts`, `autenticacao.service.ts`, `guarda-de-acesso.ts`, `apps/frontend/src/servidor/repassar-entrada.ts`, `apps/frontend/src/entrada/entrar.ts`
-- Teste: `apps/backend/src/seguranca/autenticacao.integracao.spec.ts`, `apps/frontend/src/servidor/repassar-entrada.spec.ts`
+- Teste: `apps/backend/test/integracao/autenticacao.spec.ts`, `apps/frontend/src/servidor/repassar-entrada.spec.ts`
 
 **Interfaces:**
 - Consome: `emitirTokenDeAcesso`, `lerTokenDeAcesso`, `VALIDADE_DO_ACESSO_SEGUNDOS`.
@@ -316,7 +326,7 @@ de endurecimento da entrada]`.
 **Arquivos:**
 - Criar: `apps/backend/migracoes/0004_cliente_e_veiculo.sql`
 - Modificar: `apps/backend/src/banco/contrato-de-tabelas.ts`
-- Teste: `apps/backend/src/banco/contrato-de-tabelas.integracao.spec.ts`, `apps/backend/src/banco/isolamento.integracao.spec.ts`
+- Teste: `apps/backend/test/integracao/contrato-de-tabelas.spec.ts`, `apps/backend/test/integracao/isolamento-das-tabelas.spec.ts`
 
 **Interfaces:**
 - Produz: `oficina.cliente` e `oficina.veiculo`, e as duas entradas novas em
@@ -360,7 +370,7 @@ furada por dentro.
 
 **Arquivos:**
 - Criar: `apps/backend/src/cadastro/cliente.service.ts`, `cliente.controller.ts`, `cliente.module.ts`, `cliente.repositorio.ts`
-- Teste: `apps/backend/src/cadastro/cliente.integracao.spec.ts`
+- Teste: `apps/backend/test/integracao/cliente.spec.ts` (novo)
 
 **Interfaces:**
 - Consome: Task 1 (normalização), Task 3 (`Autenticada('dono')`), Task 5 (tabelas), `UnidadeDeTrabalho`.
@@ -422,7 +432,7 @@ entrada. Nenhuma rota de `DELETE`.
 **Arquivos:**
 - Criar: `apps/backend/src/cadastro/veiculo.service.ts`, `veiculo.controller.ts`, `veiculo.repositorio.ts`
 - Modificar: `apps/backend/src/cadastro/cliente.module.ts`
-- Teste: `apps/backend/src/cadastro/veiculo.integracao.spec.ts`
+- Teste: `apps/backend/test/integracao/veiculo.spec.ts` (novo)
 
 **Interfaces:**
 - Consome: Task 1, Task 3, Task 5, e o repositório de cliente da Task 6.

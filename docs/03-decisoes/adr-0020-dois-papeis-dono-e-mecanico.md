@@ -43,6 +43,18 @@ assinatura, e não apaga cliente. O dono faz tudo.
   estendida ao veículo pelo mesmo motivo: veículo removido leva junto o histórico que o ADR-0004
   existe para preservar. Isso é leitura de uma resposta sobre cliente, não afirmação do dono
   sobre veículo.
+- **O primeiro dono exige serialização por oficina.** Conferir "esta oficina já tem usuário?"
+  dentro da transação não basta: dois cadastros concorrentes numa oficina vazia não se enxergam, e
+  os dois nascem donos — inclusive o que pediu mecânico. Apurado na implementação da CAD-1 Task 2,
+  reproduzido com resultado `['dono', 'dono']`. A conferência trava a linha da oficina
+  (`for no key update`) antes de perguntar.
+- **A regra do primeiro dono vale no serviço, não no banco.** `insert` direto em
+  `plataforma.usuario` ainda cria mecânico em oficina vazia. Todo caminho que crie usuário — a
+  provisão da ASS-1 inclusive — tem de passar pelo serviço de cadastro. Nenhuma restrição de banco
+  prende isso hoje. `[DEBITO: prender a regra no banco ou por teste de contrato — sessão ASS-1]`
+- **Nada impede a oficina de ficar sem dono depois.** Rebaixar o último dono por `update` é aceito.
+  A tela de usuários, quando existir, precisa da regra "a oficina sempre tem ao menos um dono".
+  `[DEBITO: oficina sem dono — sessão da tela de usuários]`
 - Fica mais difícil: toda rota daqui para a frente precisa declarar qual papel exige, e a bateria
   precisa de um teste de recusa para o mecânico em cada uma. Rota sem papel declarado é defeito,
   não omissão.
