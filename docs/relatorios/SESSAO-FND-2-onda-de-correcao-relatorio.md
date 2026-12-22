@@ -54,7 +54,7 @@ sobreviver ao merge está aqui, nas lacunas e nos marcadores `[DEBITO]` do códi
 | --- | --- | --- |
 | A verificação de privilégio roda só na subida; `ALTER ROLE`, `GRANT` de papel ou troca de dono feitos depois não são percebidos até reiniciar | `src/banco/privilegio-do-papel.ts` | Sessão de implantação, antes da primeira oficina real |
 | `colunasEmPontoFlutuante` não vê `numeric` com escala nem domínio sobre `float` | `src/banco/contrato-de-tabelas.ts` | Antes da CAT-1 |
-| Concessão por coluna e em sequência é invisível ao contrato de tabelas | `src/banco/contrato-de-tabelas.ts`, `src/banco/privilegio-do-papel.ts` | Antes da CAD-1 |
+| ~~Concessão por coluna e em sequência é invisível ao contrato de tabelas~~ **Pago na CAD-1, Task 2, commit `b024b58`.** O contrato passou a ler a lista de acesso (`pg_attribute.attacl` e o `relacl` das sequências) e acusa concessão por coluna e em sequência. A parte que citava `privilegio-do-papel.ts` estava mal escopada e foi retirada de lá: concessão por coluna não dá poder de ignorar a RLS, é violação de contrato | `src/banco/contrato-de-tabelas.ts`, `src/banco/privilegio-do-papel.ts` | ~~Antes da CAD-1~~ Fechado em 22/12/2026 |
 | Migração que sumiu da pasta, ou aplicada fora de ordem, passa em silêncio | `src/banco/migrar.ts` | Antes da primeira implantação |
 | ID de requisito provisório (`RG-001`) gravado na auditoria, que é só de inclusão | `src/seguranca/cadastro-de-usuario.ts`, LACUNA-015 | Com a LACUNA-015, antes da ASS-1 |
 | O cadastro não tem teto de senha; a entrada recusa acima de 200 caracteres | `src/seguranca/cadastro-de-usuario.ts` | A sessão que criar a primeira rota de cadastro de usuário |
