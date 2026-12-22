@@ -142,3 +142,25 @@ export function renovarTokenDeAcesso(
     expiraEmSegundos: venceEm - agora,
   };
 }
+
+/**
+ * Quantos segundos faltam para o teto da sessão a que o token pertence, ou null se o token não
+ * vale. Nunca negativo. É o que a tela usa para avisar ANTES de a sessão acabar: o prazo do token
+ * sozinho não diz isso, porque ele é renovado até o teto.
+ *
+ * Só informa. Quem cobra o teto continua sendo a renovação.
+ */
+export function restanteDaSessao(
+  token: string,
+  segredo: string,
+  tetoDaSessaoSegundos: number,
+  agora: number = agoraEmSegundos(),
+): number | null {
+  if (!Number.isSafeInteger(tetoDaSessaoSegundos) || tetoDaSessaoSegundos <= 0) {
+    throw new Error('O teto da sessão não é um número inteiro positivo de segundos');
+  }
+  if (!Number.isSafeInteger(agora)) throw new Error('Instante inválido ao ler a sessão');
+  const lido = lerToken(token, segredo, agora);
+  if (lido === null) return null;
+  return Math.max(0, lido.iniciadaEm + tetoDaSessaoSegundos - agora);
+}

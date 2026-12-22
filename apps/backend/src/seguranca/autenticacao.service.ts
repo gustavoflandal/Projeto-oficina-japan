@@ -26,7 +26,14 @@ import { Idioma, LeituraDeAutenticacao } from '../banco/leitura-de-autenticacao'
 import { ErroDeNegocio } from '../comum/erro';
 import { CONFIGURACAO, Configuracao } from '../config/configuracao';
 import { gerarResumoDaSenha, senhaConfere } from './senha';
-import { emitirTokenDeAcesso, renovarTokenDeAcesso, VALIDADE_DO_ACESSO_SEGUNDOS } from './token';
+import { ehPapel, type Papel } from './declaracoes';
+import {
+  emitirTokenDeAcesso,
+  renovarTokenDeAcesso,
+  restanteDaSessao,
+  VALIDADE_DO_ACESSO_SEGUNDOS,
+  type Acesso,
+} from './token';
 
 export interface Entrada {
   readonly email: string;
@@ -45,6 +52,20 @@ export interface SessaoAberta {
 /** O corpo da resposta de renovação: só o prazo novo. */
 export interface SessaoRenovada {
   readonly expiraEmSegundos: number;
+}
+
+/**
+ * O corpo da leitura da sessão: o que a tela precisa e nem a entrada nem a renovação contam.
+ * RG-010: nenhum identificador interno.
+ *
+ * O papel aqui serve para a tela não oferecer o que o usuário não pode fazer. Não autoriza nada:
+ * quem autoriza é a guarda, que lê o papel no banco a cada pedido (RG-016 [INVIOLÁVEL]).
+ */
+export interface SessaoAtual {
+  readonly idioma: Idioma;
+  readonly papel: Papel;
+  /** Segundos até o teto absoluto da sessão (ADR-0021). Depois dele, só entrando de novo. */
+  readonly terminaEmSegundos: number;
 }
 
 /**
@@ -116,5 +137,24 @@ export class AutenticacaoService implements OnModuleInit {
     );
     if (renovado === null) return null;
     return { token: renovado.token, sessao: { expiraEmSegundos: renovado.expiraEmSegundos } };
+  }
+
+  /**
+   * O idioma, o papel e quanto falta para o teto, lidos agora — o papel e o idioma no banco, o
+   * teto no token. Null se o token não vale ou o usuário não está mais na oficina. Quem chama já
+   * passou pela guarda.
+   */
+  async sessaoAtual(acesso: Acesso, token: string): Promise<SessaoAtual | null> {
+    const terminaEmSegundos = restanteDaSessao(
+      token,
+      this.config.segredoDoToken,
+      this.config.tetoDaSessaoSegundos,
+    );
+    if (terminaEmSegundos === null) return null;
+    const perfil = await this.leitura.doUsuario(acesso.empresaId, acesso.usuarioId);
+    if (perfil === null) return null;
+    // A guarda já recusou valor que não é papel. Chegar aqui com um é defeito, não recusa.
+    if (!ehPapel(perfil.papel)) throw new Error('Papel gravado fora da lista ao ler a sessão');
+    return { idioma: perfil.idioma, papel: perfil.papel, terminaEmSegundos };
   }
 }

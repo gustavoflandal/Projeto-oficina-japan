@@ -32,6 +32,14 @@ export interface CredencialDeLogin {
   readonly idioma: Idioma;
 }
 
+/** O que a tela precisa saber do usuário da sessão, e que não está no token. */
+export interface PerfilDoUsuario {
+  /** O idioma do usuário ou, se ele não tem um, o padrão da oficina. */
+  readonly idioma: Idioma;
+  /** Como está gravado. Quem decide se é papel é quem chama. */
+  readonly papel: unknown;
+}
+
 @Injectable()
 export class LeituraDeAutenticacao {
   constructor(
@@ -70,6 +78,28 @@ export class LeituraDeAutenticacao {
           senhaHash: usuario.senha_hash,
           idioma: usuario.idioma,
         };
+      },
+    );
+  }
+
+  /**
+   * O idioma e o papel de um usuário JÁ autenticado, ou null se ele não está na oficina. Com o
+   * contexto da oficina do token, dentro da unidade de trabalho, debaixo da RLS e como texto, sem
+   * nome de instrução preparada (proibição 13 do DOC-00 §7 [INVIOLÁVEL]). Não é leitura sem
+   * contexto: mora aqui porque é a mesma consulta do segundo passo do login, sem o resumo da senha.
+   */
+  doUsuario(empresaId: string, usuarioId: string): Promise<PerfilDoUsuario | null> {
+    return this.unidade.emTransacao(
+      { empresaId, autor: { tipo: 'USUARIO', usuarioId }, origem: 'TELA' },
+      async (cliente) => {
+        const { rows } = await cliente.query<{ idioma: Idioma; papel: unknown }>(
+          `select coalesce(u.idioma, e.idioma_padrao) as idioma, u.papel
+             from plataforma.usuario u
+             join plataforma.empresa e on e.id = u.empresa_id
+            where u.id = $1`,
+          [usuarioId],
+        );
+        return rows[0] ?? null;
       },
     );
   }

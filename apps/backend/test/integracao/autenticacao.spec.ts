@@ -1066,6 +1066,105 @@ describe('Renovação da sessão (LACUNA-017, só a renovação)', () => {
   });
 });
 
+describe('Leitura da sessão: o que a tela precisa saber e a entrada não conta (CAD-1, Task 7)', () => {
+  function pedirSessao(cabecalhos: Record<string, string> = {}, em = servidor()) {
+    const pedido = request(em).get('/autenticacao/sessao');
+    for (const [nome, valor] of Object.entries(cabecalhos)) void pedido.set(nome, valor);
+    return pedido.send();
+  }
+
+  test('o dono recebe o idioma, o papel e quanto falta para o teto — e mais nada', async () => {
+    await comRelogioParado(async () => {
+      const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+      const resposta = await pedirSessao({ Cookie: cookieCom(token) });
+      expect(resposta.status).toBe(200);
+      expect(resposta.body).toEqual({
+        idioma: 'ja',
+        papel: 'dono',
+        terminaEmSegundos: TETO_DA_SESSAO,
+      });
+      // Ler não troca o cookie: quem troca é a renovação.
+      expect(cookiesDa(resposta)).toEqual([]);
+      expect(resposta.headers['cache-control']).toBe('no-store');
+      expect(resposta.text).not.toMatch(/eyJ/);
+      // RG-010: nenhum identificador interno.
+      expect(resposta.text).not.toContain(usuarioDaA);
+      expect(resposta.text).not.toContain(OFICINA_A);
+    });
+  });
+
+  test('o mecânico recebe o próprio papel e o idioma que herda da oficina', async () => {
+    const token = await entrar(EMAIL_DO_MECANICO, SENHA_DO_MECANICO);
+    const resposta = await pedirSessao({ Cookie: cookieCom(token) });
+    expect(resposta.status).toBe(200);
+    expect(resposta.body).toMatchObject({ idioma: 'pt-BR', papel: 'mecanico' });
+  });
+
+  test('o papel é lido no banco a cada pedido, nunca do token (RG-016)', async () => {
+    const token = await entrar(EMAIL_DO_MECANICO, SENHA_DO_MECANICO);
+    await admin.query(`update plataforma.usuario set papel = 'dono' where email = $1`, [
+      EMAIL_DO_MECANICO,
+    ]);
+    try {
+      const promovido = await pedirSessao({ Cookie: cookieCom(token) });
+      expect(promovido.body).toMatchObject({ papel: 'dono' });
+    } finally {
+      await admin.query(`update plataforma.usuario set papel = 'mecanico' where email = $1`, [
+        EMAIL_DO_MECANICO,
+      ]);
+    }
+    const deVolta = await pedirSessao({ Cookie: cookieCom(token) });
+    expect(deVolta.body).toMatchObject({ papel: 'mecanico' });
+  });
+
+  test('o que falta para o teto é contado do início da sessão, não da emissão do token', async () => {
+    await comRelogioParado(async () => {
+      // Sessão que começou há 11 h 50 min; o token em uso é de um minuto atrás.
+      const token = tokenAssinado(usuarioDaA, 60, 300, TETO_DA_SESSAO - 600);
+      const resposta = await pedirSessao({ Cookie: cookieCom(token) });
+      expect(resposta.status).toBe(200);
+      expect((resposta.body as { terminaEmSegundos: number }).terminaEmSegundos).toBe(600);
+    });
+  });
+
+  test('sem cookie de sessão a resposta é 401, e nada é contado', async () => {
+    const resposta = await pedirSessao();
+    expect(resposta.status).toBe(401);
+    expect(resposta.body).toEqual({
+      codigo: 'SEG_NAO_AUTENTICADO',
+      correlacao: expect.any(String),
+    });
+  });
+
+  test('pedido com Origin de outro sítio é recusado com 403', async () => {
+    const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    const resposta = await pedirSessao({
+      Cookie: cookieCom(token),
+      Origin: 'https://sitio-de-terceiro.example',
+    });
+    expect(resposta.status).toBe(403);
+    expect(resposta.body).toEqual({
+      codigo: 'SEG_ORIGEM_RECUSADA',
+      correlacao: expect.any(String),
+    });
+  });
+
+  test('a consulta não entra: não há como pedir a sessão de outro', async () => {
+    const resposta = await request(servidor())
+      .get('/autenticacao/sessao')
+      .query({ empresaId: OFICINA_B, usuarioId: usuarioDaB, papel: 'dono' })
+      .set('Cookie', cookieCom(await entrar(EMAIL_DO_MECANICO, SENHA_DO_MECANICO)))
+      .send();
+    expect(resposta.status).toBe(200);
+    expect(resposta.body).toMatchObject({ idioma: 'pt-BR', papel: 'mecanico' });
+  });
+
+  test('usuário que saiu da oficina não lê sessão nenhuma, com o token ainda no prazo', async () => {
+    const fantasma = tokenAssinado(randomUUID(), 60, 300);
+    expect((await pedirSessao({ Cookie: cookieCom(fantasma) })).status).toBe(401);
+  });
+});
+
 describe('Teto absoluto da sessão: 12 horas contadas da entrada (ADR-0021)', () => {
   const conteudoDe = (token: string) =>
     jwt.decode(token) as { ini: number; iat: number; exp: number };

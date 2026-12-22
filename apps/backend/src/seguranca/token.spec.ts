@@ -3,6 +3,7 @@ import {
   emitirTokenDeAcesso,
   lerTokenDeAcesso,
   renovarTokenDeAcesso,
+  restanteDaSessao,
   VALIDADE_DO_ACESSO_SEGUNDOS,
 } from './token';
 
@@ -140,6 +141,55 @@ describe('Token de acesso', () => {
       expect(lerTokenDeAcesso(comInicio(agora() - 3600), SEGREDO)).toEqual(acesso);
     });
   });
+});
+
+describe('Quanto falta para o teto da sessão (ADR-0021)', () => {
+  const comInicioHa = (iniciadaHa: number, instante: number): string =>
+    jwt.sign(
+      { emp: acesso.empresaId, ini: instante - iniciadaHa, iat: instante - 60, exp: instante + 300 },
+      SEGREDO,
+      { subject: acesso.usuarioId, issuer: 'oficina' },
+    );
+
+  it('é contado do início da sessão, com o relógio que se passar', () => {
+    const instante = agora();
+    expect(restanteDaSessao(comInicioHa(3600, instante), SEGREDO, DOZE_HORAS, instante)).toBe(
+      DOZE_HORAS - 3600,
+    );
+    expect(restanteDaSessao(comInicioHa(60, instante), SEGREDO, DOZE_HORAS, instante)).toBe(
+      DOZE_HORAS - 60,
+    );
+    expect(
+      restanteDaSessao(comInicioHa(DOZE_HORAS - 1, instante), SEGREDO, DOZE_HORAS, instante),
+    ).toBe(1);
+  });
+
+  it('nunca é negativo: sessão que passou do teto com o token ainda no prazo tem zero', () => {
+    const instante = agora();
+    expect(
+      restanteDaSessao(comInicioHa(DOZE_HORAS + 30, instante), SEGREDO, DOZE_HORAS, instante),
+    ).toBe(0);
+  });
+
+  it('token que não vale não tem sessão: null, sem lançar', () => {
+    const instante = agora();
+    expect(restanteDaSessao('', SEGREDO, DOZE_HORAS)).toBeNull();
+    expect(restanteDaSessao('a.b.c', SEGREDO, DOZE_HORAS)).toBeNull();
+    expect(
+      restanteDaSessao(comInicioHa(60, instante), 'outro-segredo-com-32-caracteres!!!!', DOZE_HORAS),
+    ).toBeNull();
+    // Vencido: o instante da leitura é depois do vencimento.
+    expect(
+      restanteDaSessao(comInicioHa(60, instante), SEGREDO, DOZE_HORAS, instante + 301),
+    ).toBeNull();
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    'teto que não é inteiro positivo (%s) lança, em vez de virar conta errada',
+    (teto) => {
+      expect(() => restanteDaSessao(emitirTokenDeAcesso(acesso, SEGREDO), SEGREDO, teto)).toThrow();
+    },
+  );
 });
 
 describe('Renovação com teto absoluto da sessão (ADR-0021)', () => {

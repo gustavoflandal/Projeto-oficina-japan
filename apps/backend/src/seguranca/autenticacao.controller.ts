@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Get,
   HttpCode,
   HttpStatus,
   Inject,
@@ -15,7 +16,12 @@ import { z } from 'zod';
 import { ehJson } from '../comum/corpo-json';
 import { ErroDeNegocio } from '../comum/erro';
 import { CONFIGURACAO, Configuracao } from '../config/configuracao';
-import { AutenticacaoService, SessaoAberta, SessaoRenovada } from './autenticacao.service';
+import {
+  AutenticacaoService,
+  SessaoAberta,
+  SessaoAtual,
+  SessaoRenovada,
+} from './autenticacao.service';
 import { lerCookieDeSessao, montarCookieDeSessao } from './cookie-de-sessao';
 import { Autenticada, Publica, RequisicaoComAcesso } from './declaracoes';
 
@@ -91,6 +97,34 @@ export class AutenticacaoController {
     }
     this.gravarSessao(resposta, renovada.token, renovada.sessao.expiraEmSegundos);
     return renovada.sessao;
+  }
+
+  /**
+   * O que a tela precisa saber da sessão e que a entrada e a renovação não contam: o idioma — a
+   * aba recarregada não sabe qual é —, o papel — para não oferecer ao mecânico o que só o dono faz
+   * — e quanto falta para o teto absoluto, para avisar antes de a sessão acabar.
+   *
+   * @Autenticada() sem papel: cada um lê a própria sessão. Só leitura: não troca cookie, e não lê
+   * corpo nem consulta. O papel sai do banco agora, nunca do token (RG-016 [INVIOLÁVEL]), e não
+   * autoriza nada: a guarda continua cobrando rota a rota.
+   */
+  @Get('sessao')
+  @Autenticada()
+  async sessao(
+    @Req() requisicao: RequisicaoComAcesso,
+    @Res({ passthrough: true }) resposta: Response,
+  ): Promise<SessaoAtual> {
+    if (requisicao.acesso === undefined) {
+      throw new Error('Rota sem acesso resolvido: falta declarar a rota como @Autenticada');
+    }
+    const doCookie = lerCookieDeSessao(requisicao.headers.cookie);
+    const atual =
+      doCookie === null ? null : await this.autenticacao.sessaoAtual(requisicao.acesso, doCookie);
+    if (atual === null) {
+      throw new ErroDeNegocio('SEG_NAO_AUTENTICADO', 'RG-016', { status: HttpStatus.UNAUTHORIZED });
+    }
+    resposta.setHeader('Cache-Control', 'no-store');
+    return atual;
   }
 
   /** `Secure` vem da configuração tipada (`cookieSeguro`): aqui não se lê ambiente. */
