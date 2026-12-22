@@ -69,6 +69,39 @@ Consequências práticas:
    leitura **falha** numa conexão que acabou de servir outra oficina. Quem mexer na política tem de
    derrubar os dois para passar.
 
+## O que a política não vê: chave estrangeira e migração
+
+Apurado e medido na CAD-1 Task 5, em PostgreSQL 16.15, com dono comum (sem superusuário, sem
+`BYPASSRLS`) e RLS `ENABLE + FORCE`.
+
+**A conferência de chave estrangeira não passa pela RLS.** Ao gravar a linha filha, o PostgreSQL
+procura a linha mãe como o dono da tabela e **sem** aplicar a política, mesmo com `FORCE`. Com
+chave só em `cliente_id`, a aplicação, no contexto da oficina A, grava veículo da A ligado a
+cliente da B, e nenhuma política é violada: a linha gravada é da A. É a RG-001 furada por dentro.
+Quem impede é a chave que carrega a oficina — `(empresa_id, cliente_id)` contra a restrição única
+`(empresa_id, id)` da tabela mãe. Toda tabela de dado de oficina que for alvo de chave estrangeira
+leva essa restrição única, e toda chave entre tabelas de oficina é composta. O teste de isolamento
+troca a chave composta pela simples numa transação desfeita e mostra a ligação cruzada entrando.
+
+**Migração roda como dono, e o `FORCE` vale para o dono.** O que uma migração pode fazer sobre
+tabela de oficina **já povoada**, sem contexto de oficina:
+
+| Instrução | Dono comum, sem contexto |
+| --- | --- |
+| `ADD CONSTRAINT ... CHECK` | passa: a conferência das linhas não usa a política |
+| `ADD COLUMN ... NOT NULL DEFAULT <constante>`, `SET NOT NULL` | passa |
+| `CREATE [UNIQUE] INDEX` | passa |
+| `UPDATE` de preenchimento | **falha**: `unrecognized configuration parameter "app.empresa_id"` |
+| `ADD FOREIGN KEY` | **falha** do mesmo jeito: a validação é uma consulta, e passa pela política |
+| `ADD FOREIGN KEY ... NOT VALID` seguido de `VALIDATE CONSTRAINT` | o primeiro passa, o segundo **falha** |
+
+`UPDATE` e `ADD FOREIGN KEY` passam com superusuário, que ignora a RLS (medido). Por isso o teste
+de migrações sobre banco povoado aplica a pasta real com dono comum: migrar com superusuário
+esconderia as que falham. Chave estrangeira declarada no próprio `CREATE TABLE` não valida nada, porque a tabela
+nasce vazia — é o caso de `oficina.veiculo`. Migração que precise preencher ou validar chave sobre
+tabela povoada faz isso antes de ligar o `FORCE` da tabela, ou oficina por oficina, dentro de
+contexto.
+
 ## Dado pessoal
 
 Os titulares são residentes no Japão: nome, contato, veículo. Hospedagem em Tóquio (ADR-0013) e
