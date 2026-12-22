@@ -1137,6 +1137,54 @@ describe('Caractere invisível no cadastro e na busca', () => {
     expect(await contarClientes(oficina.id)).toBe(antes);
   });
 
+  // RN-02-003: a escrita da leitura é conferida depois de removido o invisível.
+  test.each([
+    ['largura zero no meio', `スズキ${ZWSP}ハナコ`, 'スズキハナコ'],
+    ['seletor de variação e hífen suave', 'すずき\uFE0F\u00ADはなこ', 'スズキハナコ'],
+  ])(
+    'leitura em kana com invisível (%s) é aceita, gravada como veio e achada',
+    async (_c, leitura, forma) => {
+      const outra = await oficinaNova();
+      const gravado = await cadastrar(outra.mecanico, { nome: '鈴木 花子', leitura });
+      expect(gravado.leitura).toBe(leitura);
+      expect(await linhaDe(gravado.id)).toMatchObject({ leitura, leitura_normalizada: forma });
+      expect(nomes(await listar(outra.dono, 'すずきはなこ'))).toEqual(['鈴木 花子']);
+      expect(nomes(await parecidos(outra.dono, { leitura: 'スズキ ハナコ' }))).toEqual([
+        '鈴木 花子',
+      ]);
+    },
+  );
+
+  /** A ordem das duas recusas: vazia depois da remoção é "só separador", nunca "só kana". */
+  test.each([[ZWSP], [`${ZWSP}\uFE0F`], [`${ZWSP}ー`], [`\u2060 ・${SELETOR}`]])(
+    'leitura que fica vazia depois da remoção (%j) é recusada como só separador',
+    async (leitura) => {
+      for (const [verbo, trilha] of [
+        ['post', '/clientes'],
+        ['patch', `/clientes/${(await listar(oficina.dono, '鈴木'))[0]!.id}`],
+      ] as const) {
+        const resposta = await chamar(verbo, trilha, oficina.dono, {
+          corpo: { nome: '山田太郎', leitura },
+        });
+        expect(resposta.status, verbo).toBe(422);
+        expect(resposta.body, verbo).toEqual(erro('CLI_LEITURA_SO_SEPARADOR', 'leitura'));
+      }
+      expect(await contarClientes(oficina.id)).toBe(3);
+    },
+  );
+
+  test.each([
+    ['kanji', `山${ZWSP}田`],
+    ['latino', `Yama${ZWSP}da`],
+  ])('o invisível não faz passar leitura em %s: continua "só kana"', async (_caso, leitura) => {
+    const resposta = await chamar('post', '/clientes', oficina.dono, {
+      corpo: { nome: '山田太郎', leitura },
+    });
+    expect(resposta.status).toBe(422);
+    expect(resposta.body).toEqual(erro('CLI_LEITURA_SO_KANA', 'leitura'));
+    expect(await contarClientes(oficina.id)).toBe(3);
+  });
+
   test('a edição para nome só de invisíveis também é recusada, e nada muda', async () => {
     const [cliente] = await listar(oficina.dono, '鈴木');
     const antes = await linhaDe(cliente!.id);

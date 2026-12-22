@@ -347,6 +347,46 @@ describe('invisível sai da forma normalizada (DOC-03 §4)', () => {
     expect(pareceLeitura('\u200B')).toBe(false);
     expect(pareceLeitura('\u200B\uFE0F')).toBe(false);
   });
+
+  /**
+   * RN-02-003: a escrita da leitura é conferida DEPOIS de removido o invisível, pela mesma
+   * definição da busca. Quem cola a leitura de uma página traz largura zero junto, e recusar com
+   * "aceita só kana" um texto que parece só kana não ajuda ninguém a consertar.
+   */
+  it.each([
+    ['largura zero no meio', 'ヤマダ\u200Bタロウ'],
+    ['largura zero nas pontas', '\u200Bやまだ\u200B'],
+    ['hífen suave e juntor de palavra', 'ヤマ\u00ADダ\u2060'],
+    ['seletor de variação', 'ヤマダ\uFE0F'],
+    ['seletor do plano 14', 'ヤマダ\u{E0100}'],
+    ['largura zero entre a base e o dakuten', 'か\u200B\u3099く'],
+    ['meia largura com largura zero', 'ﾔﾏ\u200Bﾀﾞ'],
+  ])('leitura em kana com invisível é aceita: %s', (_caso, leitura) => {
+    expect(pareceLeitura(leitura)).toBe(true);
+    expect(normalizarTexto(leitura)).not.toBe('');
+  });
+
+  it.each([
+    ['kanji', '山\u200B田'],
+    ['latino', 'Yama\u200Bda'],
+    ['kana com kanji', 'ヤマダ\u200B太郎'],
+    ['invisível que é letra, e fica (U+3164)', 'ヤマダ\u3164'],
+  ])('o invisível não faz passar o que não é kana: %s', (_caso, leitura) => {
+    expect(pareceLeitura(leitura)).toBe(false);
+  });
+
+  it.each([
+    ['só largura zero', '\u200B'],
+    ['invisíveis e separadores', '\u200Bー\uFE0F・'],
+    ['invisíveis e espaço', ' \u2060\u3000\u200D '],
+  ])(
+    'leitura que fica vazia depois da remoção é recusada, com forma vazia: %s',
+    (_caso, leitura) => {
+      expect(pareceLeitura(leitura)).toBe(false);
+      // É por esta forma vazia que o chamador escolhe "só separador", e não "só kana".
+      expect(normalizarTexto(leitura)).toBe('');
+    },
+  );
 });
 
 /**

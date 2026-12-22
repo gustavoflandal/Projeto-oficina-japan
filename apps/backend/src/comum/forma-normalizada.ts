@@ -89,13 +89,21 @@ export function normalizarPlaca(texto: string): string {
 }
 
 /**
- * RN-02-003: só kana, e com forma normalizada não vazia. Leitura só de separadores (`ー`, `・・`)
- * passa na classe de caracteres e não é leitura de nada: não tem o que procurar nem por onde
- * ordenar (RN-02-005). A recusa mora aqui para o chamador não precisar de uma segunda conferência;
- * leitura aceita por esta função tem forma normalizada para gravar.
+ * RN-02-003: só kana, e com forma normalizada não vazia.
+ *
+ * A escrita é conferida DEPOIS de removido o invisível, pela mesma definição da forma normalizada
+ * (DOC-03 §4): leitura colada de uma página traz largura zero junto, e a busca já a acha sem ele.
+ * A remoção só tira; o que sobra tem de ser kana — invisível não faz kanji passar.
+ *
+ * Leitura só de separadores (`ー`, `・・`) ou só de invisíveis passa na classe de caracteres, ou
+ * nem tem caractere, e não é leitura de nada: não tem o que procurar nem por onde ordenar
+ * (RN-02-005). A recusa mora aqui para o chamador não precisar de uma segunda conferência; leitura
+ * aceita por esta função tem forma normalizada para gravar. Quem recusa e quer dizer o porquê
+ * olha a forma normalizada: vazia é "só separador"; não vazia é "só kana".
  */
 export function pareceLeitura(texto: string): boolean {
-  return SO_KANA.test(texto.normalize('NFC')) && normalizarTexto(texto) !== '';
+  const semInvisivel = texto.replace(INVISIVEIS, '');
+  return SO_KANA.test(semInvisivel.normalize('NFC')) && normalizarTexto(texto) !== '';
 }
 
 /** Serve para avisar, nunca para recusar a placa (RN-03-005). */
