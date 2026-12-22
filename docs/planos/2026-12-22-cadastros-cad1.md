@@ -514,6 +514,12 @@ documentos.
 - O aviso de duplicata aparece como texto.
 - O teste `sem-texto-fixo.spec.ts`, já existente, continua passando: nenhuma string nova fixa no
   código (RG-008).
+- **Os códigos do cadastro têm texto nos dois idiomas**, da Task 6: `CLI_NOME_OBRIGATORIO`,
+  `CLI_NOME_SO_SEPARADOR`, `CLI_LEITURA_SO_KANA`, `CLI_LEITURA_SO_SEPARADOR`,
+  `CLI_TELEFONE_SO_SEPARADOR`, `CLI_NAO_ENCONTRADO`, `API_DADO_INVALIDO`.
+- **O formulário limita o tamanho dos campos** — nome 200, leitura 200, telefone 50, observação
+  2000. Acima disso a API responde 400 genérico, **sem dizer qual campo**, então quem digitar 300
+  caracteres no nome não descobre por quê. Limitar no campo é mais barato que melhorar o erro.
 - **Os códigos de erro da guarda têm texto nos dois idiomas.** O frontend não traduz nenhum código
   `SEG_*` hoje, e a Task 3 fez `SEG_SEM_PERMISSAO` passar a aparecer para mecânico de verdade, além
   de criar `SEG_PAPEL_INVALIDO`. Código de erro sem tradução vira código cru na tela do balcão, que
