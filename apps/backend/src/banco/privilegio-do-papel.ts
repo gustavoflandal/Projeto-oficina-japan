@@ -30,7 +30,7 @@ interface LinhaDePapel {
 export async function exigirPapelSemPrivilegio(pool: Pool): Promise<void> {
   const { rows } = await pool.query<LinhaDePapel>(
     `select rolname, rolsuper, rolbypassrls
-       from pg_roles
+       from pg_catalog.pg_roles
       where rolname in (session_user, current_user)
       order by rolname = session_user desc`,
   );

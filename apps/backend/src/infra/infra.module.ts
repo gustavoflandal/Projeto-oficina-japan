@@ -29,7 +29,7 @@ const TEMPO_LIMITE_DE_TRANSACAO_PARADA_MS = 15_000;
  */
 const TEMPO_LIMITE_DE_RESPOSTA_MS = 15_000;
 
-export function criarPool(config: Configuracao): Pool {
+function criarPool(config: Configuracao): Pool {
   const pool = new Pool({
     connectionString: config.bancoUrl,
     application_name: 'oficina-api',
@@ -45,8 +45,11 @@ export function criarPool(config: Configuracao): Pool {
   return pool;
 }
 
-/** O pool só é entregue à aplicação depois de o papel da conexão passar pela verificação. */
-async function criarPoolVerificado(config: Configuracao): Promise<Pool> {
+/**
+ * O único criador de pool exportado: ninguém na aplicação recebe conexão sem o papel dela passar
+ * pela verificação.
+ */
+export async function criarPoolVerificado(config: Configuracao): Promise<Pool> {
   const pool = criarPool(config);
   try {
     await exigirPapelSemPrivilegio(pool);

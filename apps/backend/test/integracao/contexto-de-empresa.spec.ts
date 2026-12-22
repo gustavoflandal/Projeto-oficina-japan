@@ -21,9 +21,13 @@ import {
   UnidadeDeTrabalho,
 } from '../../src/banco/unidade-de-trabalho';
 import { executarComCorrelacao } from '../../src/comum/correlacao';
-import { criarPool, InfraModule } from '../../src/infra/infra.module';
+import { criarPoolVerificado, InfraModule } from '../../src/infra/infra.module';
 import { BancoDeTeste, criarBancoDeTeste } from './apoio/banco-de-teste';
-import { criarPapeisDeConexaoAusentes } from './apoio/papeis-de-teste';
+import {
+  criarPapeisDeConexaoAusentes,
+  derrubarPapeisDescartaveis,
+  nomeDePapelDescartavel,
+} from './apoio/papeis-de-teste';
 
 const OFICINA_A = '0a000000-0000-4000-8000-00000000000a';
 const OFICINA_B = '0b000000-0000-4000-8000-00000000000b';
@@ -547,18 +551,29 @@ describe('Auditoria na mesma transação da mudança', () => {
 });
 
 describe('Pool da aplicação', () => {
-  test('criarPool conecta no banco da configuração e se identifica como oficina-api', async () => {
-    const pool = criarPool({
-      bancoUrl: banco.url,
-      porta: 3100,
-      segredoDoToken: 'x'.repeat(32),
-      ambiente: 'local',
-    });
-    const { rows } = await pool.query(
-      `select current_database() as banco, current_setting('application_name') as aplicacao`,
-    );
-    expect(rows).toEqual([{ banco: 'oficina_teste_contexto', aplicacao: 'oficina-api' }]);
-    await new InfraModule(pool).onApplicationShutdown();
-    expect(pool.ended).toBe(true);
+  test('o pool conecta no banco da configuração e se identifica como oficina-api', async () => {
+    // O pool recusa o dono do banco: a conexão é de um papel descartável, sem privilégio.
+    const papel = nomeDePapelDescartavel();
+    const senha = randomUUID();
+    await dono.query(`create role ${papel} login in role oficina_app password '${senha}'`);
+    try {
+      const url = new URL(banco.url);
+      url.username = papel;
+      url.password = senha;
+      const pool = await criarPoolVerificado({
+        bancoUrl: url.toString(),
+        porta: 3100,
+        segredoDoToken: 'x'.repeat(32),
+        ambiente: 'local',
+      });
+      const { rows } = await pool.query(
+        `select current_database() as banco, current_setting('application_name') as aplicacao`,
+      );
+      expect(rows).toEqual([{ banco: 'oficina_teste_contexto', aplicacao: 'oficina-api' }]);
+      await new InfraModule(pool).onApplicationShutdown();
+      expect(pool.ended).toBe(true);
+    } finally {
+      await derrubarPapeisDescartaveis(dono, [papel]);
+    }
   });
 });

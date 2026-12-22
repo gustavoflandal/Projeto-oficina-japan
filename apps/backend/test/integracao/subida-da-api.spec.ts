@@ -10,13 +10,15 @@ import { INestApplication, Logger } from '@nestjs/common';
 import { escapeIdentifier, escapeLiteral, Pool } from 'pg';
 import request from 'supertest';
 import { criarAplicacao } from '../../src/aplicacao';
+import type { Configuracao } from '../../src/config/configuracao';
 import { aplicarMigracoes, pastaPadraoDeMigracoes } from '../../src/banco/migrar';
-import { criarPool } from '../../src/infra/infra.module';
+import { criarPoolVerificado } from '../../src/infra/infra.module';
 import { BancoDeTeste, criarBancoDeTeste } from './apoio/banco-de-teste';
 import {
   criarPapeisDeConexaoAusentes,
   derrubarPapeisDescartaveis,
   nomeDePapelDescartavel,
+  varrerPapeisDescartaveis,
 } from './apoio/papeis-de-teste';
 
 let banco: BancoDeTeste;
@@ -30,18 +32,18 @@ interface Papel {
   readonly url: string;
 }
 
-/** Papel descartável com login e CONNECT no banco do teste, com os atributos pedidos. */
+/**
+ * Papel descartável com login, com os atributos pedidos. O CONNECT vem de ser membro de
+ * oficina_app, e não de concessão no banco: a participação cai junto com o papel, então nada
+ * impede derrubá-lo, nem a sobra de um banco de teste.
+ */
 async function criarPapel(atributos: string): Promise<Papel> {
   const nome = nomeDePapelDescartavel();
   const senha = randomBytes(24).toString('hex');
   await dono.query(
-    `create role ${escapeIdentifier(nome)} login ${atributos} password ${escapeLiteral(senha)}`,
+    `create role ${escapeIdentifier(nome)} login ${atributos} in role oficina_app password ${escapeLiteral(senha)}`,
   );
   papeis.push(nome);
-  const { rows } = await dono.query<{ banco: string }>('select current_database() as banco');
-  await dono.query(
-    `grant connect on database ${escapeIdentifier(rows[0]!.banco)} to ${escapeIdentifier(nome)}`,
-  );
   const url = new URL(banco.url);
   url.username = nome;
   url.password = senha;
@@ -65,6 +67,10 @@ async function subir(bancoUrl: string): Promise<INestApplication> {
   return aplicacao;
 }
 
+function configuracaoCom(bancoUrl: string): Configuracao {
+  return { bancoUrl, porta: 3100, segredoDoToken: 'x'.repeat(32), ambiente: 'local' };
+}
+
 /** A mensagem da recusa. Falha o teste se a API subir. */
 async function recusa(bancoUrl: string): Promise<string> {
   try {
@@ -80,6 +86,8 @@ beforeAll(async () => {
   Logger.overrideLogger(false);
   banco = await criarBancoDeTeste('oficina_teste_subida');
   dono = new Pool({ connectionString: banco.url, max: 2 });
+  // Sobra de uma execução interrompida: nenhum papel descartável, muito menos superusuário, fica.
+  await varrerPapeisDescartaveis(dono);
   await criarPapeisDeConexaoAusentes(dono);
   await aplicarMigracoes(dono, { pasta: pastaPadraoDeMigracoes() });
 });
@@ -88,15 +96,25 @@ afterEach(async () => {
   for (const aplicacao of abertas.splice(0)) await aplicacao.close();
 });
 
-afterAll(async () => {
-  await dono?.end();
-  await banco?.derrubar();
-  // Depois do banco: as concessões de CONNECT somem com ele, e o papel pode cair.
+/** Por conexão própria: vale mesmo que o pool do dono ou a derrubada do banco tenham falhado. */
+async function derrubarPapeisDoArquivo(): Promise<void> {
   const administrador = new Pool({ connectionString: process.env.TESTE_BANCO_URL_ADMIN, max: 1 });
   try {
     await derrubarPapeisDescartaveis(administrador, papeis);
   } finally {
     await administrador.end();
+  }
+}
+
+afterAll(async () => {
+  try {
+    await dono?.end();
+  } finally {
+    try {
+      await banco?.derrubar();
+    } finally {
+      await derrubarPapeisDoArquivo();
+    }
   }
 });
 
@@ -127,6 +145,10 @@ describe('Privilégio do papel na subida (RG-001)', () => {
     const mensagem = await recusa(url.toString());
     expect(mensagem).toContain(`"${privilegiado.nome}"`);
     expect(mensagem).toContain('rolsuper');
+  });
+
+  test('não há pool da API sem a verificação: o criador exportado recusa o dono', async () => {
+    await expect(criarPoolVerificado(configuracaoCom(banco.url))).rejects.toThrow('rolsuper');
   });
 
   test('a API sobe com papel sem privilégio', async () => {
@@ -189,12 +211,7 @@ describe('Formato de erro no processo real', () => {
 describe('Tempos limite das conexões da API', () => {
   test('o servidor aplica os limites de comando e de transação parada', async () => {
     const papel = await criarPapel('nosuperuser nobypassrls');
-    const pool = criarPool({
-      bancoUrl: papel.url,
-      porta: 3100,
-      segredoDoToken: 'x'.repeat(32),
-      ambiente: 'local',
-    });
+    const pool = await criarPoolVerificado(configuracaoCom(papel.url));
     try {
       const { rows } = await pool.query(
         `select current_setting('statement_timeout') as comando,

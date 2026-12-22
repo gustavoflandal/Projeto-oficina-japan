@@ -144,6 +144,36 @@ $ sem TZ
 código de saída: 1
 ```
 
+## Correções da revisão (rodada 1)
+
+Modo 100644 nos quatro arquivos de `saude/`; `pg_catalog.pg_roles` na verificação; só o criador de
+pool verificado é exportado; o teste de subida derruba os papéis em `try/finally` e varre a sobra na
+subida. A contagem de integração passou de 74 para 75.
+
+```
+$ psql: resíduo depois do vermelho
+$ planta um superusuário com LOGIN, como sobra de execução morta
+===== execução 1: pnpm build && pnpm lint && pnpm test && pnpm test:integration
+ Test Files  7 passed (7)
+      Tests  54 passed (54)
+ Test Files  3 passed (3)
+      Tests  75 passed (75)
+código de saída: 0
+===== execução 2: pnpm build && pnpm lint && pnpm test && pnpm test:integration
+ Test Files  7 passed (7)
+      Tests  54 passed (54)
+ Test Files  3 passed (3)
+      Tests  75 passed (75)
+código de saída: 0
+$ psql: select rolname, rolsuper, rolcanlogin from pg_roles where starts_with(rolname,'oficina_teste_papel_')
+(0 rows)
+$ pnpm test:integration (depois de restaurar o arquivo)
+ Test Files  3 passed (3)
+      Tests  75 passed (75)
+$ psql: papéis com prefixo oficina_teste_papel_
+0
+```
+
 ## Lacunas abertas
 
 Nenhuma nova. As do projeto seguem em `docs/02-estrategia/lacunas-em-aberto.md`.

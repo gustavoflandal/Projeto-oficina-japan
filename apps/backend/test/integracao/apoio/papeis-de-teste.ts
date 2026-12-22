@@ -42,3 +42,18 @@ export async function derrubarPapeisDescartaveis(pool: Pool, papeis: string[]): 
     await pool.query(`drop role if exists ${escapeIdentifier(papel)}`);
   }
 }
+
+/**
+ * Derruba todo papel descartável que sobrou no cluster: processo morto não roda afterAll, e o
+ * cluster pode ser o do banco de desenvolvimento.
+ */
+export async function varrerPapeisDescartaveis(pool: Pool): Promise<void> {
+  const { rows } = await pool.query<{ rolname: string }>(
+    'select rolname from pg_catalog.pg_roles where starts_with(rolname, $1) order by oid',
+    [PREFIXO_DE_PAPEL_DESCARTAVEL],
+  );
+  await derrubarPapeisDescartaveis(
+    pool,
+    rows.map((linha) => linha.rolname),
+  );
+}
