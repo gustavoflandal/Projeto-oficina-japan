@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { executarComCorrelacao } from './correlacao';
-import { ErroDeNegocio, FiltroDeErro, montarErro } from './erro';
+import { ehRequisito, ErroDeNegocio, FiltroDeErro, montarErro } from './erro';
 
 describe('Formato de erro da API', () => {
   it('converte erro de negócio em código estável', () => {
@@ -33,6 +33,43 @@ describe('Formato de erro da API', () => {
   it('recusa código fora do padrão e requisito fora do formato', () => {
     expect(() => new ErroDeNegocio('linha invalida', 'RG-012')).toThrow('Código de erro');
     expect(() => new ErroDeNegocio('IMP_X', 'regra 11')).toThrow('Requisito');
+  });
+
+  /**
+   * As regras de módulo são RN-<número do módulo>-NNN (RN-02-009, RN-03-011); as gerais, RG-NNN.
+   * A mesma conferência vale para o erro de negócio e para a auditoria.
+   */
+  describe('formato do ID de requisito', () => {
+    it.each(['RG-001', 'RG-016', 'RN-02-009', 'RN-03-011', 'RN-02-004', 'RF-OS-001', 'RNF-007'])(
+      'aceita %s',
+      (requisito) => {
+        expect(ehRequisito(requisito)).toBe(true);
+        expect(() => new ErroDeNegocio('IMP_X', requisito)).not.toThrow();
+      },
+    );
+
+    it.each([
+      'RN--009',
+      'XX-02-009',
+      'RN-02-9',
+      'RN-02-0099',
+      'RN-2-009',
+      'RN-002-009',
+      'RN-0A-009',
+      'RN-02-03-009',
+      'RN-02-',
+      'RN-02',
+      'rn-02-009',
+      ' RN-02-009',
+      'RN-02-009 ',
+      'RN-02-009\n',
+      'RN-０２-009',
+      'regra 11',
+      '',
+    ])('recusa %j', (requisito) => {
+      expect(ehRequisito(requisito)).toBe(false);
+      expect(() => new ErroDeNegocio('IMP_X', requisito)).toThrow('Requisito');
+    });
   });
 
   it('mapeia situação HTTP para código estável', () => {

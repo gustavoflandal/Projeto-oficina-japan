@@ -27,6 +27,23 @@ export interface CorpoDeErro {
   correlacao: string;
 }
 
+/**
+ * ID de requisito do DOC-00 e dos documentos de módulo. O trecho do meio é opcional e é ou uma
+ * sigla em maiúsculas, ou o número do módulo com dois algarismos:
+ * RG-016, RNF-007, RF-OS-001, RN-02-009 (DOC-02), RN-03-011 (DOC-03).
+ *
+ * [DEBITO: a auditoria ainda confere o formato antigo, sem número de módulo, em dois lugares:
+ *  `REQUISITO` em banco/unidade-de-trabalho.ts e a restrição auditoria_requisito_check da migração
+ *  0002. Alargar só o primeiro trocaria uma recusa limpa por erro cru do PostgreSQL; alargar a
+ *  restrição pede migração. Enquanto isso, `transacao.auditar` recusa RN-02-009 — sessão-alvo:
+ *  antes da primeira auditoria de regra de módulo, CAD-1 Task 5 ou Task 6]
+ */
+const REQUISITO = /^(RG|RN|RF|RNF)-(?:(?:[A-Z]+|\d{2})-)?\d{3}$/;
+
+export function ehRequisito(valor: unknown): valor is string {
+  return typeof valor === 'string' && REQUISITO.test(valor);
+}
+
 /** Violação de regra de negócio: sempre cita o requisito, que só o registro de execução vê. */
 export class ErroDeNegocio extends Error {
   constructor(
@@ -44,7 +61,7 @@ export class ErroDeNegocio extends Error {
     if (!/^[A-Z]{2,4}_[A-Z0-9_]+$/.test(codigo)) {
       throw new Error(`Código de erro fora do padrão MODULO_FATO: ${codigo}`);
     }
-    if (!/^(RG|RN|RF|RNF)-([A-Z]+-)?\d{3}$/.test(requisito)) {
+    if (!ehRequisito(requisito)) {
       throw new Error(`Requisito fora do padrão de ID do DOC-00: ${requisito}`);
     }
   }
