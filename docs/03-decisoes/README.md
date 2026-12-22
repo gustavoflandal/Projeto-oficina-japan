@@ -3,7 +3,7 @@
 Um arquivo por decisão, no modelo de `docs/_modelos/adr-modelo.md`. Decisão não registrada não
 vale. ADR não se apaga: substitui-se.
 
-Último número usado: **0017**.
+Último número usado: **0020**.
 
 | ADR | Decisão | Estado |
 | --- | --- | --- |

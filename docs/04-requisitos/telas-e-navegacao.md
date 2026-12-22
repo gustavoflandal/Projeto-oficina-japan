@@ -23,5 +23,6 @@ semanalmente é candidata a sair.
 Barra lateral fixa com Início, OS, Clientes, Veículos, Catálogo, Shaken e Configuração. No
 celular, as mesmas entradas em menu inferior reduzido: Início, OS e Veículos.
 
-`[LACUNA-012]` Permissão dono × mecânico ainda não decidida; enquanto isso, todo usuário do
-inquilino vê todas as telas.
+Permissão dono × mecânico decidida pelo ADR-0020: o mecânico vê as telas de operação e não mexe
+em preço, catálogo e assinatura, nem arquiva cliente ou veículo. A tela **Início** depende do
+DOC-05 e do DOC-06; enquanto ela não existir, a entrada leva à lista de clientes (DOC-02 §6).

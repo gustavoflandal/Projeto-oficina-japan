@@ -14,8 +14,9 @@ enxerga linha do inquilino B em nenhuma das tabelas.
 ## Acesso
 
 Autenticação herdada da fundação do portfólio (ADR-0012). Um usuário pertence a um inquilino.
-Permissão interna (dono × mecânico) está em aberto na LACUNA-012; enquanto isso, todo usuário do
-inquilino vê todas as telas.
+Permissão interna (dono × mecânico) decidida pelo ADR-0020, com o papel na coluna
+`plataforma.usuario.papel` e **lido no banco a cada pedido**, dentro da unidade de trabalho, para
+que mudança de papel valha na hora.
 
 ## Dado pessoal
 

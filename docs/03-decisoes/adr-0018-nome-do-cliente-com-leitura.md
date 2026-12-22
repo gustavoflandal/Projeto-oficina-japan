@@ -4,7 +4,7 @@ Estado: Aceita · 22/12/2026
 
 ## Contexto
 
-A clientela da oficina é majoritariamente brasileira (design aprovado §8), mas a oficina também
+A clientela da oficina é majoritariamente brasileira (design aprovado §9.4), mas a oficina também
 atende japonês, e toda a papelada do veículo é em japonês. Os dois públicos escrevem o nome de
 formas incompatíveis:
 

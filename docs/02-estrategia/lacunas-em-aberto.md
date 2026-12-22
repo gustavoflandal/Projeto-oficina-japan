@@ -1,6 +1,6 @@
 # Lacunas em aberto
 
-Estado: Vivo · 20/12/2026
+Estado: Vivo · 22/12/2026
 
 Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não se apaga.
 
@@ -24,6 +24,8 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 | LACUNA-016 | Convite de usuário confirmado por email. Sem ele, a recusa de cadastro de email repetido ainda diz a um usuário autenticado que o email já é de alguém | Rota ou tela de cadastro de usuário | Aberta |
 | LACUNA-017 | Renovação e revogação do token de acesso. Hoje o token vale 15 minutos, não se renova e não pode ser revogado; a guarda não consulta o banco | Primeira tela, e o bloqueio de oficina inadimplente valer na hora (ASS-1) | Aberta |
 | LACUNA-018 | Onde a sessão do navegador mora. Hoje o token fica só na memória da aba, porque a API entrega o token no corpo e não há renovação nem revogação. Guardá-lo fora do alcance de script pede cookie `HttpOnly` emitido pelo servidor. Ver o detalhe abaixo | Primeira tela depois da entrada | Aberta |
+
+| LACUNA-019 | Se o telefone basta como contato do cliente da oficina, ou se o aviso de shaken vai precisar de outro canal gravado no cadastro (LINE, email) | Cadastro de cliente completo e aviso de shaken (DOC-06) | Aberta |
 
 ## Detalhe das lacunas
 

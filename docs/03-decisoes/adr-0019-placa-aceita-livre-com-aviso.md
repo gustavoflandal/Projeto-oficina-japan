@@ -27,7 +27,7 @@ tela mostra um aviso, que não impede gravar. A placa não se repete dentro da m
 
 ## Consequências
 
-- Fecha o item em aberto do design aprovado §9 sobre formato de placa.
+- Fecha o item em aberto do design aprovado §8 sobre formato de placa.
 - "Parece placa japonesa" é heurística: vai avisar em placa válida de vez em quando. Por isso o
   aviso nunca bloqueia, e o texto diz que é conferência, não erro.
 - O aviso é texto, não só cor ou ícone (RG-011).
