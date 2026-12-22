@@ -84,6 +84,12 @@ class ControladorDeEnsaio {
     atendidas.deTodos += 1;
     return { atendida: true };
   }
+
+  /** Sem declaração de propósito: a guarda nega por omissão. */
+  @Post('sem-declaracao')
+  semDeclaracao() {
+    return { atendida: true };
+  }
 }
 
 @Module({ controllers: [ControladorDeEnsaio] })
@@ -95,6 +101,8 @@ let aplicacao: INestApplication;
 let configuracao: Configuracao;
 let papelDaApi: string;
 let unidade: UnidadeDeTrabalho;
+/** As linhas do registro de execução da aplicação de ensaio. */
+const registroDeExecucao: string[] = [];
 /** O dono e o mecânico da oficina A, que os cenários usam sem alterar. */
 let dono: string;
 let mecanico: string;
@@ -117,7 +125,7 @@ async function usuarioNovo(papel: Papel, empresaId = OFICINA_A): Promise<string>
 const tokenDe = (usuarioId: string, empresaId = OFICINA_A): string =>
   emitirTokenDeAcesso({ empresaId, usuarioId }, SEGREDO_DO_TOKEN);
 
-type Rota = 'so-do-dono' | 'de-todos';
+type Rota = 'so-do-dono' | 'de-todos' | 'sem-declaracao';
 
 function chamar(rota: Rota, token?: string) {
   const pedido = request(aplicacao.getHttpServer()).post(`/ensaio/${rota}`);
@@ -160,8 +168,14 @@ beforeAll(async () => {
   });
   @Module({ imports: [AplicacaoModule.com(configuracao), EnsaioModule] })
   class RaizDeEnsaio {}
-  // O registro fica calado: várias recusas e falhas daqui são provocadas.
-  aplicacao = await montarAplicacao(RaizDeEnsaio, configuracao, false);
+  // O registro não vai para a saída — várias recusas e falhas daqui são provocadas —, mas fica
+  // guardado: é nele, e só nele, que aparece o requisito de cada recusa.
+  const guardar = (mensagem: unknown): void => void registroDeExecucao.push(String(mensagem));
+  aplicacao = await montarAplicacao(RaizDeEnsaio, configuracao, {
+    log: guardar,
+    warn: guardar,
+    error: guardar,
+  });
   await aplicacao.init();
   unidade = aplicacao.get(UnidadeDeTrabalho);
 
@@ -250,6 +264,38 @@ describe('Papel exigido pela rota (ADR-0020)', () => {
     const resposta = await chamar('so-do-dono', tokenDe(mecanico));
     expect(Object.keys(resposta.body as object).sort()).toEqual(['codigo', 'correlacao']);
     expect(JSON.stringify(resposta.body)).not.toMatch(/dono|mecanico/);
+  });
+});
+
+/**
+ * RG-016 [INVIOLÁVEL] é a regra da declaração de acesso e do papel. O requisito não vai para o
+ * cliente (RG-010); vai para o registro de execução e, quando houver, para a auditoria, que é só
+ * de inclusão — ID errado gravado não se corrige. RG-001 é isolamento entre oficinas, outra regra.
+ */
+describe('As recusas da guarda citam a RG-016', () => {
+  /** O requisito só aparece no registro de execução: é lá que o teste o lê, pela correlação. */
+  async function requisitoDaRecusa(
+    pedido: () => ReturnType<typeof chamar>,
+    situacao: number,
+  ): Promise<string | undefined> {
+    const correlacao = `ensaio-${randomUUID()}`;
+    const resposta = await pedido().set('x-correlacao', correlacao);
+    expect(resposta.status).toBe(situacao);
+    // Correlação vinda de fora ganha o prefixo ext-; a busca abaixo é pelo trecho sorteado.
+    expect((resposta.body as { correlacao: string }).correlacao).toContain(correlacao);
+    const linhas = registroDeExecucao.filter((linha) => linha.includes(correlacao));
+    expect(linhas).toHaveLength(1);
+    return /requisito=(\S+)/.exec(linhas[0]!)?.[1];
+  }
+
+  test.each<[string, number, () => ReturnType<typeof chamar>]>([
+    ['rota sem declaração', 403, () => chamar('sem-declaracao', tokenDe(dono))],
+    ['sem token', 401, () => chamar('so-do-dono')],
+    ['token inválido', 401, () => chamar('de-todos', 'nao-e-token')],
+    ['usuário que não existe', 401, () => chamar('de-todos', tokenDe(randomUUID()))],
+    ['mecânico em rota de dono', 403, () => chamar('so-do-dono', tokenDe(mecanico))],
+  ])('%s', async (_, situacao, pedido) => {
+    expect(await requisitoDaRecusa(pedido, situacao)).toBe('RG-016');
   });
 });
 
@@ -698,7 +744,10 @@ describe('Varredura das rotas registradas (foco de revisão 3)', () => {
       rotas.find((rota) => rota.trilha === trilha)?.declaracao;
     expect(declaracaoDe('/ensaio/so-do-dono')).toEqual({ tipo: 'AUTENTICADA', exigePapel: 'dono' });
     expect(declaracaoDe('/ensaio/de-todos')).toEqual({ tipo: 'AUTENTICADA' });
-    expect(defeitosDeDeclaracao(rotas)).toEqual([]);
+    // A única rota de ensaio sem declaração é acusada, e só ela.
+    expect(defeitosDeDeclaracao(rotas)).toEqual([
+      'POST /ensaio/sem-declaracao (ControladorDeEnsaio.semDeclaracao): sem declaração de acesso',
+    ]);
   });
 
   /**

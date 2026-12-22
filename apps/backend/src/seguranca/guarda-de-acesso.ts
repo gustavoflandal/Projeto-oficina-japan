@@ -2,8 +2,9 @@
  * Guarda global: aplica a declaração de acesso de cada rota. Copiado do chassi (ADR-0012), sem
  * filial e sem sessão, que aqui não existem.
  *
- * Nega por omissão: rota sem declaração nunca é atendida. Em rota autenticada, resolve o acesso
- * a partir do token e o põe na requisição; é dele que sai o contexto de oficina (RG-001).
+ * RG-016 [INVIOLÁVEL]. Nega por omissão: rota sem declaração nunca é atendida. Em rota
+ * autenticada, resolve o acesso a partir do token e o põe na requisição; é dele que sai o contexto
+ * de oficina (RG-001).
  *
  * ADR-0020: em toda rota autenticada a guarda lê o papel do usuário NO BANCO, a cada pedido. O
  * papel nunca vem do token: papel dentro do token ficaria velho, e tirar o acesso de alguém só
@@ -38,6 +39,13 @@ import { Acesso, lerTokenDeAcesso } from './token';
 const ESQUEMA = 'Bearer ';
 
 /**
+ * RG-016 [INVIOLÁVEL]: declaração de acesso por rota, papel lido do banco a cada pedido, consulta
+ * que falha é falha. Toda recusa daqui é dela. RG-001, o isolamento entre oficinas, é outra regra:
+ * é a que faz a leitura do papel rodar debaixo do contexto.
+ */
+const REQUISITO = 'RG-016';
+
+/**
  * Uma linha sempre, com ou sem usuário. A primeira coluna lê a variável de contexto do jeito que
  * as políticas RLS leem, sem o segundo argumento: fora da unidade de trabalho a consulta FALHA
  * por construção, exista o usuário ou não, e a guarda ainda confere que o contexto é o do token.
@@ -66,7 +74,7 @@ export class GuardaDeAcesso implements CanActivate {
       contexto.getHandler(),
     );
     if (declaracao === undefined) {
-      throw new ErroDeNegocio('SEG_SEM_PERMISSAO', 'RG-001', { status: HttpStatus.FORBIDDEN });
+      throw new ErroDeNegocio('SEG_SEM_PERMISSAO', REQUISITO, { status: HttpStatus.FORBIDDEN });
     }
     if (declaracao.tipo === 'PUBLICA') return true;
 
@@ -78,7 +86,7 @@ export class GuardaDeAcesso implements CanActivate {
         : '';
     const acesso = lerTokenDeAcesso(token, this.config.segredoDoToken);
     if (acesso === null) {
-      throw new ErroDeNegocio('SEG_NAO_AUTENTICADO', 'RG-001', {
+      throw new ErroDeNegocio('SEG_NAO_AUTENTICADO', REQUISITO, {
         status: HttpStatus.UNAUTHORIZED,
       });
     }
@@ -86,17 +94,17 @@ export class GuardaDeAcesso implements CanActivate {
     // Sem try/catch de propósito: consulta que falha rejeita a guarda e o pedido não é atendido.
     const papel = await this.lerPapel(acesso);
     if (papel === null) {
-      throw new ErroDeNegocio('SEG_NAO_AUTENTICADO', 'RG-001', {
+      throw new ErroDeNegocio('SEG_NAO_AUTENTICADO', REQUISITO, {
         status: HttpStatus.UNAUTHORIZED,
       });
     }
     // Valor que não é papel não passa nem em rota sem exigência: a restrição do banco não deixa
     // gravá-lo, e a guarda não depende dela.
     if (!ehPapel(papel)) {
-      throw new ErroDeNegocio('SEG_SEM_PERMISSAO', 'RG-001', { status: HttpStatus.FORBIDDEN });
+      throw new ErroDeNegocio('SEG_SEM_PERMISSAO', REQUISITO, { status: HttpStatus.FORBIDDEN });
     }
     if (declaracao.exigePapel !== undefined && papel !== declaracao.exigePapel) {
-      throw new ErroDeNegocio('SEG_SEM_PERMISSAO', 'RG-001', { status: HttpStatus.FORBIDDEN });
+      throw new ErroDeNegocio('SEG_SEM_PERMISSAO', REQUISITO, { status: HttpStatus.FORBIDDEN });
     }
     requisicao.acesso = acesso;
     return true;

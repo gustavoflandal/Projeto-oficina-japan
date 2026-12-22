@@ -1,7 +1,8 @@
 /**
  * Declaração de acesso das rotas. Copiado do chassi (ADR-0012), sem permissão por filial.
  *
- * Toda rota declara exatamente uma: @Autenticada ou @Publica. Rota sem declaração é negada.
+ * RG-016 [INVIOLÁVEL]: toda rota declara exatamente uma, @Autenticada ou @Publica. Rota sem
+ * declaração é negada.
  *
  * Dentro da oficina há dois papéis, dono e mecânico (ADR-0020, que fechou a LACUNA-012). A rota
  * diz na declaração qual papel exige, e a guarda cobra, lendo o papel do usuário no banco a cada
