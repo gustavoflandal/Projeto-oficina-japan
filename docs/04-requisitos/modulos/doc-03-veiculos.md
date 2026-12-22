@@ -42,18 +42,35 @@ são clientes diferentes do SaaS, e o isolamento é da RG-001.
 
 ## 4. Regras
 
-**Forma normalizada da placa:** sem espaço (de meia e de largura total), sem hífen (`-`, `－`,
-`ー` quando separa dígitos), com dígito e letra latina de largura total convertidos para meia
-largura, letra latina em maiúscula, e kana de meia largura convertido para largura total.
+**Forma normalizada da placa:** sem espaço (de meia e de largura total); sem nenhum dos
+separadores `-`, `－`, `−`, `‐`, `ー` e `・`; com dígito e letra latina de largura total
+convertidos para meia largura, letra latina em maiúscula, e kana de meia largura convertido para
+largura total.
+
+O `・` entra nessa lista porque a chapa preenche com ele o número de menos de quatro algarismos:
+`品川 300 あ ・・12` e `品川 300 あ 12` são a mesma placa, e deixar o `・` passar deixaria o mesmo
+carro ser cadastrado duas vezes, furando a RN-03-003 por dentro.
 
 Ao contrário da leitura do nome do cliente (RN-02-004), **hiragana e katakana não são igualados
 aqui**: na placa o kana é parte do identificador, não leitura de um nome. `品川 300 あ 12-34` e
 `品川300あ1234` são a mesma placa; `あ` e `ア` não são o mesmo caractere.
 
-**Parece placa japonesa** quando tem, nesta ordem: nome de região em kanji **ou hiragana**;
-número de classificação de um a três caracteres, o primeiro algarismo e os demais algarismo ou
-letra de `ACFHKLMPXY`; um hiragana, que não seja `お`, `し`, `へ` ou `ん`; e de um a quatro
-algarismos. Fonte: Ministério da Terra, Infraestrutura, Transportes e Turismo.
+**Parece placa japonesa** quando tem, nesta ordem, sobre a forma normalizada:
+
+1. nome de região: um ou mais caracteres que não sejam algarismo nem letra latina. O Ministério
+   define o campo como "texto", sem restringir a escrita, e há região com katakana no meio
+   (`袖ヶ浦`) e região inteira em hiragana (`なにわ`, `つくば`);
+2. número de classificação: de um a três caracteres, o primeiro algarismo e os demais algarismo ou
+   letra de `ACFHKLMPXY`;
+3. a posição do uso: **um hiragana ou uma letra latina**. O Ministério escreve "平仮名又はローマ字";
+   placa de letra existe. Hiragana `お`, `し`, `へ` e `ん` não são usados;
+4. número: de um a quatro algarismos.
+
+Fonte: Ministério da Terra, Infraestrutura, Transportes e Turismo, "自動車のナンバープレートの表示
+について".
+
+A heurística erra para o lado de aceitar. Avisar à toa em placa válida atrapalha a oficina todo
+dia; deixar passar uma placa torta custa um aviso que não apareceu.
 
 | ID | Regra | Classificação |
 | --- | --- | --- |
@@ -93,6 +110,22 @@ Cenário: aceitar placa de região em hiragana sem avisar
 
 Cenário: aceitar classificação com letra sem avisar
   Quando o balcão cadastra um veículo com placa "品川 3A0 さ 1234"
+  Então o veículo é gravado
+  E nenhum aviso de placa aparece
+
+Cenário: número preenchido com ponto é a mesma placa
+  Dado um veículo com placa "品川 300 あ 12"
+  Quando o balcão cadastra outro veículo com placa "品川 300 あ ・・12"
+  Então o cadastro é recusado
+  E a mensagem diz que a placa já existe nesta oficina
+
+Cenário: aceitar região com katakana no meio sem avisar
+  Quando o balcão cadastra um veículo com placa "袖ヶ浦 300 さ 12-34"
+  Então o veículo é gravado
+  E nenhum aviso de placa aparece
+
+Cenário: aceitar letra latina na posição do uso sem avisar
+  Quando o balcão cadastra um veículo com placa "横浜 300 Y 12-34"
   Então o veículo é gravado
   E nenhum aviso de placa aparece
 
