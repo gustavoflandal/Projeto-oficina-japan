@@ -342,11 +342,10 @@ Cada um tem de continuar afirmando o que afirmava — que o contrato e o banco b
 nova isola por oficina, que a subida recusa papel privilegiado — e não virar lista frouxa para
 ficar verde.
 
-**Cobertura a repor nesta tarefa:** o teste da `0003` era o único lugar onde uma migração rodava
-sobre banco com linha já gravada, e a Task 2 o recortou às três primeiras migrações. Uma `0004`
-que só funcione em banco vazio passa hoje na bateria inteira. Como a `0004` desta tarefa roda em
-produção sobre banco povoado, **esta tarefa repõe essa cobertura**, em caso próprio: aplicar a
-`0004` sobre um banco já com oficina, usuário e linha de auditoria, e afirmar que passa.
+**Migração sobre banco povoado:** a Task 2 repôs a propriedade genérica — o migrador aplica
+migração sobre banco com linha já gravada — em caso próprio de `migracoes.spec.ts`. Esta tarefa
+confirma o caso real: a `0004` aplicada sobre banco que já tem oficina, usuário e linha de
+auditoria. É onde a `0004` roda em produção.
 
 **Interfaces:**
 - Produz: `oficina.cliente` e `oficina.veiculo`, e as duas entradas novas em
