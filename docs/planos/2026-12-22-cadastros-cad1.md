@@ -475,6 +475,21 @@ documentos.
 - Consome: as rotas da Task 6; `textos()` e `formato` do i18n da FND-2.
 - Produz: a rota `/clientes`, para onde a entrada passa a levar (DOC-02 §6).
 
+**Cinco heranças da Task 4, todas de tela:**
+
+1. **A sessão cai 12 horas depois da entrada, no meio do que a pessoa estiver fazendo.** A tela tem
+   de avisar **antes** e não perder o que foi digitado. É o balcão às 20h com uma ordem de serviço
+   pela metade.
+2. **Não existe rota de sair**, e a página não apaga cookie `HttpOnly`. Num celular compartilhado no
+   balcão, fechar a aba não encerra mais a sessão. A rota é do backend, o botão é daqui — se a rota
+   não existir ainda, abra `[DEBITO]` e não finja que sair funciona.
+3. **A conferência de origem é por rota, não por construção.** Toda rota do frontend que leve o
+   cookie à API tem de conferir a origem e repassar o cabeçalho. Sem o repasse, a conferência da API
+   fica **cega** para aquela rota — é furo silencioso, não erro visível.
+4. **`renovar` devolve só o prazo, sem idioma.** Aba recarregada não sabe o idioma do usuário. Ou a
+   tela busca, ou a rota passa a devolver.
+5. Os códigos `SEG_*` precisam de texto nos dois idiomas, como já está escrito abaixo.
+
 - [ ] **Passo 1: escrever o teste que falha**
 
 - A lista mostra nome, leitura, telefone e a contagem de veículos, e **não** mostra identificador
