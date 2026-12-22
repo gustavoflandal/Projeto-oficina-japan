@@ -30,10 +30,9 @@
  *  quem pediu não segue adiante. O freio de tentativas por origem terá de ser feito aqui, ou este
  *  repasse terá de levar o endereço à API de um jeito que ela possa confiar — sessão-alvo: a de
  *  endurecimento da autenticação, antes da ASS-1]
- * [DEBITO: toda rota futura deste servidor que levar o cookie de sessão à API precisa passar por
- *  `deOutroSitio` antes de qualquer trabalho. Aqui são só duas, conferidas uma a uma; a API
- *  confere de novo o `Origin` em toda rota, mas só se o repasse o levar junto, como estes levam —
- *  sessão-alvo: a primeira que criar rota de dado no frontend (CAD-1, Task 7)]
+ * As rotas de dado (CAD-1, Task 7) moram em `repassar-dados.ts` e usam as conferências daqui, que
+ * por isso são exportadas. A prova de que NENHUMA rota escapa é `app/api/rotas.spec.ts`: ele acha
+ * as rotas no disco e reprova a que não tiver prova de conferência e de repasse da origem.
  */
 import { CABECALHO_DE_CORRELACAO, lerCorrelacao } from '../entrada/correlacao';
 
@@ -44,7 +43,7 @@ export interface DependenciasDoRepasse {
   readonly buscar: typeof fetch;
 }
 
-const COOKIE_DE_SESSAO = 'oficina_sessao';
+export const COOKIE_DE_SESSAO = 'oficina_sessao';
 /** As letras de um token assinado: base64url e ponto. */
 const FORMA_DE_TOKEN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)*$/;
 
@@ -54,27 +53,27 @@ const FORMA_DE_TOKEN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)*$/;
  */
 const TAMANHO_MAXIMO_DO_CORPO = 4096;
 /** Mesmo teto de resposta da API. */
-const TEMPO_LIMITE_MS = 15_000;
+export const TEMPO_LIMITE_MS = 15_000;
 
-const SEM_CACHE = { 'cache-control': 'no-store' };
+export const SEM_CACHE = { 'cache-control': 'no-store' };
 
-const recusa = (situacao: number): Response =>
+export const recusa = (situacao: number): Response =>
   new Response(null, { status: situacao, headers: SEM_CACHE });
 
-type Corpo = { readonly lido: string } | { readonly recusado: 400 | 413 };
+export type Corpo = { readonly lido: string } | { readonly recusado: 400 | 413 };
 
 /**
  * Se o pedido veio de outro lugar que não a própria página do sistema. Comparação exata: sem
  * lista, sem curinga, sem "termina com". Um cabeçalho bom não compensa o outro ruim.
  */
-function deOutroSitio(requisicao: Request, origemPublica: string): boolean {
+export function deOutroSitio(requisicao: Request, origemPublica: string): boolean {
   const origem = requisicao.headers.get('origin');
   if (origem !== null && origem !== origemPublica) return true;
   const sitio = requisicao.headers.get('sec-fetch-site');
   return sitio !== null && sitio !== 'same-origin';
 }
 
-function ehJson(requisicao: Request): boolean {
+export function ehJson(requisicao: Request): boolean {
   const tipo = requisicao.headers.get('content-type');
   if (tipo === null) return false;
   return tipo.split(';')[0]!.trim().toLowerCase() === 'application/json';
@@ -91,7 +90,7 @@ const semBrancoDeCabecalho = (texto: string): string => texto.replace(/^[ \t]+|[
  * O cookie de sessão que o navegador mandou, pronto para seguir à API, ou null. Os outros cookies
  * não seguem. Repetido não vale nenhum: não há como saber qual é o do servidor.
  */
-function cookieDeSessaoDoPedido(requisicao: Request): string | null {
+export function cookieDeSessaoDoPedido(requisicao: Request): string | null {
   const cabecalho = requisicao.headers.get('cookie');
   if (cabecalho === null) return null;
   const valores: string[] = [];
@@ -166,11 +165,14 @@ async function chamarApi(
  * Lê o corpo sem nunca guardar mais que o teto. O tamanho declarado é conferido antes, para
  * recusar sem ler; mas ele pode mentir ou faltar, então quem decide é a contagem.
  */
-async function lerCorpoAteOTeto(requisicao: Request): Promise<Corpo> {
+export async function lerCorpoAteOTeto(
+  requisicao: Request,
+  teto: number = TAMANHO_MAXIMO_DO_CORPO,
+): Promise<Corpo> {
   const declarado = requisicao.headers.get('content-length');
   if (declarado !== null) {
     if (!/^\d{1,15}$/.test(declarado)) return { recusado: 400 };
-    if (Number(declarado) > TAMANHO_MAXIMO_DO_CORPO) return { recusado: 413 };
+    if (Number(declarado) > teto) return { recusado: 413 };
   }
   if (requisicao.body === null) return { lido: '' };
   const leitor = requisicao.body.getReader();
@@ -180,7 +182,7 @@ async function lerCorpoAteOTeto(requisicao: Request): Promise<Corpo> {
     const { done, value } = await leitor.read();
     if (done) break;
     total += value.byteLength;
-    if (total > TAMANHO_MAXIMO_DO_CORPO) {
+    if (total > teto) {
       // Solta o que já foi lido e avisa a origem do fluxo de que ninguém vai ler o resto.
       pedacos.length = 0;
       await leitor.cancel().catch(() => undefined);

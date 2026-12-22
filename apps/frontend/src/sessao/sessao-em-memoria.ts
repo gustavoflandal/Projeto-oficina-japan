@@ -8,12 +8,15 @@
  *
  * O que mudou de lugar, e não sumiu:
  * - Recarregar a página apaga esta memória, mas não a sessão. A aba recarregada não sabe o prazo
- *   nem o idioma até perguntar: renovar devolve o prazo; o idioma, hoje, só a entrada devolve.
+ *   nem o idioma até perguntar: renovar devolve o prazo, e `ler-sessao.ts` lê o idioma, o papel e
+ *   o fim da sessão. É assim que a tela de clientes abre, recarregada ou não.
  * - O cookie fica no aparelho até vencer. Fechar a aba não encerra mais a sessão, e a página não
  *   consegue apagar um cookie `HttpOnly`.
  *   [DEBITO: não existe rota de sair. Num celular que passa de mão em mão, quem pega o aparelho
- *    está dentro enquanto o cookie valer, e nada na tela o apaga — sessão-alvo: a que entregar a
- *    primeira tela depois da entrada (CAD-1, Task 7), junto com a revogação da LACUNA-017]
+ *    está dentro enquanto o cookie valer, e nada na tela o apaga. A Task 7 da CAD-1 entregou a
+ *    primeira tela depois da entrada SEM botão de sair, porque a rota não existe na API e botão
+ *    que só trocasse de tela fingiria que saiu — sessão-alvo: a de endurecimento da entrada,
+ *    junto com a revogação da LACUNA-017, antes da ASS-1]
  * - Script injetado não lê o token, mas ainda faz pedidos com a sessão enquanto a aba está aberta.
  */
 import type { Idioma } from '../i18n/idioma';

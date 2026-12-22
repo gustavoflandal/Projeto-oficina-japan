@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { dicionarioPt, type ChaveDeTexto } from './dicionario-pt';
 import { exigirIdioma, idiomaDaApi } from './idioma';
-import { idiomaDasTelas, t, textosEm } from './textos';
+import { comNumero, idiomaDasTelas, t, textosEm } from './textos';
 
 describe('texto por chave (RG-008)', () => {
   test('devolve o texto do dicionário', () => {
@@ -67,5 +67,30 @@ describe('idioma por usuário (ADR-0007)', () => {
       expect(emJapones(chave)).toBe(dicionarioPt[chave]);
     }
     expect(() => emJapones('chave.que.nao.existe' as ChaveDeTexto)).toThrow();
+  });
+});
+
+describe('texto com um número dentro', () => {
+  test('põe o número no lugar marcado', () => {
+    expect(comNumero('{n} veículos', 3)).toBe('3 veículos');
+    expect(comNumero('termina em {n} minutos', 12)).toBe('termina em 12 minutos');
+  });
+
+  test('texto sem o lugar do número lança: o número sumiria da tela em silêncio', () => {
+    expect(() => comNumero('veículos', 3)).toThrow();
+  });
+
+  test.each([1.5, Number.NaN, -1, Number.POSITIVE_INFINITY])(
+    'número que não é inteiro não negativo (%s) lança (RG-002)',
+    (valor) => {
+      expect(() => comNumero('{n} veículos', valor)).toThrow();
+    },
+  );
+
+  test('todo texto do dicionário com lugar de número tem exatamente um', () => {
+    for (const [chave, texto] of Object.entries(dicionarioPt)) {
+      expect(texto.split('{').length - 1, chave).toBeLessThanOrEqual(1);
+      if (texto.includes('{')) expect(texto, chave).toContain('{n}');
+    }
   });
 });

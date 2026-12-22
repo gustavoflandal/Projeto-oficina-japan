@@ -39,3 +39,20 @@ export function textosEm(idioma: Idioma): (chave: ChaveDeTexto) => string {
 
 /** Texto para quem ainda não entrou: sem usuário, não há idioma de usuário. */
 export const t = textosEm(IDIOMA_COM_TODAS_AS_TELAS);
+
+/** O lugar do número num texto do dicionário. Um por texto. */
+const LUGAR_DO_NUMERO = '{n}';
+
+/**
+ * Põe um número dentro de um texto do dicionário: `{n} veículos`. Contagem é inteiro não negativo
+ * (RG-002). Texto sem o lugar do número lança: o número sumiria da tela sem ninguém perceber.
+ */
+export function comNumero(texto: string, numero: number): string {
+  if (!Number.isSafeInteger(numero) || numero < 0) {
+    throw new Error(`Número de tela precisa ser inteiro não negativo; veio ${String(numero)}`);
+  }
+  if (!texto.includes(LUGAR_DO_NUMERO)) {
+    throw new Error('Texto de interface sem o lugar do número');
+  }
+  return texto.replace(LUGAR_DO_NUMERO, String(numero));
+}
