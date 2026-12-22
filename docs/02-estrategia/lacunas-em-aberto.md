@@ -20,7 +20,7 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 | LACUNA-012 | Estrutura de permissão dentro da oficina (dono × mecânico) na v1 | Autenticação e telas | Aberta |
 | LACUNA-013 | Backup, retenção e procedimento de restauração | Entrada em produção | Aberta |
 | LACUNA-014 | A rota de entrada (`POST /autenticacao/entrar`) não tem limite de tentativas, bloqueio temporário nem proteção contra negação de serviço. A tabela de credencial do chassi, que guarda falhas e bloqueio, não foi copiada. Ver o detalhe abaixo | **Entrada em produção** | Aberta |
-| LACUNA-015 | O DOC-00 não tem ID de requisito para autenticação. Os erros e a auditoria da FND-2 citam `RG-001` de forma provisória | Matriz requisito → arquivo → teste da autenticação | Aberta |
+| LACUNA-015 | O DOC-00 não tem ID de requisito para autenticação. Os erros e a auditoria da FND-2 citam `RG-001` de forma provisória. A auditoria é só de inclusão: linha gravada com o ID provisório não pode ser corrigida depois, então o ID definitivo precisa existir antes de o cadastro de usuário rodar com dado real (`[DEBITO]` em `cadastro-de-usuario.ts`) | Matriz requisito → arquivo → teste da autenticação; **primeiro cadastro de usuário real** | Aberta |
 | LACUNA-016 | Convite de usuário confirmado por email. Sem ele, a recusa de cadastro de email repetido ainda diz a um usuário autenticado que o email já é de alguém | Rota ou tela de cadastro de usuário | Aberta |
 | LACUNA-017 | Renovação e revogação do token de acesso. Hoje o token vale 15 minutos, não se renova e não pode ser revogado; a guarda não consulta o banco | Primeira tela, e o bloqueio de oficina inadimplente valer na hora (ASS-1) | Aberta |
 | LACUNA-018 | Onde a sessão do navegador mora. Hoje o token fica só na memória da aba, porque a API entrega o token no corpo e não há renovação nem revogação. Guardá-lo fora do alcance de script pede cookie `HttpOnly` emitido pelo servidor. Ver o detalhe abaixo | Primeira tela depois da entrada | Aberta |
@@ -71,6 +71,25 @@ temporário), que **não foi copiada** na FND-2: é tabela nova, com migração,
 segundo pede limite por origem e teto de conferências simultâneas, e o freio não pode reabrir o
 orículo de tempo — bloquear só email que existe diria quais existem.
 
+**O servidor do frontend entra na conta** (apurado em 21/12/2026, revisão ampla da fundação). O
+navegador não fala com a API: fala com `POST /api/autenticacao/entrar`, no servidor do frontend,
+que repassa o pedido (`apps/frontend/src/servidor/repassar-entrada.ts`). Duas consequências:
+
+- **Tamanho do corpo.** O repasse lia o corpo inteiro antes de aplicar o teto: um único POST de
+  300 MB levava o processo de 102 MB para 992 MB, e a memória não voltava. Corrigido na onda de
+  correção: o que passa de 4096 bytes é recusado com 413 pelo `content-length`, sem ler, e a
+  leitura conta os bytes e desiste no pedaço que passa do teto, para o caso de o tamanho declarado
+  faltar ou mentir. O teto protege a memória; **não é freio de tentativas** — pedido pequeno em
+  grande quantidade continua passando.
+- **A API não vê quem pediu.** Todo pedido de entrada chega à API vindo do endereço do servidor do
+  frontend; o endereço do navegador não segue adiante. Um limite por origem feito na API contaria
+  todas as oficinas como uma origem só: bloquearia todo mundo junto, ou não bloquearia ninguém.
+  O freio por origem terá de ser feito **no servidor do frontend**, ou o repasse terá de levar o
+  endereço de quem pediu por um caminho em que a API possa confiar (cabeçalho aceito só quando o
+  pedido vem do frontend, o que pede que a API saiba distinguir o frontend de qualquer outro
+  cliente). O freio por email e o teto de conferências simultâneas continuam sendo da API.
+  `[DEBITO]` marcado em `repassar-entrada.ts`.
+
 **Bloqueia produção.** Sessão-alvo: uma sessão própria de endurecimento da autenticação, a criar
 no plano de sessões, **antes da ASS-1**. As LACUNA-016 e LACUNA-017 são candidatas à mesma sessão;
 a LACUNA-015 é do revisor de especificação. No código, os pontos estão marcados com `[DEBITO]` e
@@ -99,3 +118,12 @@ Precisa de decisão do dono do projeto, junto com a LACUNA-017, sobre pelo menos
   origem cruzada na API, que hoje não existe;
 - política de conteúdo (`Content-Security-Policy` para script) no frontend, que hoje só proíbe a
   página de ser embutida.
+- o que o repasse da entrada aceita. Hoje `POST /api/autenticacao/entrar` atende pedido de
+  **qualquer origem** — não confere `Origin` nem `Sec-Fetch-Site` — e com **qualquer tipo de
+  conteúdo**, que ele reescreve para `application/json` antes de mandar à API. Enquanto a resposta
+  não cria cookie, uma página de terceiro que dispare o pedido não ganha nada: não lê a resposta e
+  não deixa sessão no navegador. No dia em que a sessão for para cookie, o mesmo pedido forjado
+  passa a abrir sessão no navegador da vítima com a conta de quem forjou. A conferência de origem
+  e de tipo de conteúdo entra junto com a decisão do cookie. `[DEBITO]` marcado em
+  `apps/frontend/src/servidor/repassar-entrada.ts` (apurado em 21/12/2026, revisão ampla da
+  fundação).
