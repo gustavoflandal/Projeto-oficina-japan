@@ -316,7 +316,12 @@ export async function concessoesForaDoContrato(pool: Pool): Promise<string[]> {
  * da tabela, e não deixaria separar a concessão por coluna da concessão declarada no contrato.
  *
  * Uma entrada alcança o papel quando foi concedida a PUBLIC (beneficiário 0), ao próprio papel ou
- * a um papel de que ele seja membro.
+ * a um papel cujo privilégio ele HERDA (pg_has_role com 'usage'). Membresia sem herança
+ * (inherit false), que só vale depois de SET ROLE, não é vista aqui — como não é vista na
+ * consulta de tabela inteira acima, porque has_table_privilege segue a mesma regra.
+ *
+ * Coluna de sistema entra na varredura (não há filtro de attnum): select (ctid) concedido numa
+ * tabela que o papel não lê deixaria contar as linhas dela.
  */
 async function concessoesPorColunaOuEmSequencia(pool: Pool): Promise<string[]> {
   const { rows } = await pool.query<{
@@ -332,7 +337,7 @@ async function concessoesPorColunaOuEmSequencia(pool: Pool): Promise<string[]> {
          from pg_catalog.pg_class c
          join pg_catalog.pg_namespace n on n.oid = c.relnamespace
          join pg_catalog.pg_attribute a
-           on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+           on a.attrelid = c.oid and not a.attisdropped
         cross join lateral aclexplode(a.attacl) e
         where ${SCHEMA_VARRIDO} and c.relkind in ('r', 'p', 'v', 'm', 'f')
        union all

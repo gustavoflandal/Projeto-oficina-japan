@@ -405,6 +405,17 @@ describe('Concessão por coluna e em sequência: mutações que o contrato tem d
     ]);
   });
 
+  test('coluna de sistema também é coluna: select (ctid) a PUBLIC deixaria contar as linhas', async () => {
+    const achadas = await acusacoesCom(
+      'grant select (ctid) on plataforma.usuario_login to public',
+      'revoke select (ctid) on plataforma.usuario_login from public',
+    );
+    expect(achadas).toEqual([
+      'plataforma.usuario_login.ctid: oficina_app tem SELECT por coluna, concedido a PUBLIC, fora do contrato',
+      'plataforma.usuario_login.ctid: oficina_worker tem SELECT por coluna, concedido a PUBLIC, fora do contrato',
+    ]);
+  });
+
   test('concessão por coluna direta a um papel é acusada só para ele', async () => {
     const achadas = await acusacoesCom(
       'grant select (senha_hash), references (id) on plataforma.usuario to oficina_worker',

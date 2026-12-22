@@ -174,27 +174,35 @@ describe('Primeiro usuário da oficina (ADR-0020)', () => {
       senha: SENHA,
       papel: 'mecanico',
     });
-    await primeiroGravou;
-    let segundoTerminou = false;
-    const segundo = cadastrar(oficina, 'mecanico').finally(() => (segundoTerminou = true));
-    // Não deixa a recusa do segundo virar rejeição solta enquanto o laço abaixo roda.
-    segundo.catch(() => undefined);
-    const haSessaoNaFila = async (): Promise<boolean> => {
-      const { rows } = await admin.query<{ na_fila: boolean }>(
-        `select exists (
-           select 1 from pg_stat_activity
-            where datname = current_database() and wait_event_type = 'Lock'
-         ) as na_fila`,
-      );
-      return rows[0]!.na_fila;
-    };
-    let ficouNaFila = false;
-    while (!segundoTerminou && !ficouNaFila) ficouNaFila = await haSessaoNaFila();
-    soltar();
+    let segundo: Promise<string> | undefined;
+    try {
+      // Se o primeiro falhar antes de gravar, a falha aparece aqui em vez de a espera não acabar.
+      await Promise.race([primeiroGravou, primeiro]);
+      let segundoTerminou = false;
+      segundo = cadastrar(oficina, 'mecanico').finally(() => (segundoTerminou = true));
+      // Não deixa a recusa do segundo virar rejeição solta enquanto o laço abaixo roda.
+      segundo.catch(() => undefined);
+      const haSessaoNaFila = async (): Promise<boolean> => {
+        const { rows } = await admin.query<{ na_fila: boolean }>(
+          `select exists (
+             select 1 from pg_stat_activity
+              where datname = current_database() and wait_event_type = 'Lock'
+           ) as na_fila`,
+        );
+        return rows[0]!.na_fila;
+      };
+      let ficouNaFila = false;
+      while (!segundoTerminou && !ficouNaFila) ficouNaFila = await haSessaoNaFila();
+    } finally {
+      // Aconteça o que acontecer acima, o primeiro é solto e as duas transações terminam: sem
+      // isso a conexão fica presa e o encerramento do arquivo espera o prazo inteiro.
+      soltar();
+      await Promise.allSettled([primeiro, segundo]);
+    }
 
     const papeis = [
       await papelGravado((await primeiro).usuarioId),
-      await papelGravado(await segundo),
+      await papelGravado(await segundo!),
     ];
     expect(papeis).toEqual(['dono', 'mecanico']);
   });

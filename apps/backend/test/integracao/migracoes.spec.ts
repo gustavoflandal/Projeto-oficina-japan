@@ -561,13 +561,51 @@ describe('Migração 0003: papel do usuário (ADR-0020)', () => {
   const RLS = `select relrowsecurity, relforcerowsecurity from pg_class
                 where oid = 'plataforma.usuario'::regclass`;
 
+  // Três retratos das concessões de plataforma.usuario, e nenhum cobre o que os outros cobrem.
+  // 1. Tabela inteira, para TODO beneficiário — inclusive papel que não é da aplicação.
+  const CONCESSOES_DE_TABELA = `select grantee::text, privilege_type::text
+                                  from information_schema.role_table_grants
+                                 where table_schema = 'plataforma' and table_name = 'usuario'
+                                 order by 1, 2`;
+  // 2. Lista de acesso de cada coluna, crua, para todo beneficiário. Inclui coluna de sistema.
+  const CONCESSOES_DE_COLUNA = `select attname::text as coluna, attacl::text as acesso
+                                  from pg_attribute
+                                 where attrelid = 'plataforma.usuario'::regclass
+                                   and attacl is not null and not attisdropped
+                                 order by 1`;
+  // 3. O que o contrato acusa para os papéis da aplicação, recortado a esta tabela. O banco deste
+  //    teste para na 0003: tabela declarada no contrato por migração posterior não existe aqui, e
+  //    a acusação disso não é assunto deste caso.
+  async function acusacoesDoContratoSobreUsuario(): Promise<string[]> {
+    return (await concessoesForaDoContrato(antigo)).filter((acusacao) =>
+      /^plataforma\.usuario[.:]/.test(acusacao),
+    );
+  }
+  async function retratoDoAcesso(): Promise<Record<string, unknown>> {
+    return {
+      politica: (await antigo.query(POLITICA)).rows,
+      rls: (await antigo.query(RLS)).rows,
+      concessoesDeTabela: (await antigo.query(CONCESSOES_DE_TABELA)).rows,
+      concessoesDeColuna: (await antigo.query(CONCESSOES_DE_COLUNA)).rows,
+      contrato: await acusacoesDoContratoSobreUsuario(),
+    };
+  }
+
   let bancoAntigo: BancoDeTeste;
   let antigo: Pool;
 
-  /** Só a 0001 e a 0002: o banco como estava antes desta sessão. */
-  function pastaAteA0002(): string {
+  /**
+   * As migrações até a versão dada, e só elas: o banco como estava antes da 0003, e depois dela.
+   * A pasta inteira não serve — migração que vier depois mudaria o que este teste aplica.
+   */
+  function pastaAte(ultima: '0002' | '0003'): string {
     const pasta = mkdtempSync(join(tmpdir(), 'oficina-migracoes-'));
-    for (const arquivo of ['0001_fundacao.sql', '0002_oficina_e_usuario.sql']) {
+    const arquivos = [
+      '0001_fundacao.sql',
+      '0002_oficina_e_usuario.sql',
+      '0003_papel_do_usuario.sql',
+    ].filter((arquivo) => arquivo.slice(0, 4) <= ultima);
+    for (const arquivo of arquivos) {
       cpSync(join(pastaPadraoDeMigracoes(), arquivo), join(pasta, arquivo));
     }
     return pasta;
@@ -584,7 +622,7 @@ describe('Migração 0003: papel do usuário (ADR-0020)', () => {
   });
 
   test('o usuário que já existia vira dono, a coluna fica sem padrão e a RLS fica como estava', async () => {
-    expect(await aplicarMigracoes(antigo, { pasta: pastaAteA0002() })).toEqual([
+    expect(await aplicarMigracoes(antigo, { pasta: pastaAte('0002') })).toEqual([
       '0001_fundacao.sql',
       '0002_oficina_e_usuario.sql',
     ]);
@@ -600,17 +638,18 @@ describe('Migração 0003: papel do usuário (ADR-0020)', () => {
        values ($1, 'antigo@oficina.jp', '$argon2id$resumo-de-ensaio')`,
       [OFICINA],
     );
-    const antes = {
-      politica: (await antigo.query(POLITICA)).rows,
-      rls: (await antigo.query(RLS)).rows,
-      // Tabela inteira, coluna e sequência: tudo o que o contrato confere.
-      concessoes: await concessoesForaDoContrato(antigo),
-    };
+    const antes = await retratoDoAcesso();
     expect(antes.politica).toHaveLength(1);
-    expect(antes.concessoes).toEqual([]);
     expect(antes.rls).toEqual([{ relrowsecurity: true, relforcerowsecurity: true }]);
+    expect(antes.concessoesDeTabela).toEqual(
+      expect.arrayContaining([{ grantee: 'oficina_app', privilege_type: 'SELECT' }]),
+    );
+    expect(antes.concessoesDeColuna).toEqual([]);
+    expect(antes.contrato).toEqual([]);
 
-    expect(await aplicarMigracoes(antigo, opcoes)).toEqual(['0003_papel_do_usuario.sql']);
+    expect(await aplicarMigracoes(antigo, { pasta: pastaAte('0003') })).toEqual([
+      '0003_papel_do_usuario.sql',
+    ]);
 
     const { rows: usuarios } = await antigo.query('select email, papel from plataforma.usuario');
     expect(usuarios).toEqual([{ email: 'antigo@oficina.jp', papel: 'dono' }]);
@@ -619,12 +658,7 @@ describe('Migração 0003: papel do usuário (ADR-0020)', () => {
         where table_schema = 'plataforma' and table_name = 'usuario' and column_name = 'papel'`,
     );
     expect(coluna).toEqual([{ column_default: null, is_nullable: 'NO' }]);
-    expect({
-      politica: (await antigo.query(POLITICA)).rows,
-      rls: (await antigo.query(RLS)).rows,
-      // Tabela inteira, coluna e sequência: tudo o que o contrato confere.
-      concessoes: await concessoesForaDoContrato(antigo),
-    }).toEqual(antes);
+    expect(await retratoDoAcesso()).toEqual(antes);
   });
 
   test('depois da 0003, usuário novo sem papel declarado é recusado pelo banco', async () => {
