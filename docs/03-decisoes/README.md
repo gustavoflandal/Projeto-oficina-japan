@@ -3,7 +3,7 @@
 Um arquivo por decisão, no modelo de `docs/_modelos/adr-modelo.md`. Decisão não registrada não
 vale. ADR não se apaga: substitui-se.
 
-Último número usado: **0023**.
+Último número usado: **0024**.
 
 | ADR | Decisão | Estado |
 | --- | --- | --- |
@@ -30,6 +30,7 @@ vale. ADR não se apaga: substitui-se.
 | 0021 | Sessão em cookie HttpOnly emitido pela API | Aceita (leitura a confirmar) |
 | 0022 | O japonês sai do cadastro e da interface; o que é do país fica | Aceita |
 | 0023 | O balcão primeiro, o celular responsivo | Aceita |
+| 0024 | Rota de leitura da sessão atual | **Proposta** |
 
 ## Leitura a confirmar
 
