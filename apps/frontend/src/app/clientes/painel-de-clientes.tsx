@@ -141,6 +141,7 @@ export function PainelDeClientes(): ReactElement {
             controle.procurar();
           }}
           aoVerTodos={() => controle.verTodos()}
+          aoTentarDeNovo={() => controle.tentarListaDeNovo()}
           aoMudarArquivados={(incluir) => controle.mudarArquivados(incluir)}
           aoAbrir={(cliente) => controle.abrirFicha(cliente)}
           aoCadastrar={() => controle.cadastrar()}

@@ -41,6 +41,7 @@ function desenhar(opcoes: Opcoes = {}): string {
       aoMudarBusca={() => undefined}
       aoProcurar={() => undefined}
       aoVerTodos={() => undefined}
+      aoTentarDeNovo={() => undefined}
       aoMudarArquivados={() => undefined}
       aoAbrir={() => undefined}
       aoCadastrar={() => undefined}
@@ -226,6 +227,24 @@ describe('busca e estados da lista', () => {
       dicionarioPt['clientes.busca.ver-todos'],
     );
     expect(botoes(desenhar())).not.toContain(dicionarioPt['clientes.busca.ver-todos']);
+  });
+
+  test('falha ao carregar: há um botão de tentar de novo, e NÃO sobra um cartão branco vazio', () => {
+    const html = desenhar({ clientes: null, falha: { chave: 'erro.indisponivel' } });
+    expect(botoes(html)).toContain(dicionarioPt['falha.tentar-de-novo']);
+    // O cartão da lista não é desenhado sem nada dentro.
+    expect(html).not.toMatch(/<section[^>]*>\s*<\/section>/);
+    expect(html).not.toContain('<ul');
+  });
+
+  test('tentar de novo só aparece quando a lista não veio: falha com a lista na tela não o mostra', () => {
+    const comLista = desenhar({ falha: { chave: 'erro.sair' } });
+    expect(botoes(comLista)).not.toContain(dicionarioPt['falha.tentar-de-novo']);
+    expect(textoVisivel(comLista)).toContain('山田太郎');
+    expect(botoes(desenhar({ clientes: null }))).not.toContain(
+      dicionarioPt['falha.tentar-de-novo'],
+    );
+    expect(botoes(desenhar())).not.toContain(dicionarioPt['falha.tentar-de-novo']);
   });
 
   test('falha ao carregar aparece em texto, com o código para o suporte', () => {

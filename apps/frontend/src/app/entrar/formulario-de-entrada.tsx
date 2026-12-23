@@ -4,17 +4,17 @@
  * O estado da tela de entrada: o que foi digitado e em que situação a tentativa está.
  *
  * A senha sai da memória da tela assim que a tentativa termina, aceita ou recusada. O token não
- * passa pela tela: fica no cookie `HttpOnly`. O que a tela guarda é só o prazo e o idioma.
+ * passa pela tela: fica no cookie `HttpOnly`. A tela não guarda a sessão: entrega o prazo e o idioma
+ * a quem a usa (`aoEntrar`), e quem precisa da sessão depois a lê de novo (`sessao/ler-sessao.ts`).
  *
  * O que acontece depois de entrar é de quem usa este formulário (`aoEntrar`): a página de entrada
  * leva à lista de clientes (DOC-02 §6); a tela de clientes, quando a sessão cai no meio do
  * trabalho, mostra junto da entrada o que estava digitado e abre a sessão nova do zero.
  */
 import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
-import { entrar } from '../../entrada/entrar';
+import { entrar, type Sessao } from '../../entrada/entrar';
 import type { ChaveDeTexto } from '../../i18n/dicionario-pt';
 import { t, textosEm } from '../../i18n/textos';
-import { guardarSessao, type Sessao } from '../../sessao/sessao-em-memoria';
 import { TelaDeEntrada, type SituacaoDaTela } from './tela-de-entrada';
 
 export interface PropriedadesDoFormularioDeEntrada {
@@ -48,7 +48,6 @@ export function FormularioDeEntrada({
     );
     if (resultado.situacao !== 'FALTA_PREENCHER') definirSenha('');
     if (resultado.situacao === 'ENTROU') {
-      guardarSessao(resultado.sessao);
       definirEmail('');
       const doUsuario = textosEm(resultado.sessao.idioma);
       definirTextos(() => doUsuario);

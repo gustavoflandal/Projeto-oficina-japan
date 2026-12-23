@@ -111,6 +111,8 @@ export interface ControleDoPainel {
   mudarBusca(texto: string): void;
   procurar(): void;
   verTodos(): void;
+  /** A lista não veio: pede de novo a mesma — a busca aplicada, não a que está no campo. */
+  tentarListaDeNovo(): void;
   mudarArquivados(incluir: boolean): void;
   abrirFicha(cliente: Cliente): void;
   cadastrar(): void;
@@ -160,6 +162,13 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
     const antes = visao.estado;
     const estado = reduzir(antes, evento);
     if (antes.fase === 'ABERTA' && estado.fase !== 'ABERTA') geracao += 1;
+    // Uma gravação voltou: a lista que estiver no ar foi pedida ANTES dela, e mostraria o cliente
+    // como era — sem o cadastrado, com o nome antigo, ativo depois de arquivado. Ela deixa de ser
+    // a lista da tela: a resposta é descartada, e a volta à lista pede outra.
+    if (evento.tipo === 'FICHA_CHEGOU') {
+      pedidoDaLista += 1;
+      listaNoAr = null;
+    }
     mudar({ estado });
     pedirListaSeFaltar(evento.tipo === 'LISTA_PEDIDA');
   }
@@ -418,6 +427,13 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
         busca: '',
         incluirArquivados: visao.estado.incluirArquivados,
       });
+    },
+
+    tentarListaDeNovo() {
+      const { fase, visao: tela, lista, falha, buscaAplicada, incluirArquivados } = visao.estado;
+      // Só quando há lista que falhou: sem isso, com a falha na tela, nada mais a pediria.
+      if (fase !== 'ABERTA' || tela.tipo !== 'LISTA' || lista !== null || falha === null) return;
+      despachar({ tipo: 'LISTA_PEDIDA', busca: buscaAplicada, incluirArquivados });
     },
 
     mudarArquivados(incluir) {

@@ -14,12 +14,25 @@
  * O token não passa por aqui: a resposta o traz num cookie `HttpOnly`, que o navegador guarda e a
  * página não lê. Do corpo saem só o prazo e o idioma; qualquer outro campo é ignorado.
  */
-import { idiomaDaApi } from '../i18n/idioma';
+import { idiomaDaApi, type Idioma } from '../i18n/idioma';
 import { CABECALHO_DE_CORRELACAO, lerCorrelacao } from './correlacao';
-import type { Sessao } from '../sessao/sessao-em-memoria';
 
 /** Mesma origem da página: quem leva o pedido até a API é o servidor do frontend. */
 export const CAMINHO_DA_ENTRADA = '/api/autenticacao/entrar';
+
+/**
+ * O que a entrada devolve à tela: o prazo do token e o idioma. Nenhum token — ele mora no cookie
+ * `HttpOnly` que a API escreve (ADR-0021), e a página não o alcança.
+ *
+ * A tela não GUARDA isto em lugar nenhum: quem precisa da sessão a lê de novo, do zero, renovando
+ * e perguntando à API (`sessao/ler-sessao.ts`), do mesmo jeito numa aba recarregada. Não há estado
+ * de sessão em variável de módulo nem em armazenamento do navegador.
+ */
+export interface Sessao {
+  /** Instante em que o token vence, em milissegundos desde a época. */
+  readonly expiraEm: number;
+  readonly idioma: Idioma;
+}
 
 export interface Credenciais {
   readonly email: string;

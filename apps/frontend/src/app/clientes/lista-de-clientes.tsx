@@ -53,6 +53,8 @@ export interface PropriedadesDaLista {
   readonly aoMudarBusca: (texto: string) => void;
   readonly aoProcurar: (evento: FormEvent<HTMLFormElement>) => void;
   readonly aoVerTodos: () => void;
+  /** A lista não veio: pede de novo a mesma. */
+  readonly aoTentarDeNovo: () => void;
   readonly aoMudarArquivados: (incluir: boolean) => void;
   readonly aoAbrir: (cliente: Cliente) => void;
   readonly aoCadastrar: () => void;
@@ -101,6 +103,7 @@ export function ListaDeClientes({
   aoMudarBusca,
   aoProcurar,
   aoVerTodos,
+  aoTentarDeNovo,
   aoMudarArquivados,
   aoAbrir,
   aoCadastrar,
@@ -165,40 +168,46 @@ export function ListaDeClientes({
             {textos('clientes.cortada')}
           </p>
         ) : null}
-        <section className="overflow-hidden rounded-xl bg-white shadow-sm">
-          {clientes === null ? (
-            falha === null ? (
+        {clientes === null && falha !== null ? (
+          // A lista não veio. Sem este botão a tela ficaria com a falha e mais nada: a lista só é
+          // pedida sozinha quando não há falha na tela.
+          <button type="button" className={BOTAO_PRINCIPAL} onClick={aoTentarDeNovo}>
+            {textos('falha.tentar-de-novo')}
+          </button>
+        ) : (
+          <section className="overflow-hidden rounded-xl bg-white shadow-sm">
+            {clientes === null ? (
               <p className="p-5 text-lg text-tinta/80">{textos('clientes.carregando')}</p>
-            ) : null
-          ) : clientes.length === 0 ? (
-            <p className="p-5 text-lg text-tinta/80">
-              {textos(comBusca ? 'clientes.vazia.busca' : 'clientes.vazia')}
-            </p>
-          ) : (
-            <div>
-              {/* Cabeçalho das colunas do balcão. Fora da leitura de tela: cada linha já diz o
+            ) : clientes.length === 0 ? (
+              <p className="p-5 text-lg text-tinta/80">
+                {textos(comBusca ? 'clientes.vazia.busca' : 'clientes.vazia')}
+              </p>
+            ) : (
+              <div>
+                {/* Cabeçalho das colunas do balcão. Fora da leitura de tela: cada linha já diz o
                   nome, o telefone e "2 veículos" por extenso. */}
-              <div
-                aria-hidden="true"
-                className={`${COLUNAS_DA_LISTA} hidden bg-nevoa/60 px-4 py-3 text-sm font-semibold uppercase tracking-wide text-tinta/70`}
-              >
-                <span>{textos('cliente.nome')}</span>
-                <span>{textos('cliente.telefone')}</span>
-                <span>{textos('cliente.veiculos')}</span>
+                <div
+                  aria-hidden="true"
+                  className={`${COLUNAS_DA_LISTA} hidden bg-nevoa/60 px-4 py-3 text-sm font-semibold uppercase tracking-wide text-tinta/70`}
+                >
+                  <span>{textos('cliente.nome')}</span>
+                  <span>{textos('cliente.telefone')}</span>
+                  <span>{textos('cliente.veiculos')}</span>
+                </div>
+                <ul>
+                  {clientes.map((cliente) => (
+                    <ItemDaLista
+                      key={cliente.id}
+                      textos={textos}
+                      cliente={cliente}
+                      aoAbrir={aoAbrir}
+                    />
+                  ))}
+                </ul>
               </div>
-              <ul>
-                {clientes.map((cliente) => (
-                  <ItemDaLista
-                    key={cliente.id}
-                    textos={textos}
-                    cliente={cliente}
-                    aoAbrir={aoAbrir}
-                  />
-                ))}
-              </ul>
-            </div>
-          )}
-        </section>
+            )}
+          </section>
+        )}
       </div>
     </div>
   );

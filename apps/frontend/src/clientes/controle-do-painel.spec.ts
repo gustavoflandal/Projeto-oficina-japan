@@ -557,6 +557,119 @@ describe('o trabalho do balcão', () => {
     expect(e.feitos(LISTAR)).toBe(2);
   });
 
+  describe('a lista de antes de uma gravação não volta para a tela depois dela', () => {
+    const JIRO: Cliente = {
+      ...cliente,
+      id: '0c000000-0000-4000-8000-0000000000c3',
+      nome: 'Yamada Jiro',
+    };
+
+    /** Uma lista pedida e ainda no ar, e um cadastro gravado por cima dela. */
+    async function gravarComListaNoAr() {
+      const e = await aberta();
+      e.controle.mudarBusca('yamada');
+      e.controle.procurar();
+      await assentar();
+      const deAntes = e.noAr(LISTAR);
+      e.controle.cadastrar();
+      e.controle.digitar('nome', 'Yamada Jiro');
+      e.controle.enviar();
+      await assentar();
+      await e.noAr(CRIAR).responder(json(201, { ...JIRO, observacao: null }));
+      expect(e.estado().visao.tipo).toBe('FICHA');
+      return { e, deAntes };
+    }
+
+    test('lista de antes ainda NO AR ao voltar: a tela pede outra, e a velha não entra', async () => {
+      const { e, deAntes } = await gravarComListaNoAr();
+      const pedidas = e.feitos(LISTAR);
+      e.controle.voltar();
+      await assentar();
+      // Outra lista é pedida: a que está no ar saiu antes de o cliente existir.
+      expect(e.feitos(LISTAR)).toBe(pedidas + 1);
+      await deAntes.responder(LISTA([cliente]));
+      expect(e.estado().lista).toBeNull();
+      const nova = e.pedidos.filter((p) => p.url === LISTAR && !p.respondido).at(-1)!;
+      await nova.responder(LISTA([JIRO, cliente]));
+      expect(e.estado().lista?.clientes).toEqual([JIRO, cliente]);
+    });
+
+    test('lista de antes respondida COM A FICHA ABERTA: não fica guardada para aparecer ao voltar', async () => {
+      const { e, deAntes } = await gravarComListaNoAr();
+      await deAntes.responder(LISTA([cliente]));
+      expect(e.estado().lista).toBeNull();
+      const pedidas = e.feitos(LISTAR);
+      e.controle.voltar();
+      await assentar();
+      expect(e.feitos(LISTAR)).toBe(pedidas + 1);
+      expect(e.estado().lista).toBeNull();
+    });
+
+    test('o mesmo depois de arquivar: a lista de antes mostraria o cliente como ativo', async () => {
+      const e = await aberta();
+      e.controle.abrirFicha(cliente);
+      await assentar();
+      await e.noAr(ABRIR).responder(json(200, ficha));
+      // Uma lista fica no ar: pedida pela volta à lista, e a ficha aberta de novo antes da resposta.
+      e.controle.voltar();
+      e.controle.mudarBusca('yamada');
+      e.controle.procurar();
+      await assentar();
+      const deAntes = e.noAr(LISTAR);
+      e.controle.abrirFicha(cliente);
+      await assentar();
+      await e.noAr(ABRIR).responder(json(200, ficha));
+      e.controle.mudarArquivado(true);
+      await assentar();
+      await e.noAr(ARQUIVAR).responder(json(200, { ...ficha, arquivado: true }));
+      await deAntes.responder(LISTA([cliente]));
+      expect(e.estado().lista).toBeNull();
+    });
+
+    test('só abrir uma ficha, sem gravar, não joga fora a lista que está chegando', async () => {
+      const e = await aberta();
+      e.controle.mudarBusca('yamada');
+      e.controle.procurar();
+      await assentar();
+      const noAr = e.noAr(LISTAR);
+      e.controle.abrirFicha(cliente);
+      await assentar();
+      await e.noAr(ABRIR).responder(json(200, ficha));
+      await noAr.responder(LISTA([cliente]));
+      expect(e.estado().lista?.clientes).toEqual([cliente]);
+    });
+  });
+
+  describe('a lista que falhou tem como ser pedida de novo', () => {
+    test('falha ao carregar: a tela fica com a falha, sem lista, e tentar de novo pede a mesma lista', async () => {
+      const e = await aberta();
+      e.controle.mudarBusca('yamada');
+      e.controle.procurar();
+      await assentar();
+      await e.noAr(LISTAR).responder(vazia(502));
+      expect(e.estado().lista).toBeNull();
+      expect(e.estado().falha).toEqual({ chave: 'erro.indisponivel' });
+      // A busca no campo mudou depois: tentar de novo repete a lista que falhou, não a digitada.
+      e.controle.mudarBusca('outra coisa');
+      const pedidas = e.feitos(LISTAR);
+      e.controle.tentarListaDeNovo();
+      await assentar();
+      expect(e.feitos(LISTAR)).toBe(pedidas + 1);
+      expect(e.noAr(LISTAR).corpo).toEqual({ busca: 'yamada', arquivados: false });
+      expect(e.estado().falha).toBeNull();
+      await e.noAr(LISTAR).responder(LISTA());
+      expect(e.estado().lista?.clientes).toEqual([cliente]);
+    });
+
+    test('sem falha de lista, tentar de novo não pede nada', async () => {
+      const e = await aberta();
+      const pedidas = e.feitos(LISTAR);
+      e.controle.tentarListaDeNovo();
+      await assentar();
+      expect(e.feitos(LISTAR)).toBe(pedidas);
+    });
+  });
+
   test('gravar duas vezes seguidas manda um pedido só', async () => {
     const e = await aberta();
     e.controle.cadastrar();

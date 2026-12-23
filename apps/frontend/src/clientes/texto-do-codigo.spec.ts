@@ -78,11 +78,60 @@ describe('código de erro da API vira texto, nunca código cru na tela (RG-008, 
     expect(CODIGOS_COM_TEXTO.filter((codigo) => !doBackend.includes(codigo))).toEqual([]);
   });
 
-  test('nenhum texto fala em leitura nem em kana: o campo saiu do cadastro (ADR-0022)', () => {
-    for (const [chave, texto] of Object.entries(dicionarioPt)) {
-      expect(chave, chave).not.toMatch(/leitura|kana/i);
-      expect(texto, chave).not.toMatch(/leitura|kana|hiragana|katakana|kanji/i);
-    }
+  describe('o cadastro de CLIENTE não fala em leitura nem em kana (ADR-0022)', () => {
+    // Só as chaves de cliente. O ADR-0022 tirou a leitura em kana do cadastro de cliente e
+    // manteve, na mesma decisão, o que é do país: a placa japonesa tem kana no meio por lei, e o
+    // texto de ajuda dela pode e deve dizer "kana". Proibir a palavra no dicionário inteiro
+    // reprovaria o veículo em nome de uma decisão que o preserva.
+    const DE_CLIENTE = /^(?:cliente|clientes|erro\.cliente)\./;
+    const PROIBIDO_NO_TEXTO = /leitura|kana|hiragana|katakana|kanji/i;
+    const PROIBIDO_NA_CHAVE = /leitura|kana/i;
+    const ofensas = (dicionario: Readonly<Record<string, string>>): string[] =>
+      Object.entries(dicionario)
+        .filter(([chave]) => DE_CLIENTE.test(chave))
+        .filter(([chave, texto]) => PROIBIDO_NA_CHAVE.test(chave) || PROIBIDO_NO_TEXTO.test(texto))
+        .map(([chave]) => chave);
+
+    test('nenhuma chave de cliente, e nenhum texto delas, fala em leitura ou em kana', () => {
+      const deCliente = Object.keys(dicionarioPt).filter((chave) => DE_CLIENTE.test(chave));
+      // A procura não é vazia: as chaves de cliente existem e foram olhadas.
+      expect(deCliente.length).toBeGreaterThan(20);
+      expect(deCliente).toEqual(
+        expect.arrayContaining([
+          'cliente.nome',
+          'clientes.titulo',
+          'erro.cliente.nome-obrigatorio',
+        ]),
+      );
+      expect(ofensas(dicionarioPt)).toEqual([]);
+    });
+
+    test('a regra morde no cliente: chave ou texto que traga a leitura de volta é acusado', () => {
+      expect(
+        ofensas({
+          'cliente.leitura': 'Leitura',
+          'cliente.nome.ajuda': 'Escreva em kana',
+          'erro.cliente.so-katakana': 'Só letras',
+          'clientes.busca.rotulo': 'Procurar por nome, leitura ou telefone',
+          'cliente.telefone': 'Telefone',
+        }),
+      ).toEqual([
+        'cliente.leitura',
+        'cliente.nome.ajuda',
+        'erro.cliente.so-katakana',
+        'clientes.busca.rotulo',
+      ]);
+    });
+
+    test('e NÃO alcança o veículo: a placa tem kana no meio por lei, e o texto dela pode dizer isso', () => {
+      expect(
+        ofensas({
+          'veiculo.placa.ajuda': 'Como está na chapa: região, classificação, kana e número.',
+          'erro.veiculo.placa-sem-kana': 'A placa japonesa tem um kana antes do número.',
+          'veiculos.titulo': 'Veículos',
+        }),
+      ).toEqual([]);
+    });
   });
 
   test.each([
