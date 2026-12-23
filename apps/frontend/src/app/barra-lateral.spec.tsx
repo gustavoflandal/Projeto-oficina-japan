@@ -28,11 +28,12 @@ describe('barra lateral do balcão (ADR-0023, telas-e-navegacao.md)', () => {
     }
   });
 
-  test('hoje a única tela é a de clientes; OS, veículos, catálogo, shaken e configuração entram com o módulo', () => {
-    expect(ENTRADAS_DA_BARRA.map((entrada) => entrada.destino)).toEqual(['/clientes']);
+  test('hoje há clientes e veículos; OS, catálogo, shaken e configuração entram com o módulo', () => {
+    expect(ENTRADAS_DA_BARRA.map((entrada) => entrada.destino)).toEqual(['/clientes', '/veiculos']);
     const links = [...html.matchAll(/<a [^>]*href="([^"]+)"[^>]*>(.*?)<\/a>/gs)];
     expect(links.map((achado) => [achado[1], textoVisivel(achado[2] ?? '')])).toEqual([
       ['/clientes', dicionarioPt['navegacao.clientes']],
+      ['/veiculos', dicionarioPt['navegacao.veiculos']],
     ]);
   });
 
@@ -67,7 +68,10 @@ describe('barra lateral do balcão (ADR-0023, telas-e-navegacao.md)', () => {
   });
 
   test('sair é botão, não link: nenhum endereço desloga por GET', () => {
-    expect([...html.matchAll(/href="([^"]+)"/g)].map((achado) => achado[1])).toEqual(['/clientes']);
+    expect([...html.matchAll(/href="([^"]+)"/g)].map((achado) => achado[1])).toEqual([
+      '/clientes',
+      '/veiculos',
+    ]);
   });
 
   test('balcão primeiro: a barra é lateral e fixa na tela grande, e vira faixa no alto no celular', () => {

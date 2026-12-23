@@ -17,6 +17,22 @@ const CHAVES = {
   CLI_NOME_SO_SEPARADOR: 'erro.cliente.nome-so-separador',
   CLI_TELEFONE_SO_SEPARADOR: 'erro.cliente.telefone-so-separador',
   CLI_NAO_ENCONTRADO: 'erro.cliente.nao-encontrado',
+  // Cadastro de veículo (DOC-03).
+  VEI_PLACA_OBRIGATORIA: 'erro.veiculo.placa-obrigatoria',
+  VEI_PLACA_SO_SEPARADOR: 'erro.veiculo.placa-so-separador',
+  VEI_PLACA_REPETIDA: 'erro.veiculo.placa-repetida',
+  VEI_PLACA_DE_ARQUIVADO: 'erro.veiculo.placa-de-arquivado',
+  VEI_MODELO_OBRIGATORIO: 'erro.veiculo.modelo-obrigatorio',
+  VEI_CLIENTE_OBRIGATORIO: 'erro.veiculo.cliente-obrigatorio',
+  VEI_CLIENTE_NAO_ENCONTRADO: 'erro.veiculo.cliente-nao-encontrado',
+  VEI_CLIENTE_ARQUIVADO: 'erro.veiculo.cliente-arquivado',
+  VEI_ANO_INVALIDO: 'erro.veiculo.ano-invalido',
+  VEI_QUILOMETRAGEM_INVALIDA: 'erro.veiculo.quilometragem-invalida',
+  VEI_VENCIMENTO_INVALIDO: 'erro.veiculo.vencimento-invalido',
+  VEI_NAO_ENCONTRADO: 'erro.veiculo.nao-encontrado',
+  // Avisos, que não bloqueiam (RN-03-005, RN-03-009).
+  VEI_PLACA_NAO_PARECE_JAPONESA: 'aviso.veiculo.placa-nao-parece-japonesa',
+  VEI_QUILOMETRAGEM_MENOR: 'aviso.veiculo.quilometragem-menor',
   // Guarda de acesso (RG-016) e cadastro de usuário.
   SEG_SEM_PERMISSAO: 'erro.sem-permissao',
   SEG_NAO_AUTENTICADO: 'erro.sessao-encerrada',

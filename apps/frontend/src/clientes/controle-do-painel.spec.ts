@@ -100,6 +100,7 @@ function ensaio() {
       }),
     agora: () => relogio,
     irPara: (destino) => void idas.push(destino),
+    tela: 'CLIENTES',
   });
   /** O pedido mais antigo ainda no ar para este endereço. Falha se não houver. */
   const noAr = (url: string): NoAr => {
@@ -968,6 +969,8 @@ describe('A ABA ESQUECIDA (ADR-0026) — a sessão do navegador trocada por fora
       e.controle.abrirFicha(cliente);
       await assentar();
       await e.noAr(ABRIR).responder(json(200, ficha));
+      // A ficha pede os veículos do cliente (DOC-02 §6).
+      await e.noAr('/api/veiculos/listar').responder(json(200, { veiculos: [], cortada: false }));
       expect(JSON.stringify(e.estado())).toContain('Yamada');
 
       e.controle.passo();

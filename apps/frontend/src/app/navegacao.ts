@@ -19,6 +19,9 @@ export interface EntradaDaBarra {
 /** O endereço da tela de clientes: a entrada da barra e a própria tela usam o mesmo. */
 export const TELA_DE_CLIENTES = '/clientes';
 
+export const TELA_DE_VEICULOS = '/veiculos';
+
 export const ENTRADAS_DA_BARRA: readonly EntradaDaBarra[] = [
   { chave: 'navegacao.clientes', destino: TELA_DE_CLIENTES },
+  { chave: 'navegacao.veiculos', destino: TELA_DE_VEICULOS },
 ];

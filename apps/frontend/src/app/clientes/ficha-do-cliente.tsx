@@ -12,10 +12,10 @@
  * arquivar.
  *
  * Não aparece: identificador interno (RG-010), valor, faturamento e qualquer dinheiro (DOC-05).
- * [DEBITO: a ficha mostra quantos veículos o cliente tem, e não a lista deles nem o cadastro de
- *  veículo — o veículo é o DOC-03 — sessão-alvo: CAD-1B, Task 9]
+ * A lista dos veículos e o cadastro de veículo (DOC-02 §6) chegam prontos em `veiculos`, de
+ * `app/veiculos/veiculos-do-cliente.tsx`.
  */
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type { FichaDoCliente as Ficha } from '../../clientes/clientes';
 import type { FalhaDaTela } from '../../clientes/estado-do-painel';
 import { textoDeVeiculos } from '../../clientes/textos-de-contagem';
@@ -35,6 +35,8 @@ export interface PropriedadesDaFicha {
   readonly aoArquivar: () => void;
   readonly aoDesarquivar: () => void;
   readonly aoVoltar: () => void;
+  /** Os veículos do cliente. */
+  readonly veiculos?: ReactNode;
 }
 
 function Linha({
@@ -66,6 +68,7 @@ export function FichaDoCliente({
   aoArquivar,
   aoDesarquivar,
   aoVoltar,
+  veiculos,
 }: PropriedadesDaFicha): ReactElement {
   // Só o dono. Papel que não seja exatamente dono não vê os botões.
   const podeArquivar = papel === 'dono';
@@ -91,6 +94,7 @@ export function FichaDoCliente({
             />
           </dl>
         </section>
+        {veiculos}
         <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap">
           <button type="button" className={BOTAO_PRINCIPAL} disabled={ocupada} onClick={aoEditar}>
             {textos('cliente.editar')}

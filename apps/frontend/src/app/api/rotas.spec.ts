@@ -100,6 +100,36 @@ const PROVAS: Readonly<Record<string, Prova>> = {
     naApi: { metodo: 'POST', caminho: `/clientes/${ID}/desarquivar` },
     levaCookie: true,
   },
+  '/api/veiculos/listar': {
+    corpo: { busca: 'corolla' },
+    naApi: { metodo: 'GET', caminho: '/veiculos?busca=corolla' },
+    levaCookie: true,
+  },
+  '/api/veiculos/criar': {
+    corpo: { placa: '品川 300 あ 12-34', clienteId: ID, modelo: 'Corolla' },
+    naApi: { metodo: 'POST', caminho: '/veiculos' },
+    levaCookie: true,
+  },
+  '/api/veiculos/abrir': {
+    corpo: { id: ID },
+    naApi: { metodo: 'GET', caminho: `/veiculos/${ID}` },
+    levaCookie: true,
+  },
+  '/api/veiculos/editar': {
+    corpo: { id: ID, quilometragem: 82000 },
+    naApi: { metodo: 'PATCH', caminho: `/veiculos/${ID}` },
+    levaCookie: true,
+  },
+  '/api/veiculos/arquivar': {
+    corpo: { id: ID },
+    naApi: { metodo: 'POST', caminho: `/veiculos/${ID}/arquivar` },
+    levaCookie: true,
+  },
+  '/api/veiculos/desarquivar': {
+    corpo: { id: ID },
+    naApi: { metodo: 'POST', caminho: `/veiculos/${ID}/desarquivar` },
+    levaCookie: true,
+  },
 };
 
 const METODOS_HTTP = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const;
@@ -117,7 +147,7 @@ describe('as rotas que o servidor do frontend atende', () => {
     expect(rotas.map(([trilha]) => trilha).filter((trilha) => /[[\]]/.test(trilha))).toEqual([]);
   });
 
-  test('nenhuma remove cliente: não há rota de apagar (RN-02-007)', () => {
+  test('nenhuma remove cliente nem veículo: não há rota de apagar (RN-02-007, RN-03-010)', () => {
     expect(
       rotas.map(([trilha]) => trilha).filter((trilha) => /apag|exclu|remov|delet/i.test(trilha)),
     ).toEqual([]);

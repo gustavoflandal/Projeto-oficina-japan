@@ -39,9 +39,14 @@
  * sessão, vai para a entrada. Falha do caminho na renovação não desloga ninguém. Quando a sessão cai, o
  * estado guarda o rascunho para a tela mostrá-lo junto da entrada, e a sessão nova começa limpa.
  *
+ * O VEÍCULO tem os pedidos dele em `veiculos/controle-de-veiculos.ts`, que recebe daqui o que é de
+ * sessão — a marca, a geração, o tratamento da falha — e não tem nenhum dos três próprio.
+ *
  * Sair tira o cookie deste navegador e não invalida o token: a sessão não tem registro no servidor
  * (LACUNA-017). Outras abas não são avisadas na hora: descobrem ao conferir (item b acima).
  */
+import { criarControleDeVeiculos, type ControleDeVeiculos } from '../veiculos/controle-de-veiculos';
+import type { CampoDoVeiculo } from '../veiculos/veiculos';
 import { renovarSessao } from '../entrada/renovar';
 import { abrirSessao, lerSessao, type DependenciasDaSessao } from '../sessao/ler-sessao';
 import { sairEConferir } from '../sessao/sair';
@@ -62,11 +67,12 @@ import {
 } from './clientes';
 import {
   ehRecusaDePermissao,
-  ESTADO_INICIAL,
+  estadoInicial,
   falhaDe,
   reduzir,
   type EstadoDoPainel,
   type Evento,
+  type Tela,
 } from './estado-do-painel';
 
 /** Para onde a tela vai quando não há sessão, e depois de sair. */
@@ -78,6 +84,8 @@ export interface DependenciasDoControle extends DependenciasDaSessao {
    * do que estava na memória da aba sobra, e "voltar" não traz a lista de volta.
    */
   readonly irPara: (destino: string) => void;
+  /** A tela da página. Sem valor padrão. */
+  readonly tela: Tela;
 }
 
 /** O que o componente desenha. Um objeto novo a cada mudança, o mesmo enquanto nada muda. */
@@ -123,11 +131,13 @@ export interface ControleDoPainel {
   enviar(): void;
   mudarArquivado(arquivar: boolean): void;
   voltar(): void;
+  /** As ações do cadastro de veículo. */
+  readonly veiculos: ControleDeVeiculos;
 }
 
 export function criarControleDoPainel(dependencias: DependenciasDoControle): ControleDoPainel {
   let visao: VisaoDoControle = {
-    estado: ESTADO_INICIAL,
+    estado: estadoInicial(dependencias.tela),
     agora: null,
     reabrindo: false,
     saindo: false,
@@ -165,12 +175,17 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
     // Uma gravação voltou: a lista que estiver no ar foi pedida ANTES dela, e mostraria o cliente
     // como era — sem o cadastrado, com o nome antigo, ativo depois de arquivado. Ela deixa de ser
     // a lista da tela: a resposta é descartada, e a volta à lista pede outra.
-    if (evento.tipo === 'FICHA_CHEGOU') {
+    // Gravação de veículo muda a contagem de veículos da lista de clientes: vale o mesmo.
+    if (
+      evento.tipo === 'FICHA_CHEGOU' ||
+      (evento.tipo === 'VEICULOS' && evento.evento.tipo === 'FICHA_CHEGOU')
+    ) {
       pedidoDaLista += 1;
       listaNoAr = null;
     }
     mudar({ estado });
     pedirListaSeFaltar(evento.tipo === 'LISTA_PEDIDA');
+    veiculos.pedirSeFaltar(evento);
   }
 
   /** Devolve um teste: "a sessão em que este pedido saiu ainda é a da tela?" (corrida 3). */
@@ -223,6 +238,7 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
     const aba = daAba();
     const falta =
       aba !== null &&
+      estado.tela === 'CLIENTES' &&
       estado.visao.tipo === 'LISTA' &&
       estado.lista === null &&
       estado.falha === null;
@@ -255,7 +271,7 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
   }
 
   /** O que fazer com um pedido que não deu certo. Só o 401 encerra a sessão. */
-  function tratar(falha: Falha): void {
+  function tratar(falha: Falha<CampoDoCliente | CampoDoVeiculo>): void {
     if (falha.situacao === 'SESSAO_ENCERRADA') {
       despachar({ tipo: 'SESSAO_ENCERRADA' });
       return;
@@ -316,7 +332,32 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
       });
   }
 
+  const veiculos = criarControleDeVeiculos({
+    ler: () => visao.estado,
+    despachar,
+    daAba,
+    nestaSessao,
+    tratar,
+    reabrirCliente,
+  });
+
+  /** A ficha do cliente pode ter ficado velha enquanto se estava num veículo dele. */
+  function reabrirCliente(): void {
+    const aba = daAba();
+    const { visao: tela } = visao.estado;
+    if (aba === null || tela.tipo !== 'FICHA') return;
+    const aindaVale = nestaSessao();
+    void abrirCliente(tela.ficha.id, aba).then((resultado) => {
+      // Só se a tela continua na mesma ficha.
+      if (!aindaVale() || visao.estado.tela !== 'CLIENTES' || visao.estado.visao !== tela) return;
+      if (resultado.situacao === 'OK') despachar({ tipo: 'FICHA_ABERTA', ficha: resultado.ficha });
+      else tratar(resultado);
+    });
+  }
+
   return {
+    veiculos,
+
     ler: () => visao,
 
     assinar(ouvinte) {

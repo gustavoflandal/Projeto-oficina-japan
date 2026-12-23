@@ -63,14 +63,14 @@ export interface PedidoDeLista {
   readonly arquivados: boolean;
 }
 
-export type Falha =
+export type Falha<Campo extends string = CampoDoCliente> =
   /**
    * Só o 401: a sessão acabou — venceu, ou a do navegador já não é a desta aba (ADR-0026). A tela
    * pede entrada sem perder da vista o que foi digitado.
    */
   | { readonly situacao: 'SESSAO_ENCERRADA' }
   /** A API recusou, com um código que a tela traduz (`texto-do-codigo.ts`). */
-  | { readonly situacao: 'RECUSADO'; readonly codigo: string; readonly campo?: CampoDoCliente }
+  | { readonly situacao: 'RECUSADO'; readonly codigo: string; readonly campo?: Campo }
   /** Falha do caminho ou resposta que não se entende. `correlacao` é o código para o suporte. */
   | { readonly situacao: 'INDISPONIVEL'; readonly correlacao?: string };
 
@@ -89,7 +89,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** O formato de código da API: MODULO_FATO. O que não tem essa cara não é tratado como código. */
 const CODIGO = /^[A-Z]{2,4}_[A-Z0-9_]+$/;
 
-const SESSAO_ENCERRADA: Falha = Object.freeze({ situacao: 'SESSAO_ENCERRADA' });
+const SESSAO_ENCERRADA: Falha<never> = Object.freeze({ situacao: 'SESSAO_ENCERRADA' });
 
 const textoOuNulo = (valor: unknown): valor is string | null =>
   valor === null || typeof valor === 'string';
@@ -129,7 +129,9 @@ function lerLista(valor: unknown): { clientes: Cliente[]; cortada: boolean } | n
   return { clientes: lidos, cortada };
 }
 
-function indisponivel(resposta: Response | null): Falha {
+export function indisponivel<Campo extends string = CampoDoCliente>(
+  resposta: Response | null,
+): Falha<Campo> {
   const correlacao =
     resposta === null ? undefined : lerCorrelacao(resposta.headers.get(CABECALHO_DE_CORRELACAO));
   return correlacao === undefined
@@ -137,12 +139,16 @@ function indisponivel(resposta: Response | null): Falha {
     : { situacao: 'INDISPONIVEL', correlacao };
 }
 
-/** Pede e devolve o corpo de uma resposta aceita, ou a falha. */
-async function pedir(
+/**
+ * Pede e devolve o corpo de uma resposta aceita, ou a falha. O cadastro de veículo usa o mesmo,
+ * com os campos dele: a marca, o 401 e a leitura da recusa são um só.
+ */
+export async function pedir<Campo extends string>(
   caminho: string,
   corpo: unknown,
   { buscar, marca }: DependenciasDeCliente,
-): Promise<{ readonly aceito: unknown; readonly resposta: Response } | Falha> {
+  campos: readonly Campo[],
+): Promise<{ readonly aceito: unknown; readonly resposta: Response } | Falha<Campo>> {
   // Fora do `try`: marca sem forma de marca é defeito de quem chamou, não falta de rede.
   const comMarca = cabecalhoDaMarca(marca);
   let resposta: Response;
@@ -170,7 +176,7 @@ async function pedir(
   ) {
     const { codigo, campo } = lido as Record<string, unknown>;
     if (typeof codigo === 'string' && CODIGO.test(codigo)) {
-      const doCadastro = CAMPOS_DO_CLIENTE.find((nome) => nome === campo);
+      const doCadastro = campos.find((nome) => nome === campo);
       return doCadastro === undefined
         ? { situacao: 'RECUSADO', codigo }
         : { situacao: 'RECUSADO', codigo, campo: doCadastro };
@@ -184,7 +190,7 @@ async function pedirLista(
   corpo: unknown,
   dependencias: DependenciasDeCliente,
 ): Promise<ResultadoDaLista> {
-  const resultado = await pedir(caminho, corpo, dependencias);
+  const resultado = await pedir(caminho, corpo, dependencias, CAMPOS_DO_CLIENTE);
   if ('situacao' in resultado) return resultado;
   const lista = lerLista(resultado.aceito);
   return lista === null ? indisponivel(resultado.resposta) : { situacao: 'OK', ...lista };
@@ -195,7 +201,7 @@ async function pedirFicha(
   corpo: unknown,
   dependencias: DependenciasDeCliente,
 ): Promise<ResultadoDaFicha> {
-  const resultado = await pedir(caminho, corpo, dependencias);
+  const resultado = await pedir(caminho, corpo, dependencias, CAMPOS_DO_CLIENTE);
   if ('situacao' in resultado) return resultado;
   const ficha = lerFicha(resultado.aceito);
   return ficha === null ? indisponivel(resultado.resposta) : { situacao: 'OK', ficha };

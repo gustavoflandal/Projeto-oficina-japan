@@ -32,7 +32,7 @@ function codigosDoBackend(): string[] {
   const achados = new Set<string>();
   for (const arquivo of arquivosDe(raiz)) {
     for (const achado of readFileSync(arquivo, 'utf8').matchAll(
-      /'((?:SEG|CLI|API)_[A-Z0-9_]+)'/g,
+      /'((?:SEG|CLI|VEI|API)_[A-Z0-9_]+)'/g,
     )) {
       achados.add(achado[1]!);
     }
@@ -135,7 +135,7 @@ describe('código de erro da API vira texto, nunca código cru na tela (RG-008, 
   });
 
   test.each([
-    'VEI_PLACA_REPETIDA',
+    'VEI_CODIGO_QUE_NAO_EXISTE',
     'CLI_LEITURA_SO_KANA',
     'QUALQUER_COISA',
     '',
