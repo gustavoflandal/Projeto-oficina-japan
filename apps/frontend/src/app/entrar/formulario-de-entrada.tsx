@@ -8,9 +8,9 @@
  *
  * O que acontece depois de entrar é de quem usa este formulário (`aoEntrar`): a página de entrada
  * leva à lista de clientes (DOC-02 §6); a tela de clientes, quando a sessão cai no meio do
- * trabalho, volta ao que a pessoa estava fazendo, com o que foi digitado.
+ * trabalho, mostra junto da entrada o que estava digitado e abre a sessão nova do zero.
  */
-import { useState, type FormEvent, type ReactElement } from 'react';
+import { useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { entrar } from '../../entrada/entrar';
 import type { ChaveDeTexto } from '../../i18n/dicionario-pt';
 import { t, textosEm } from '../../i18n/textos';
@@ -22,11 +22,14 @@ export interface PropriedadesDoFormularioDeEntrada {
   readonly aoEntrar: (sessao: Sessao) => void;
   /** Frase acima do formulário, já traduzida. Ver `TelaDeEntrada`. */
   readonly aviso?: string | undefined;
+  /** O que vai abaixo do formulário. Ver `TelaDeEntrada`. */
+  readonly abaixo?: ReactNode;
 }
 
 export function FormularioDeEntrada({
   aoEntrar,
   aviso,
+  abaixo,
 }: PropriedadesDoFormularioDeEntrada): ReactElement {
   const [situacao, definirSituacao] = useState<SituacaoDaTela>('PARADA');
   const [email, definirEmail] = useState('');
@@ -61,6 +64,7 @@ export function FormularioDeEntrada({
       situacao={situacao}
       correlacao={correlacao}
       aviso={aviso}
+      abaixo={abaixo}
       email={email}
       senha={senha}
       textos={textos}

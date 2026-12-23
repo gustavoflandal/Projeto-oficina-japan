@@ -5,7 +5,7 @@
  * conhece cai num texto genérico — o código cru nunca aparece no balcão (RG-010).
  *
  * `texto-do-codigo.spec.ts` lê o backend e reprova código de segurança, de cliente ou genérico que
- * exista lá e não esteja aqui. Módulo novo com tela nova acrescenta o prefixo dele naquele teste.
+ * exista lá e não esteja aqui, e código daqui que lá não exista mais. Módulo novo com tela nova acrescenta o prefixo dele naquele teste.
  */
 import type { ChaveDeTexto } from '../i18n/dicionario-pt';
 
@@ -15,8 +15,6 @@ const CHAVES = {
   // Cadastro de cliente (DOC-02).
   CLI_NOME_OBRIGATORIO: 'erro.cliente.nome-obrigatorio',
   CLI_NOME_SO_SEPARADOR: 'erro.cliente.nome-so-separador',
-  CLI_LEITURA_SO_KANA: 'erro.cliente.leitura-so-kana',
-  CLI_LEITURA_SO_SEPARADOR: 'erro.cliente.leitura-so-separador',
   CLI_TELEFONE_SO_SEPARADOR: 'erro.cliente.telefone-so-separador',
   CLI_NAO_ENCONTRADO: 'erro.cliente.nao-encontrado',
   // Guarda de acesso (RG-016) e cadastro de usuário.

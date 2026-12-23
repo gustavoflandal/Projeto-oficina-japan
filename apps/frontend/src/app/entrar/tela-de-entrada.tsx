@@ -5,7 +5,7 @@
  * botão. Todo texto vem do dicionário (RG-008). A recusa é uma situação só — a tela não tem como
  * saber, nem como mostrar, se o que falhou foi o email ou a senha.
  */
-import type { FormEvent, ReactElement } from 'react';
+import type { FormEvent, ReactElement, ReactNode } from 'react';
 import type { ChaveDeTexto } from '../../i18n/dicionario-pt';
 
 export const SITUACOES_DA_TELA = [
@@ -38,6 +38,11 @@ export interface PropriedadesDaTelaDeEntrada {
    * do trabalho (ADR-0021). Texto já traduzido; a tela só mostra.
    */
   readonly aviso?: string | undefined;
+  /**
+   * O que vai abaixo do formulário, dentro do mesmo cartão: o que estava digitado quando a sessão
+   * caiu, para copiar (`clientes/rascunho-guardado.tsx`).
+   */
+  readonly abaixo?: ReactNode;
   readonly email: string;
   readonly senha: string;
   readonly textos: (chave: ChaveDeTexto) => string;
@@ -54,6 +59,7 @@ export function TelaDeEntrada({
   situacao,
   correlacao,
   aviso,
+  abaixo,
   email,
   senha,
   textos,
@@ -133,6 +139,7 @@ export function TelaDeEntrada({
             </button>
           </form>
         )}
+        {situacao === 'ENTROU' ? null : abaixo}
       </div>
     </main>
   );

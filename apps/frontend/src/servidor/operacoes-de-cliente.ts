@@ -15,11 +15,12 @@ import type { Operacao, PedidoParaApi } from './repassar-dados';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** O mesmo teto do nome na API: termo maior que isso não é nome, leitura nem telefone. */
+/** O mesmo teto do nome na API: termo maior que isso não é nome nem telefone. */
 const TAMANHO_MAXIMO_DA_BUSCA = 200;
 
-const CAMPOS_DO_CADASTRO = ['nome', 'leitura', 'telefone', 'observacao'] as const;
-const CAMPOS_DO_AVISO = ['nome', 'leitura', 'telefone'] as const;
+/** ADR-0022: a leitura em kana saiu do cadastro. Quem a mandar recebe 400 aqui, como na API. */
+const CAMPOS_DO_CADASTRO = ['nome', 'telefone', 'observacao'] as const;
+const CAMPOS_DO_AVISO = ['nome', 'telefone'] as const;
 
 type Objeto = Readonly<Record<string, unknown>>;
 

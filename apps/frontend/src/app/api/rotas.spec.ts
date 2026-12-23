@@ -159,12 +159,15 @@ describe.each(rotas)('%s', (trilha, arquivo) => {
     ['outro esquema', 'http://balcao.oficina.example'],
     ['sufixo', 'https://balcao.oficina.example.sitio-de-terceiro.example'],
     ['origem opaca', 'null'],
-  ])('pedido forjado de %s, com o cookie da vítima, é recusado sem chegar à API', async (_caso, origem) => {
-    const resposta = await atender(pedido({ origin: origem, cookie: COOKIE }));
-    expect(resposta.status).toBe(403);
-    expect(chamadas).toEqual([]);
-    expect(resposta.headers.getSetCookie()).toEqual([]);
-  });
+  ])(
+    'pedido forjado de %s, com o cookie da vítima, é recusado sem chegar à API',
+    async (_caso, origem) => {
+      const resposta = await atender(pedido({ origin: origem, cookie: COOKIE }));
+      expect(resposta.status).toBe(403);
+      expect(chamadas).toEqual([]);
+      expect(resposta.headers.getSetCookie()).toEqual([]);
+    },
+  );
 
   test('Sec-Fetch-Site de outro sítio é recusado, mesmo com o Origin certo', async () => {
     const resposta = await atender(

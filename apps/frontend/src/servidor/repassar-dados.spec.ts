@@ -14,11 +14,7 @@ interface Chamada {
   readonly init: RequestInit;
 }
 
-function pedido(
-  corpo: unknown,
-  cabecalhos: Record<string, string> = {},
-  cru?: string,
-): Request {
+function pedido(corpo: unknown, cabecalhos: Record<string, string> = {}, cru?: string): Request {
   return new Request('http://localhost:3101/api/clientes/operacao', {
     method: 'POST',
     headers: {
@@ -58,8 +54,8 @@ async function repassar(
 /** Um corpo aceito por cada operação: é com ele que se prova que a recusa veio da conferência. */
 const CORPO_VALIDO: Readonly<Record<keyof typeof OPERACOES_DE_CLIENTE, unknown>> = {
   listar: { busca: 'やまだ', arquivados: true },
-  parecidos: { nome: 'Gustavo Silva', leitura: null, telefone: '090-1234-5678' },
-  criar: { nome: '山田太郎', leitura: 'ヤマダタロウ', telefone: null, observacao: null },
+  parecidos: { nome: 'Gustavo Silva', telefone: '090-1234-5678' },
+  criar: { nome: '山田太郎', telefone: null, observacao: null },
   abrir: { id: ID },
   editar: { id: ID, telefone: '080-0000-0000' },
   arquivar: { id: ID },
@@ -88,7 +84,10 @@ describe('o que cada operação pede à API', () => {
   });
 
   test('listar com busca e arquivados: a consulta que a API combinou, com o termo codificado', async () => {
-    const chamada = await pedidoFeito('listar', { busca: 'a&arquivados=incluir #%', arquivados: true });
+    const chamada = await pedidoFeito('listar', {
+      busca: 'a&arquivados=incluir #%',
+      arquivados: true,
+    });
     const url = new URL(chamada.url);
     expect(url.pathname).toBe('/clientes');
     expect([...url.searchParams.entries()]).toEqual([
@@ -103,7 +102,7 @@ describe('o que cada operação pede à API', () => {
     expect(new URL(chamada.url).searchParams.has('arquivados')).toBe(false);
   });
 
-  test('parecidos: nome, leitura e telefone vão no CORPO, nunca no endereço (DOC-02 §6)', async () => {
+  test('parecidos: nome e telefone vão no CORPO, nunca no endereço (DOC-02 §6)', async () => {
     const chamada = await pedidoFeito('parecidos', CORPO_VALIDO.parecidos);
     expect(chamada.url).toBe(`${apiUrl}/clientes/parecidos`);
     expect(chamada.init.method).toBe('POST');
@@ -111,7 +110,7 @@ describe('o que cada operação pede à API', () => {
     expect(chamada.url).not.toMatch(/Gustavo|090/);
   });
 
-  test('criar: POST /clientes com os quatro campos', async () => {
+  test('criar: POST /clientes com os três campos', async () => {
     const chamada = await pedidoFeito('criar', CORPO_VALIDO.criar);
     expect(chamada.url).toBe(`${apiUrl}/clientes`);
     expect(chamada.init.method).toBe('POST');
@@ -167,140 +166,146 @@ describe('o que cada operação pede à API', () => {
   });
 });
 
-describe.each(TODAS)('%s: conferência de origem e de sessão antes de qualquer trabalho', (_nome, operacao, corpo) => {
-  const OUTRAS_ORIGENS = [
-    'https://sitio-de-terceiro.example',
-    'http://localhost:3000',
-    'https://localhost:3101',
-    'http://localhost:3101.sitio-de-terceiro.example',
-    'http://app.localhost:3101',
-    'null',
-    `${origemPublica}/`,
-    'HTTP://LOCALHOST:3101',
-    `${origemPublica}, https://sitio-de-terceiro.example`,
-    '',
-  ];
+describe.each(TODAS)(
+  '%s: conferência de origem e de sessão antes de qualquer trabalho',
+  (_nome, operacao, corpo) => {
+    const OUTRAS_ORIGENS = [
+      'https://sitio-de-terceiro.example',
+      'http://localhost:3000',
+      'https://localhost:3101',
+      'http://localhost:3101.sitio-de-terceiro.example',
+      'http://app.localhost:3101',
+      'null',
+      `${origemPublica}/`,
+      'HTTP://LOCALHOST:3101',
+      `${origemPublica}, https://sitio-de-terceiro.example`,
+      '',
+    ];
 
-  test.each(OUTRAS_ORIGENS)('Origin "%s" é recusado com 403, sem ler o corpo e sem chamar a API', async (origem) => {
-    const requisicao = pedido(corpo, { origin: origem });
-    const { resposta, chamadas } = await repassar(operacao, requisicao);
-    expect(resposta.status).toBe(403);
-    expect(await resposta.text()).toBe('');
-    expect(chamadas).toEqual([]);
-    expect(requisicao.bodyUsed).toBe(false);
-  });
+    test.each(OUTRAS_ORIGENS)(
+      'Origin "%s" é recusado com 403, sem ler o corpo e sem chamar a API',
+      async (origem) => {
+        const requisicao = pedido(corpo, { origin: origem });
+        const { resposta, chamadas } = await repassar(operacao, requisicao);
+        expect(resposta.status).toBe(403);
+        expect(await resposta.text()).toBe('');
+        expect(chamadas).toEqual([]);
+        expect(requisicao.bodyUsed).toBe(false);
+      },
+    );
 
-  test('sem Origin é recusado: rota de dado não atende pedido que não diz de onde veio', async () => {
-    const requisicao = semCabecalho(pedido(corpo), 'origin');
-    const { resposta, chamadas } = await repassar(operacao, requisicao);
-    expect(resposta.status).toBe(403);
-    expect(chamadas).toEqual([]);
-    expect(requisicao.bodyUsed).toBe(false);
-  });
-
-  test.each(['cross-site', 'same-site', 'none', ''])(
-    'Sec-Fetch-Site "%s" é recusado, ainda que o Origin esteja certo',
-    async (sitio) => {
-      const { resposta, chamadas } = await repassar(
-        operacao,
-        pedido(corpo, { 'sec-fetch-site': sitio }),
-      );
+    test('sem Origin é recusado: rota de dado não atende pedido que não diz de onde veio', async () => {
+      const requisicao = semCabecalho(pedido(corpo), 'origin');
+      const { resposta, chamadas } = await repassar(operacao, requisicao);
       expect(resposta.status).toBe(403);
       expect(chamadas).toEqual([]);
-    },
-  );
+      expect(requisicao.bodyUsed).toBe(false);
+    });
 
-  test('com a origem do sistema o pedido segue, e a origem vai junto para a API conferir de novo', async () => {
-    const { resposta, chamadas } = await repassar(
-      operacao,
-      pedido(corpo, { 'sec-fetch-site': 'same-origin' }),
+    test.each(['cross-site', 'same-site', 'none', ''])(
+      'Sec-Fetch-Site "%s" é recusado, ainda que o Origin esteja certo',
+      async (sitio) => {
+        const { resposta, chamadas } = await repassar(
+          operacao,
+          pedido(corpo, { 'sec-fetch-site': sitio }),
+        );
+        expect(resposta.status).toBe(403);
+        expect(chamadas).toEqual([]);
+      },
     );
-    expect(resposta.status).toBe(200);
-    expect(chamadas).toHaveLength(1);
-    expect(new Headers(chamadas[0]!.init.headers).get('origin')).toBe(origemPublica);
-  });
 
-  test('só o cookie de sessão segue: nem os outros cookies, nem a autorização de quem pediu', async () => {
-    const { chamadas } = await repassar(operacao, pedido(corpo));
-    const cabecalhos = new Headers(chamadas[0]!.init.headers);
-    expect(cabecalhos.get('cookie')).toBe(COOKIE);
-    expect(cabecalhos.has('authorization')).toBe(false);
-    expect([...cabecalhos.keys()].filter((nome) => nome !== 'content-type').sort()).toEqual([
-      'cookie',
-      'origin',
-    ]);
-    expect(chamadas[0]!.init.cache).toBe('no-store');
-    expect(chamadas[0]!.init.redirect).toBe('error');
-    expect(chamadas[0]!.init.signal).toBeInstanceOf(AbortSignal);
-  });
+    test('com a origem do sistema o pedido segue, e a origem vai junto para a API conferir de novo', async () => {
+      const { resposta, chamadas } = await repassar(
+        operacao,
+        pedido(corpo, { 'sec-fetch-site': 'same-origin' }),
+      );
+      expect(resposta.status).toBe(200);
+      expect(chamadas).toHaveLength(1);
+      expect(new Headers(chamadas[0]!.init.headers).get('origin')).toBe(origemPublica);
+    });
 
-  test.each([
-    ['nenhum cookie', undefined],
-    ['só outro cookie', 'outro=1'],
-    ['cookie de sessão repetido', `${COOKIE}; ${COOKIE}`],
-    ['cookie de sessão que não tem forma de token', 'oficina_sessao=a b'],
-    ['nome quase igual', `\u00a0oficina_sessao=${TOKEN}`],
-  ])('%s: 401 aqui mesmo, sem chamar a API', async (_caso, cookie) => {
-    const requisicao =
-      cookie === undefined ? semCabecalho(pedido(corpo), 'cookie') : pedido(corpo, { cookie });
-    const { resposta, chamadas } = await repassar(operacao, requisicao);
-    expect(resposta.status).toBe(401);
-    expect(chamadas).toEqual([]);
-  });
+    test('só o cookie de sessão segue: nem os outros cookies, nem a autorização de quem pediu', async () => {
+      const { chamadas } = await repassar(operacao, pedido(corpo));
+      const cabecalhos = new Headers(chamadas[0]!.init.headers);
+      expect(cabecalhos.get('cookie')).toBe(COOKIE);
+      expect(cabecalhos.has('authorization')).toBe(false);
+      expect([...cabecalhos.keys()].filter((nome) => nome !== 'content-type').sort()).toEqual([
+        'cookie',
+        'origin',
+      ]);
+      expect(chamadas[0]!.init.cache).toBe('no-store');
+      expect(chamadas[0]!.init.redirect).toBe('error');
+      expect(chamadas[0]!.init.signal).toBeInstanceOf(AbortSignal);
+    });
 
-  test('a resposta leva só a situação, o corpo e a correlação: nenhum cookie e nenhum outro cabeçalho da API', async () => {
-    const corpoDaApi = '{"codigo":"SEG_SEM_PERMISSAO","correlacao":"abc"}';
-    const { resposta } = await repassar(
-      operacao,
-      pedido(corpo),
-      () =>
-        new Response(corpoDaApi, {
-          status: 403,
-          headers: {
-            'set-cookie': `oficina_sessao=${TOKEN}; Path=/; HttpOnly; SameSite=Strict`,
-            'x-interno': 'sim',
-            'x-correlacao': '0f6f1c2a-9e4b-4c1d-8a77-5d2e9b3c1a10',
+    test.each([
+      ['nenhum cookie', undefined],
+      ['só outro cookie', 'outro=1'],
+      ['cookie de sessão repetido', `${COOKIE}; ${COOKIE}`],
+      ['cookie de sessão que não tem forma de token', 'oficina_sessao=a b'],
+      ['nome quase igual', `\u00a0oficina_sessao=${TOKEN}`],
+    ])('%s: 401 aqui mesmo, sem chamar a API', async (_caso, cookie) => {
+      const requisicao =
+        cookie === undefined ? semCabecalho(pedido(corpo), 'cookie') : pedido(corpo, { cookie });
+      const { resposta, chamadas } = await repassar(operacao, requisicao);
+      expect(resposta.status).toBe(401);
+      expect(chamadas).toEqual([]);
+    });
+
+    test('a resposta leva só a situação, o corpo e a correlação: nenhum cookie e nenhum outro cabeçalho da API', async () => {
+      const corpoDaApi = '{"codigo":"SEG_SEM_PERMISSAO","correlacao":"abc"}';
+      const { resposta } = await repassar(
+        operacao,
+        pedido(corpo),
+        () =>
+          new Response(corpoDaApi, {
+            status: 403,
+            headers: {
+              'set-cookie': `oficina_sessao=${TOKEN}; Path=/; HttpOnly; SameSite=Strict`,
+              'x-interno': 'sim',
+              'x-correlacao': '0f6f1c2a-9e4b-4c1d-8a77-5d2e9b3c1a10',
+            },
+          }),
+      );
+      expect(resposta.status).toBe(403);
+      expect(await resposta.text()).toBe(corpoDaApi);
+      expect(resposta.headers.getSetCookie()).toEqual([]);
+      expect(resposta.headers.get('x-interno')).toBeNull();
+      expect(resposta.headers.get('x-correlacao')).toBe('0f6f1c2a-9e4b-4c1d-8a77-5d2e9b3c1a10');
+      expect(resposta.headers.get('cache-control')).toBe('no-store');
+      expect(resposta.headers.get('content-type')).toBe('application/json');
+    });
+
+    test('correlação que não parece código não atravessa', async () => {
+      const { resposta } = await repassar(
+        operacao,
+        pedido(corpo),
+        () => new Response('{}', { status: 500, headers: { 'x-correlacao': '<script>' } }),
+      );
+      expect(resposta.headers.get('x-correlacao')).toBeNull();
+    });
+
+    test('API fora do ar vira 502 sem corpo, e nada vai para o registro', async () => {
+      const espioes = (['log', 'info', 'warn', 'error', 'debug'] as const).map((nivel) =>
+        vi.spyOn(console, nivel).mockImplementation(() => undefined),
+      );
+      try {
+        const resposta = await repassarDados(pedido(corpo), operacao, {
+          apiUrl,
+          origemPublica,
+          buscar: async () => {
+            throw new Error(`connect ECONNREFUSED ${apiUrl} cookie ${COOKIE}`);
           },
-        }),
-    );
-    expect(resposta.status).toBe(403);
-    expect(await resposta.text()).toBe(corpoDaApi);
-    expect(resposta.headers.getSetCookie()).toEqual([]);
-    expect(resposta.headers.get('x-interno')).toBeNull();
-    expect(resposta.headers.get('x-correlacao')).toBe('0f6f1c2a-9e4b-4c1d-8a77-5d2e9b3c1a10');
-    expect(resposta.headers.get('cache-control')).toBe('no-store');
-    expect(resposta.headers.get('content-type')).toBe('application/json');
-  });
-
-  test('correlação que não parece código não atravessa', async () => {
-    const { resposta } = await repassar(
-      operacao,
-      pedido(corpo),
-      () => new Response('{}', { status: 500, headers: { 'x-correlacao': '<script>' } }),
-    );
-    expect(resposta.headers.get('x-correlacao')).toBeNull();
-  });
-
-  test('API fora do ar vira 502 sem corpo, e nada vai para o registro', async () => {
-    const espioes = (['log', 'info', 'warn', 'error', 'debug'] as const).map((nivel) =>
-      vi.spyOn(console, nivel).mockImplementation(() => undefined),
-    );
-    try {
-      const resposta = await repassarDados(pedido(corpo), operacao, {
-        apiUrl,
-        origemPublica,
-        buscar: async () => {
-          throw new Error(`connect ECONNREFUSED ${apiUrl} cookie ${COOKIE}`);
-        },
-      });
-      expect(resposta.status).toBe(502);
-      expect(await resposta.text()).toBe('');
-      for (const espiao of espioes) expect(espiao).not.toHaveBeenCalled();
-    } finally {
-      for (const espiao of espioes) espiao.mockRestore();
-    }
-  });
-});
+        });
+        expect(resposta.status).toBe(502);
+        expect(await resposta.text()).toBe('');
+        for (const espiao of espioes) expect(espiao).not.toHaveBeenCalled();
+      } finally {
+        for (const espiao of espioes) espiao.mockRestore();
+      }
+    });
+  },
+);
 
 describe.each(NOMES.map((nome) => [nome, OPERACOES_DE_CLIENTE[nome], CORPO_VALIDO[nome]] as const))(
   '%s: o corpo é conferido antes de virar pedido à API',
@@ -311,7 +316,10 @@ describe.each(NOMES.map((nome) => [nome, OPERACOES_DE_CLIENTE[nome], CORPO_VALID
       ['multipart', 'multipart/form-data; boundary=x'],
       ['JSON disfarçado', 'application/jsonx'],
     ])('tipo de conteúdo %s é recusado com 415', async (_caso, tipo) => {
-      const { resposta, chamadas } = await repassar(operacao, pedido(corpo, { 'content-type': tipo }));
+      const { resposta, chamadas } = await repassar(
+        operacao,
+        pedido(corpo, { 'content-type': tipo }),
+      );
       expect(resposta.status).toBe(415);
       expect(chamadas).toEqual([]);
     });
@@ -385,7 +393,11 @@ describe('o identificador vira trecho de endereço: só UUID passa', () => {
 describe('forma dos campos', () => {
   test.each([
     ['criar', { nome: 1 }],
-    ['criar', { nome: 'a', leitura: 2 }],
+    ['criar', { nome: 'a', telefone: 2 }],
+    // ADR-0022: a leitura em kana saiu do cadastro. Campo que não existe é recusado aqui.
+    ['criar', { nome: 'a', leitura: 'ア' }],
+    ['editar', { id: ID, leitura: null }],
+    ['parecidos', { nome: 'a', leitura: 'ア' }],
     ['criar', { nome: 'a', observacao: {} }],
     ['criar', { nome: null }],
     ['editar', { id: ID, nome: null }],

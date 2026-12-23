@@ -31,16 +31,21 @@ export const dicionarioPt = {
   'sessao.terminando.um': 'Sua sessão termina em 1 minuto.',
   'sessao.terminando.varios': 'Sua sessão termina em {n} minutos.',
   'sessao.terminando.o-que-fazer':
-    'Grave o que estiver fazendo, ou entre de novo agora. O que estiver digitado continua na tela.',
-  'sessao.entrar-de-novo': 'Entrar de novo agora',
+    'Grave o que estiver fazendo antes disso. Depois será preciso entrar de novo, e o formulário vem limpo.',
   'sessao.encerrada': 'Sua sessão terminou. Entre de novo para continuar.',
+  // A sessão nova começa limpa: quem entra não herda o que o anterior digitou.
   'sessao.encerrada.com-rascunho':
-    'Sua sessão terminou. Entre de novo para continuar: o que você digitou está guardado e volta para a tela.',
+    'Sua sessão terminou. O que estava digitado aparece logo abaixo, para copiar: ao entrar de novo, o formulário vem limpo.',
+  'sessao.rascunho.titulo': 'O que estava digitado',
+
+  // Barra lateral do balcão (ADR-0023). Só entra o que tem tela.
+  'navegacao.rotulo': 'Navegação principal',
+  'navegacao.clientes': 'Clientes',
 
   // Lista de clientes (DOC-02 §6).
   'clientes.titulo': 'Clientes',
   'clientes.cadastrar': 'Cadastrar cliente',
-  'clientes.busca.rotulo': 'Procurar por nome, leitura ou telefone',
+  'clientes.busca.rotulo': 'Procurar por nome ou telefone',
   'clientes.busca.procurar': 'Procurar',
   'clientes.busca.ver-todos': 'Ver todos',
   'clientes.arquivados.incluir': 'Mostrar também os arquivados',
@@ -49,7 +54,7 @@ export const dicionarioPt = {
   'clientes.vazia.busca': 'Nenhum cliente encontrado nessa busca.',
   // RN-02-012: sem isto o balcão conclui que aqueles são todos os clientes da oficina.
   'clientes.cortada':
-    'Esta lista não mostra todos os clientes: há mais do que cabe aqui. Para achar os outros, procure pelo nome, pela leitura ou pelo telefone.',
+    'Esta lista não mostra todos os clientes: há mais do que cabe aqui. Para achar os outros, procure pelo nome ou pelo telefone.',
   'clientes.sem-telefone': 'Sem telefone',
   'clientes.veiculos.nenhum': 'Nenhum veículo',
   'clientes.veiculos.um': '1 veículo',
@@ -59,9 +64,6 @@ export const dicionarioPt = {
 
   // Ficha, cadastro e edição de cliente (DOC-02 §6).
   'cliente.nome': 'Nome',
-  'cliente.leitura': 'Leitura em kana',
-  'cliente.leitura.ajuda':
-    'Opcional. Só kana: hiragana ou katakana. É por ela que o nome japonês é procurado e ordenado.',
   'cliente.telefone': 'Telefone',
   'cliente.observacao': 'Observação',
   'cliente.veiculos': 'Veículos',
@@ -89,9 +91,6 @@ export const dicionarioPt = {
   'erro.cliente.nome-obrigatorio': 'Informe o nome do cliente.',
   'erro.cliente.nome-so-separador':
     'O nome precisa ter letras ou números. Só traço ou ponto não identifica ninguém.',
-  'erro.cliente.leitura-so-kana':
-    'A leitura aceita só kana (hiragana ou katakana). Kanji e letras do alfabeto vão no campo do nome.',
-  'erro.cliente.leitura-so-separador': 'A leitura precisa ter kana. Só traço ou ponto não é leitura.',
   'erro.cliente.telefone-so-separador': 'O telefone precisa ter números.',
   'erro.cliente.nao-encontrado': 'Cliente não encontrado. Volte para a lista e procure de novo.',
   'erro.dado-invalido':

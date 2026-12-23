@@ -11,15 +11,17 @@
  *   novo no próximo passo do relógio.
  * - O teto de 12 horas chega no meio do trabalho. A tela avisa ANTES, em texto, com os minutos; e
  *   quando a sessão cai — pelo teto, ou porque um pedido voltou 401 — a entrada aparece AQUI, no
- *   lugar da tela, sem sair da página: o que foi digitado continua na memória e volta para o
- *   formulário depois de entrar. Ir para a página de entrada apagaria o rascunho.
+ *   lugar da tela, sem sair da página, com o que estava digitado logo abaixo, como texto, para
+ *   copiar. Ir para a página de entrada apagaria o rascunho da vista.
+ * - SESSÃO NOVA COMEÇA LIMPA: aceita a entrada, o formulário, a ficha, a busca e a lista somem
+ *   (`estado-do-painel.ts`, item 2). Quem entra pode ser de outra oficina.
+ *
+ * ADR-0023: a tela é desenhada para o balcão, dentro da moldura com a barra lateral.
  *
  * [DEBITO: não existe botão de sair, porque não existe rota de sair na API, e a página não apaga
- *  cookie `HttpOnly`. Num celular que passa de mão em mão no balcão, quem pega o aparelho está
- *  dentro até o teto da sessão. Botão que só trocasse de tela fingiria que saiu — sessão-alvo: a
- *  de endurecimento da entrada, junto com a revogação (LACUNA-017), antes da ASS-1]
- * [DEBITO: o idioma da página (`lang`) e o título da aba continuam os de quem não entrou; só o
- *  texto das telas segue o idioma do usuário — sessão-alvo: a que trouxer o dicionário japonês]
+ *  cookie `HttpOnly`. Num aparelho que passa de mão em mão no balcão, quem o pega está dentro até
+ *  o teto da sessão. Botão que só trocasse de tela fingiria que saiu — sessão-alvo: a de
+ *  endurecimento da entrada, junto com a revogação (LACUNA-017), antes da ASS-1]
  */
 import {
   useCallback,
@@ -55,11 +57,14 @@ import { t, textosEm } from '../../i18n/textos';
 import { abrirSessao, type DependenciasDaSessao } from '../../sessao/ler-sessao';
 import { estadoDaSessao, precisaRenovar } from '../../sessao/vigia-da-sessao';
 import { FormularioDeEntrada } from '../entrar/formulario-de-entrada';
+import { MolduraDoBalcao } from '../moldura-do-balcao';
+import { TELA_DE_CLIENTES } from '../navegacao';
 import { AvisoDeSessao } from './aviso-de-sessao';
 import { BOTAO_PRINCIPAL, CARTAO, COLUNA, PAGINA } from './estilos';
 import { FichaDoCliente } from './ficha-do-cliente';
 import { FormularioDeCliente } from './formulario-de-cliente';
 import { ListaDeClientes } from './lista-de-clientes';
+import { RascunhoGuardado } from './rascunho-guardado';
 
 /** De quanto em quanto tempo a tela olha o relógio da sessão. */
 const PASSO_DO_RELOGIO_MS = 15_000;
@@ -95,7 +100,8 @@ export function PainelDeClientes(): ReactElement {
       // parar de oferecer o que o usuário não pode mais fazer.
       if (ehRecusaDePermissao(falha)) {
         void abrirSessao(dependencias).then((aberta) => {
-          if (aberta.situacao === 'ABERTA') despachar({ tipo: 'SESSAO_ABERTA', sessao: aberta.sessao });
+          if (aberta.situacao === 'ABERTA')
+            despachar({ tipo: 'SESSAO_ABERTA', sessao: aberta.sessao });
           if (aberta.situacao === 'ENCERRADA') despachar({ tipo: 'SESSAO_ENCERRADA' });
         });
       }
@@ -217,14 +223,14 @@ export function PainelDeClientes(): ReactElement {
   /** RN-02-011: confere quem já existe com o que está digitado. Aviso; nunca impede gravar. */
   function aoSairDoCampo(): void {
     if (atual.current.visao.tipo !== 'CADASTRO') return;
-    const { nome, leitura, telefone } = atual.current.rascunho;
+    const { nome, telefone } = atual.current.rascunho;
     pedidoDeParecidos.current += 1;
     const pedido = pedidoDeParecidos.current;
-    if (nome === '' && leitura === '' && telefone === '') {
+    if (nome === '' && telefone === '') {
       despachar({ tipo: 'PARECIDOS_CHEGARAM', clientes: [], cortada: false });
       return;
     }
-    void clientesParecidos({ nome, leitura, telefone }, dependencias).then((resultado) => {
+    void clientesParecidos({ nome, telefone }, dependencias).then((resultado) => {
       if (pedido !== pedidoDeParecidos.current) return;
       if (resultado.situacao === 'OK') {
         despachar({
@@ -262,7 +268,10 @@ export function PainelDeClientes(): ReactElement {
     void gravacao.then(receberFicha);
   }
 
-  /** A entrada foi aceita no meio do trabalho: lê a sessão e volta ao que estava na tela. */
+  /**
+   * A entrada foi aceita depois de a sessão cair: é SESSÃO NOVA. O estado volta ao início — sem
+   * rascunho, sem ficha, sem busca — e a lista é pedida para quem entrou.
+   */
   function aoEntrarDeNovo(): void {
     definirReabrindo(true);
     void abrirSessao(dependencias)
@@ -270,27 +279,17 @@ export function PainelDeClientes(): ReactElement {
         if (aberta.situacao !== 'ABERTA') return;
         definirAgora(dependencias.agora());
         despachar({ tipo: 'SESSAO_ABERTA', sessao: aberta.sessao });
-        // A ficha que estava aberta é lida de novo: quem entrou pode ser de outra oficina, e a
-        // ficha de um cliente que ele não alcança não fica na tela.
-        const { visao } = atual.current;
-        if (visao.tipo !== 'FICHA') return;
-        void abrirCliente(visao.ficha.id, dependencias).then((resultado) => {
-          if (resultado.situacao === 'OK') {
-            despachar({ tipo: 'FICHA_ABERTA', ficha: resultado.ficha });
-          } else {
-            despachar({ tipo: 'VOLTOU' });
-            if (resultado.situacao === 'SESSAO_ENCERRADA') despachar({ tipo: 'SESSAO_ENCERRADA' });
-          }
-        });
       })
       .finally(() => definirReabrindo(false));
   }
 
   if (estado.fase === 'ENCERRADA' && !reabrindo) {
     // Sem sessão não há idioma de usuário: a entrada fala o idioma de quem ainda não entrou.
+    const comRascunho = temRascunho(estado);
     return (
       <FormularioDeEntrada
-        aviso={t(temRascunho(estado) ? 'sessao.encerrada.com-rascunho' : 'sessao.encerrada')}
+        aviso={t(comRascunho ? 'sessao.encerrada.com-rascunho' : 'sessao.encerrada')}
+        abaixo={comRascunho ? <RascunhoGuardado textos={t} rascunho={estado.rascunho} /> : null}
         aoEntrar={aoEntrarDeNovo}
       />
     );
@@ -330,68 +329,62 @@ export function PainelDeClientes(): ReactElement {
   const prazo = agora === null ? null : estadoDaSessao(sessao, agora);
   const { visao } = estado;
   return (
-    <main className={PAGINA}>
-      <div className={`${COLUNA} space-y-6`}>
-        {prazo !== null && prazo.tipo === 'TERMINANDO' ? (
-          <AvisoDeSessao
-            textos={textos}
-            minutos={prazo.minutos}
-            aoEntrarDeNovo={() => despachar({ tipo: 'SESSAO_ENCERRADA' })}
-          />
-        ) : null}
-        {visao.tipo === 'LISTA' ? (
-          <ListaDeClientes
-            textos={textos}
-            papel={sessao.papel}
-            clientes={estado.lista === null ? null : estado.lista.clientes}
-            cortada={estado.lista !== null && estado.lista.cortada}
-            busca={estado.busca}
-            buscaAplicada={estado.buscaAplicada}
-            incluirArquivados={estado.incluirArquivados}
-            falha={estado.falha}
-            aoMudarBusca={(texto) => despachar({ tipo: 'BUSCA_DIGITADA', texto })}
-            aoProcurar={aoProcurar}
-            aoVerTodos={aoVerTodos}
-            aoMudarArquivados={(incluir) =>
-              despachar({
-                tipo: 'LISTA_PEDIDA',
-                busca: estado.buscaAplicada,
-                incluirArquivados: incluir,
-              })
-            }
-            aoAbrir={aoAbrir}
-            aoCadastrar={() => despachar({ tipo: 'CADASTRO_ABERTO' })}
-          />
-        ) : null}
-        {visao.tipo === 'FICHA' ? (
-          <FichaDoCliente
-            textos={textos}
-            papel={sessao.papel}
-            ficha={visao.ficha}
-            ocupada={estado.ocupada}
-            falha={estado.falha}
-            aoEditar={() => despachar({ tipo: 'EDICAO_ABERTA' })}
-            aoArquivar={() => aoMudarArquivado(true)}
-            aoDesarquivar={() => aoMudarArquivado(false)}
-            aoVoltar={() => despachar({ tipo: 'VOLTOU' })}
-          />
-        ) : null}
-        {visao.tipo === 'CADASTRO' || visao.tipo === 'EDICAO' ? (
-          <FormularioDeCliente
-            textos={textos}
-            modo={visao.tipo}
-            rascunho={estado.rascunho}
-            arquivado={visao.tipo === 'EDICAO' && visao.ficha.arquivado}
-            parecidos={estado.parecidos}
-            falha={estado.falha}
-            enviando={estado.ocupada}
-            aoMudar={(campo, valor) => despachar({ tipo: 'CAMPO_DIGITADO', campo, valor })}
-            aoSairDoCampo={aoSairDoCampo}
-            aoEnviar={aoEnviar}
-            aoCancelar={() => despachar({ tipo: 'VOLTOU' })}
-          />
-        ) : null}
-      </div>
-    </main>
+    <MolduraDoBalcao textos={textos} atual={TELA_DE_CLIENTES}>
+      {prazo !== null && prazo.tipo === 'TERMINANDO' ? (
+        <AvisoDeSessao textos={textos} minutos={prazo.minutos} />
+      ) : null}
+      {visao.tipo === 'LISTA' ? (
+        <ListaDeClientes
+          textos={textos}
+          papel={sessao.papel}
+          clientes={estado.lista === null ? null : estado.lista.clientes}
+          cortada={estado.lista !== null && estado.lista.cortada}
+          busca={estado.busca}
+          buscaAplicada={estado.buscaAplicada}
+          incluirArquivados={estado.incluirArquivados}
+          falha={estado.falha}
+          aoMudarBusca={(texto) => despachar({ tipo: 'BUSCA_DIGITADA', texto })}
+          aoProcurar={aoProcurar}
+          aoVerTodos={aoVerTodos}
+          aoMudarArquivados={(incluir) =>
+            despachar({
+              tipo: 'LISTA_PEDIDA',
+              busca: estado.buscaAplicada,
+              incluirArquivados: incluir,
+            })
+          }
+          aoAbrir={aoAbrir}
+          aoCadastrar={() => despachar({ tipo: 'CADASTRO_ABERTO' })}
+        />
+      ) : null}
+      {visao.tipo === 'FICHA' ? (
+        <FichaDoCliente
+          textos={textos}
+          papel={sessao.papel}
+          ficha={visao.ficha}
+          ocupada={estado.ocupada}
+          falha={estado.falha}
+          aoEditar={() => despachar({ tipo: 'EDICAO_ABERTA' })}
+          aoArquivar={() => aoMudarArquivado(true)}
+          aoDesarquivar={() => aoMudarArquivado(false)}
+          aoVoltar={() => despachar({ tipo: 'VOLTOU' })}
+        />
+      ) : null}
+      {visao.tipo === 'CADASTRO' || visao.tipo === 'EDICAO' ? (
+        <FormularioDeCliente
+          textos={textos}
+          modo={visao.tipo}
+          rascunho={estado.rascunho}
+          arquivado={visao.tipo === 'EDICAO' && visao.ficha.arquivado}
+          parecidos={estado.parecidos}
+          falha={estado.falha}
+          enviando={estado.ocupada}
+          aoMudar={(campo, valor) => despachar({ tipo: 'CAMPO_DIGITADO', campo, valor })}
+          aoSairDoCampo={aoSairDoCampo}
+          aoEnviar={aoEnviar}
+          aoCancelar={() => despachar({ tipo: 'VOLTOU' })}
+        />
+      ) : null}
+    </MolduraDoBalcao>
   );
 }

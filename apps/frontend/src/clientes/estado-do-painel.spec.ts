@@ -25,7 +25,6 @@ const doMecanico: SessaoDaTela = { ...doDono, papel: 'mecanico' };
 const cliente: Cliente = {
   id: '0c000000-0000-4000-8000-00000000000c',
   nome: '山田太郎',
-  leitura: 'ヤマダタロウ',
   telefone: '090-1234-5678',
   veiculos: 1,
   arquivado: false,
@@ -54,7 +53,7 @@ const cadastroPelaMetade = (): EstadoDoPainel =>
     aberto(),
   );
 
-describe('a sessão cai no meio do trabalho, e o que foi digitado fica (ADR-0021)', () => {
+describe('a sessão cai no meio do trabalho (ADR-0021): o digitado fica à vista, e some com a sessão nova', () => {
   test('sessão encerrada no meio do cadastro: a tela pede entrada, e o rascunho continua inteiro', () => {
     const antes = cadastroPelaMetade();
     const depois = reduzir(antes, { tipo: 'SESSAO_ENCERRADA' });
@@ -63,26 +62,28 @@ describe('a sessão cai no meio do trabalho, e o que foi digitado fica (ADR-0021
     expect(depois.visao).toEqual({ tipo: 'CADASTRO' });
     expect(depois.rascunho).toEqual({
       nome: 'Gustavo Silva',
-      leitura: '',
       telefone: '090-1234-5678',
       observacao: 'Carro chega amanhã cedo',
     });
     expect(temRascunho(depois)).toBe(true);
   });
 
-  test('entrando de novo, a tela volta ao MESMO formulário, com tudo o que estava digitado', () => {
-    const antes = cadastroPelaMetade();
+  test('SESSÃO NOVA na aba: o rascunho SOME — quem entra não herda o que o anterior digitou', () => {
     const depois = aplicar(
       [{ tipo: 'SESSAO_ENCERRADA' }, { tipo: 'SESSAO_ABERTA', sessao: doDono }],
-      antes,
+      cadastroPelaMetade(),
     );
     expect(depois.fase).toBe('ABERTA');
-    expect(depois.visao).toEqual(antes.visao);
-    expect(depois.rascunho).toEqual(antes.rascunho);
-    expect(depois.parecidos).toEqual(antes.parecidos);
+    expect(depois.rascunho).toEqual(RASCUNHO_VAZIO);
+    expect(depois.visao).toEqual({ tipo: 'LISTA' });
+    expect(depois.parecidos).toEqual({ clientes: [], cortada: false });
+    expect(temRascunho(depois)).toBe(false);
+    // Nada do que o anterior deixou sobra em lugar nenhum do estado.
+    expect(depois).toEqual({ ...ESTADO_INICIAL, fase: 'ABERTA', sessao: doDono });
+    expect(JSON.stringify(depois)).not.toMatch(/Gustavo|090-1234|amanhã/);
   });
 
-  test('o mesmo vale no meio de uma edição: a ficha em edição e o rascunho ficam', () => {
+  test('o mesmo no meio de uma edição: a ficha do cliente e o rascunho somem com a sessão nova', () => {
     const editando = aplicar(
       [
         { tipo: 'FICHA_CHEGOU', ficha },
@@ -91,16 +92,35 @@ describe('a sessão cai no meio do trabalho, e o que foi digitado fica (ADR-0021
       ],
       aberto(),
     );
-    const depois = aplicar(
-      [{ tipo: 'SESSAO_ENCERRADA' }, { tipo: 'SESSAO_ABERTA', sessao: doMecanico }],
-      editando,
-    );
-    expect(depois.visao).toEqual({ tipo: 'EDICAO', ficha });
-    expect(depois.rascunho.telefone).toBe('080-9999-0000');
-    expect(depois.rascunho.nome).toBe('山田太郎');
+    const encerrada = reduzir(editando, { tipo: 'SESSAO_ENCERRADA' });
+    expect(encerrada.rascunho.telefone).toBe('080-9999-0000');
+    const depois = reduzir(encerrada, { tipo: 'SESSAO_ABERTA', sessao: doMecanico });
+    expect(depois).toEqual({ ...ESTADO_INICIAL, fase: 'ABERTA', sessao: doMecanico });
   });
 
-  test('sessão encerrada durante a gravação: o envio para de girar e nada do rascunho se perde', () => {
+  test('ficha aberta, busca digitada e falha na tela também somem com a sessão nova', () => {
+    const comTudo = aplicar(
+      [
+        { tipo: 'BUSCA_DIGITADA', texto: 'yamada' },
+        { tipo: 'LISTA_PEDIDA', busca: 'yamada', incluirArquivados: true },
+        { tipo: 'FICHA_ABERTA', ficha },
+        { tipo: 'FALHOU', falha: { chave: 'erro.indisponivel', correlacao: 'abc-12345' } },
+        { tipo: 'SESSAO_ENCERRADA' },
+        { tipo: 'SESSAO_ABERTA', sessao: doDono },
+      ],
+      aberto(),
+    );
+    expect(comTudo).toEqual({ ...ESTADO_INICIAL, fase: 'ABERTA', sessao: doDono });
+  });
+
+  test('reler a sessão com ela ABERTA — o papel mudou — não é sessão nova: o rascunho fica', () => {
+    const antes = cadastroPelaMetade();
+    const depois = reduzir(antes, { tipo: 'SESSAO_ABERTA', sessao: doMecanico });
+    expect(depois.rascunho).toEqual(antes.rascunho);
+    expect(depois.visao).toEqual({ tipo: 'CADASTRO' });
+  });
+
+  test('sessão encerrada durante a gravação: o envio para de girar e o rascunho continua à vista', () => {
     const gravando = reduzir(cadastroPelaMetade(), { tipo: 'OCUPOU' });
     expect(gravando.ocupada).toBe(true);
     const depois = reduzir(gravando, { tipo: 'SESSAO_ENCERRADA' });
@@ -108,7 +128,7 @@ describe('a sessão cai no meio do trabalho, e o que foi digitado fica (ADR-0021
     expect(depois.rascunho.nome).toBe('Gustavo Silva');
   });
 
-  test('a lista some com a sessão: quem entrar depois recebe a lista da sua oficina, pedida de novo', () => {
+  test('a lista some já quando a sessão cai', () => {
     const depois = reduzir(aberto(), { tipo: 'SESSAO_ENCERRADA' });
     expect(depois.lista).toBeNull();
   });
@@ -119,23 +139,20 @@ describe('a sessão cai no meio do trabalho, e o que foi digitado fica (ADR-0021
     expect(depois).toEqual({ ...antes, sessao: { ...doDono, expiraEm: T0 + 1_800_000 } });
   });
 
-  test('sem nada digitado não há rascunho a guardar', () => {
+  test('sem nada digitado não há rascunho a mostrar', () => {
     expect(temRascunho(aberto())).toBe(false);
     expect(temRascunho(reduzir(aberto(), { tipo: 'CADASTRO_ABERTO' }))).toBe(false);
     expect(
       temRascunho(
         aplicar(
-          [
-            { tipo: 'CADASTRO_ABERTO' },
-            { tipo: 'CAMPO_DIGITADO', campo: 'nome', valor: ' ' },
-          ],
+          [{ tipo: 'CADASTRO_ABERTO' }, { tipo: 'CAMPO_DIGITADO', campo: 'nome', valor: ' ' }],
           aberto(),
         ),
       ),
     ).toBe(true);
   });
 
-  test('falha ao gravar também não apaga o rascunho', () => {
+  test('falha ao gravar não apaga o rascunho', () => {
     const depois = aplicar(
       [{ tipo: 'OCUPOU' }, { tipo: 'FALHOU', falha: { chave: 'erro.indisponivel' } }],
       cadastroPelaMetade(),
@@ -197,7 +214,11 @@ describe('arquivados: o estado do mecânico nunca pede (RN-02-013 [INVIOLÁVEL])
   });
 
   test('sem sessão ninguém marca', () => {
-    const depois = reduzir(ESTADO_INICIAL, { tipo: 'LISTA_PEDIDA', busca: '', incluirArquivados: true });
+    const depois = reduzir(ESTADO_INICIAL, {
+      tipo: 'LISTA_PEDIDA',
+      busca: '',
+      incluirArquivados: true,
+    });
     expect(depois.incluirArquivados).toBe(false);
   });
 });
@@ -217,14 +238,14 @@ describe('navegação', () => {
   test('a lista guarda a notícia de corte e a busca aplicada', () => {
     const depois = aplicar(
       [
-        { tipo: 'BUSCA_DIGITADA', texto: 'やまだ' },
-        { tipo: 'LISTA_PEDIDA', busca: 'やまだ', incluirArquivados: false },
+        { tipo: 'BUSCA_DIGITADA', texto: 'silva' },
+        { tipo: 'LISTA_PEDIDA', busca: 'silva', incluirArquivados: false },
         { tipo: 'LISTA_CHEGOU', clientes: [cliente], cortada: true },
       ],
       aberto(),
     );
-    expect(depois.busca).toBe('やまだ');
-    expect(depois.buscaAplicada).toBe('やまだ');
+    expect(depois.busca).toBe('silva');
+    expect(depois.buscaAplicada).toBe('silva');
     expect(depois.lista).toEqual({ clientes: [cliente], cortada: true });
   });
 
@@ -248,14 +269,10 @@ describe('navegação', () => {
   });
 
   test('editar parte dos dados gravados, com vazio onde não há valor', () => {
-    const depois = aplicar(
-      [{ tipo: 'FICHA_CHEGOU', ficha }, { tipo: 'EDICAO_ABERTA' }],
-      aberto(),
-    );
+    const depois = aplicar([{ tipo: 'FICHA_CHEGOU', ficha }, { tipo: 'EDICAO_ABERTA' }], aberto());
     expect(depois.visao).toEqual({ tipo: 'EDICAO', ficha });
     expect(depois.rascunho).toEqual({
       nome: '山田太郎',
-      leitura: 'ヤマダタロウ',
       telefone: '090-1234-5678',
       observacao: '',
     });
@@ -293,13 +310,13 @@ describe('navegação', () => {
   test('digitar no campo culpado tira a mensagem dele; digitar em outro, não', () => {
     const comErro = reduzir(cadastroPelaMetade(), {
       tipo: 'FALHOU',
-      falha: { chave: chaveDoCodigo('CLI_LEITURA_SO_KANA'), campo: 'leitura' },
+      falha: { chave: chaveDoCodigo('CLI_TELEFONE_SO_SEPARADOR'), campo: 'telefone' },
     });
     expect(
       reduzir(comErro, { tipo: 'CAMPO_DIGITADO', campo: 'nome', valor: 'a' }).falha,
     ).not.toBeNull();
     expect(
-      reduzir(comErro, { tipo: 'CAMPO_DIGITADO', campo: 'leitura', valor: 'ヤ' }).falha,
+      reduzir(comErro, { tipo: 'CAMPO_DIGITADO', campo: 'telefone', valor: '090' }).falha,
     ).toBeNull();
   });
 
@@ -314,9 +331,11 @@ describe('navegação', () => {
 
 describe('falha de um pedido vira o que a tela mostra', () => {
   test('recusa com código conhecido: a chave do texto do código, e o campo', () => {
-    expect(falhaDe({ situacao: 'RECUSADO', codigo: 'CLI_LEITURA_SO_KANA', campo: 'leitura' })).toEqual({
-      chave: chaveDoCodigo('CLI_LEITURA_SO_KANA'),
-      campo: 'leitura',
+    expect(
+      falhaDe({ situacao: 'RECUSADO', codigo: 'CLI_NOME_OBRIGATORIO', campo: 'nome' }),
+    ).toEqual({
+      chave: chaveDoCodigo('CLI_NOME_OBRIGATORIO'),
+      campo: 'nome',
     });
   });
 
@@ -337,7 +356,9 @@ describe('falha de um pedido vira o que a tela mostra', () => {
   test('só a recusa por permissão manda reler o papel', () => {
     expect(ehRecusaDePermissao({ situacao: 'RECUSADO', codigo: 'SEG_SEM_PERMISSAO' })).toBe(true);
     expect(ehRecusaDePermissao({ situacao: 'RECUSADO', codigo: 'API_SEM_PERMISSAO' })).toBe(true);
-    expect(ehRecusaDePermissao({ situacao: 'RECUSADO', codigo: 'CLI_NOME_OBRIGATORIO' })).toBe(false);
+    expect(ehRecusaDePermissao({ situacao: 'RECUSADO', codigo: 'CLI_NOME_OBRIGATORIO' })).toBe(
+      false,
+    );
     expect(ehRecusaDePermissao({ situacao: 'INDISPONIVEL' })).toBe(false);
     expect(ehRecusaDePermissao({ situacao: 'SESSAO_ENCERRADA' })).toBe(false);
   });

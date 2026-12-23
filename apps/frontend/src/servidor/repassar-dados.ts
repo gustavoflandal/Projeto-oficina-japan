@@ -22,7 +22,7 @@
  * GET: nome e telefone em endereço ficam em registro de proxy (DOC-02 §6, LACUNA-001), e o
  * identificador interno não aparece na barra de endereço (RG-010).
  * [DEBITO: no trecho deste servidor até a API, a busca da lista vai em `?busca=`, que é o
- *  contrato da rota `GET /clientes`. O termo é nome, leitura ou telefone de cliente, o mesmo tipo
+ *  contrato da rota `GET /clientes`. O termo é nome ou telefone de cliente, o mesmo tipo
  *  de dado que o DOC-02 §6 tirou do endereço no aviso de duplicata. Mudar pede decisão e mexe na
  *  API — sessão-alvo: a que fechar a LACUNA-001]
  *
@@ -58,8 +58,8 @@ export type Operacao =
   | { readonly leCorpo: true; readonly montar: (corpo: unknown) => PedidoParaApi | null };
 
 /**
- * Em bytes. O maior corpo legítimo é o cadastro: observação de 2 000 caracteres, nome e leitura
- * de 200 e telefone de 50, a até 3 bytes por unidade e com escape de JSON. Cabe com folga.
+ * Em bytes. O maior corpo legítimo é o cadastro: observação de 2 000 caracteres, nome de
+ * 200 e telefone de 50, a até 3 bytes por unidade e com escape de JSON. Cabe com folga.
  */
 export const TETO_DO_CORPO_DE_DADO = 16_384;
 

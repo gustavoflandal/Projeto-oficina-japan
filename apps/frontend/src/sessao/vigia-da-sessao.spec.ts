@@ -40,17 +40,22 @@ describe('a tela avisa ANTES de a sessão acabar (ADR-0021, teto de 12 horas)', 
     [61_000, 2],
     [60_000, 1],
     [1, 1],
-  ])('faltando %i ms diz %i minuto(s): inteiro, arredondado para cima, nunca zero', (falta, minutos) => {
-    const fim = sessao.terminaEm;
-    expect(estadoDaSessao({ expiraEm: fim, terminaEm: fim }, fim - falta)).toStrictEqual({
-      tipo: 'TERMINANDO',
-      minutos,
-    });
-  });
+  ])(
+    'faltando %i ms diz %i minuto(s): inteiro, arredondado para cima, nunca zero',
+    (falta, minutos) => {
+      const fim = sessao.terminaEm;
+      expect(estadoDaSessao({ expiraEm: fim, terminaEm: fim }, fim - falta)).toStrictEqual({
+        tipo: 'TERMINANDO',
+        minutos,
+      });
+    },
+  );
 
   test('no instante do teto, e depois dele, a sessão está encerrada', () => {
     const fim = sessao.terminaEm;
-    expect(estadoDaSessao({ expiraEm: fim, terminaEm: fim }, fim)).toStrictEqual({ tipo: 'ENCERRADA' });
+    expect(estadoDaSessao({ expiraEm: fim, terminaEm: fim }, fim)).toStrictEqual({
+      tipo: 'ENCERRADA',
+    });
     expect(estadoDaSessao({ expiraEm: fim, terminaEm: fim }, fim + 1)).toStrictEqual({
       tipo: 'ENCERRADA',
     });
@@ -61,10 +66,13 @@ describe('a tela avisa ANTES de a sessão acabar (ADR-0021, teto de 12 horas)', 
     expect(estadoDaSessao(sessao, sessao.expiraEm - 1)).toStrictEqual({ tipo: 'VIGENTE' });
   });
 
-  test.each([Number.NaN, 1.5, Number.POSITIVE_INFINITY])('instante inválido (%s) lança', (agora) => {
-    expect(() => estadoDaSessao(sessao, agora)).toThrow();
-    expect(() => precisaRenovar(sessao, agora)).toThrow();
-  });
+  test.each([Number.NaN, 1.5, Number.POSITIVE_INFINITY])(
+    'instante inválido (%s) lança',
+    (agora) => {
+      expect(() => estadoDaSessao(sessao, agora)).toThrow();
+      expect(() => precisaRenovar(sessao, agora)).toThrow();
+    },
+  );
 });
 
 describe('quando pedir renovação', () => {

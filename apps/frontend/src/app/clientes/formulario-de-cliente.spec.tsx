@@ -8,7 +8,7 @@ import { t } from '../../i18n/textos';
 import { botoes, gustavo, semApagar, semInternos, textoVisivel, yamada } from './apoio-de-teste';
 import { FormularioDeCliente, LIMITES_DOS_CAMPOS } from './formulario-de-cliente';
 
-const VAZIO: Rascunho = { nome: '', leitura: '', telefone: '', observacao: '' };
+const VAZIO: Rascunho = { nome: '', telefone: '', observacao: '' };
 
 interface Opcoes {
   readonly modo?: 'CADASTRO' | 'EDICAO';
@@ -42,30 +42,32 @@ const campo = (html: string, id: string): string =>
   new RegExp(`<(?:input|textarea)[^>]* id="${id}"[^>]*>`).exec(html)?.[0] ?? '';
 
 describe('cadastro e edição de cliente (DOC-02 §6)', () => {
-  test('tem nome, leitura, telefone e observação — e só eles', () => {
+  test('tem nome, telefone e observação — e só eles (ADR-0022)', () => {
     const html = desenhar();
-    const ids = [...html.matchAll(/<(?:input|textarea|select)[^>]* id="([^"]+)"/g)].map((a) => a[1]);
-    expect(ids).toEqual(['nome', 'leitura', 'telefone', 'observacao']);
+    const ids = [...html.matchAll(/<(?:input|textarea|select)[^>]* id="([^"]+)"/g)].map(
+      (a) => a[1],
+    );
+    expect(ids).toEqual(['nome', 'telefone', 'observacao']);
+    expect(textoVisivel(html)).not.toMatch(/leitura|kana/i);
     // Não aparece: endereço, situação de crédito, campo de idioma.
     expect(html).not.toMatch(/<select/);
     expect(textoVisivel(html)).not.toMatch(/endereço|crédito|idioma/i);
-    for (const chave of ['cliente.nome', 'cliente.leitura', 'cliente.telefone', 'cliente.observacao'] as const) {
+    for (const chave of ['cliente.nome', 'cliente.telefone', 'cliente.observacao'] as const) {
       expect(textoVisivel(html)).toContain(dicionarioPt[chave]);
     }
   });
 
   test('todo campo tem rótulo ligado a ele', () => {
     const html = desenhar();
-    for (const id of ['nome', 'leitura', 'telefone', 'observacao']) {
+    for (const id of ['nome', 'telefone', 'observacao']) {
       expect(html).toMatch(new RegExp(`<label[^>]*for="${id}"`));
     }
   });
 
   test('os campos limitam o tamanho: a API recusa o excesso sem dizer qual campo', () => {
     const html = desenhar();
-    expect(LIMITES_DOS_CAMPOS).toEqual({ nome: 200, leitura: 200, telefone: 50, observacao: 2000 });
+    expect(LIMITES_DOS_CAMPOS).toEqual({ nome: 200, telefone: 50, observacao: 2000 });
     expect(campo(html, 'nome')).toContain('maxLength="200"');
-    expect(campo(html, 'leitura')).toContain('maxLength="200"');
     expect(campo(html, 'telefone')).toContain('maxLength="50"');
     expect(campo(html, 'observacao')).toContain('maxLength="2000"');
   });
@@ -87,17 +89,11 @@ describe('cadastro e edição de cliente (DOC-02 §6)', () => {
 
   test('mostra o que foi digitado, cada valor no seu campo', () => {
     const html = desenhar({
-      rascunho: { nome: '山田太郎', leitura: 'ヤマダタロウ', telefone: '090-1234-5678', observacao: 'linha 1\nlinha 2' },
+      rascunho: { nome: '山田太郎', telefone: '090-1234-5678', observacao: 'linha 1\nlinha 2' },
     });
     expect(campo(html, 'nome')).toContain('value="山田太郎"');
-    expect(campo(html, 'leitura')).toContain('value="ヤマダタロウ"');
     expect(campo(html, 'telefone')).toContain('value="090-1234-5678"');
     expect(html).toMatch(/<textarea[^>]* id="observacao"[^>]*>linha 1\nlinha 2<\/textarea>/);
-  });
-
-  test('a leitura explica, antes de qualquer erro, que aceita só kana', () => {
-    expect(textoVisivel(desenhar())).toContain(dicionarioPt['cliente.leitura.ajuda']);
-    expect(dicionarioPt['cliente.leitura.ajuda']).toMatch(/kana/);
   });
 
   test('cadastro e edição têm títulos diferentes, e os dois gravam e cancelam', () => {
@@ -106,15 +102,21 @@ describe('cadastro e edição de cliente (DOC-02 §6)', () => {
     expect(textoVisivel(cadastro)).toContain(dicionarioPt['cliente.cadastro.titulo']);
     expect(textoVisivel(edicao)).toContain(dicionarioPt['cliente.edicao.titulo']);
     for (const html of [cadastro, edicao]) {
-      expect(botoes(html)).toEqual([dicionarioPt['cliente.gravar'], dicionarioPt['cliente.cancelar']]);
+      expect(botoes(html)).toEqual([
+        dicionarioPt['cliente.gravar'],
+        dicionarioPt['cliente.cancelar'],
+      ]);
     }
   });
 
-  test.each(['CADASTRO', 'EDICAO'] as const)('%s: não existe botão nem texto de apagar (RN-02-007)', (modo) => {
-    const html = desenhar({ modo, parecidos: [yamada], arquivado: modo === 'EDICAO' });
-    expect(() => semApagar(html)).not.toThrow();
-    expect(() => semInternos(html)).not.toThrow();
-  });
+  test.each(['CADASTRO', 'EDICAO'] as const)(
+    '%s: não existe botão nem texto de apagar (RN-02-007)',
+    (modo) => {
+      const html = desenhar({ modo, parecidos: [yamada], arquivado: modo === 'EDICAO' });
+      expect(() => semApagar(html)).not.toThrow();
+      expect(() => semInternos(html)).not.toThrow();
+    },
+  );
 
   test('gravando: o botão fica desabilitado e diz que está gravando', () => {
     const html = desenhar({ enviando: true });
@@ -141,11 +143,10 @@ describe('aviso de duplicata (RN-02-011): texto, e não bloqueio', () => {
 
   test('com parecidos: o aviso aparece COMO TEXTO, com quem já existe', () => {
     const html = desenhar({ parecidos: [yamada, gustavo] });
-    const aviso = /<div role="status"[^>]*>(.*?)<\/div>/s.exec(html)?.[1] ?? '';
+    const aviso = /<section role="status"[^>]*>(.*?)<\/section>/s.exec(html)?.[1] ?? '';
     const texto = textoVisivel(aviso);
     expect(texto).toContain(dicionarioPt['cliente.parecidos.titulo']);
     expect(texto).toContain('山田太郎');
-    expect(texto).toContain('ヤマダタロウ');
     expect(texto).toContain('090-1234-5678');
     expect(texto).toContain('Gustavo Silva');
     expect(texto).toContain(dicionarioPt['cliente.parecidos.pode-gravar']);
@@ -184,8 +185,6 @@ describe('recusa da API vira texto, no campo certo', () => {
   test.each([
     ['CLI_NOME_OBRIGATORIO', 'nome'],
     ['CLI_NOME_SO_SEPARADOR', 'nome'],
-    ['CLI_LEITURA_SO_KANA', 'leitura'],
-    ['CLI_LEITURA_SO_SEPARADOR', 'leitura'],
     ['CLI_TELEFONE_SO_SEPARADOR', 'telefone'],
   ] as const)('%s: a mensagem aparece em texto, ligada ao campo %s', (codigo, culpado) => {
     const chave = chaveDoCodigo(codigo);
@@ -198,7 +197,7 @@ describe('recusa da API vira texto, no campo certo', () => {
     expect(descricao).toContain(`erro-${culpado}`);
     expect(html).toMatch(new RegExp(`<p[^>]*id="erro-${culpado}"[^>]*role="alert"`));
     // Só o campo culpado é marcado.
-    for (const outro of ['nome', 'leitura', 'telefone', 'observacao'].filter((c) => c !== culpado)) {
+    for (const outro of ['nome', 'telefone', 'observacao'].filter((c) => c !== culpado)) {
       expect(campo(html, outro)).not.toContain('aria-invalid="true"');
     }
   });

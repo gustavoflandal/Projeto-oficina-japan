@@ -6,7 +6,14 @@ import { chaveDoCodigo } from '../../clientes/texto-do-codigo';
 import { dicionarioPt } from '../../i18n/dicionario-pt';
 import { t } from '../../i18n/textos';
 import type { Papel } from '../../sessao/ler-sessao';
-import { botoes, fichaDaYamada, ID_DA_YAMADA, semApagar, semInternos, textoVisivel } from './apoio-de-teste';
+import {
+  botoes,
+  fichaDaYamada,
+  ID_DA_YAMADA,
+  semApagar,
+  semInternos,
+  textoVisivel,
+} from './apoio-de-teste';
 import { FichaDoCliente } from './ficha-do-cliente';
 
 function desenhar(
@@ -37,17 +44,17 @@ const DESARQUIVAR = dicionarioPt['cliente.desarquivar'];
 describe('ficha do cliente (DOC-02 §6)', () => {
   test('mostra os dados do cliente e quantos veículos ele tem', () => {
     const texto = textoVisivel(desenhar('dono'));
-    for (const trecho of ['山田太郎', 'ヤマダタロウ', '090-1234-5678', 'Prefere ligação à tarde', '2 veículos']) {
+    for (const trecho of ['山田太郎', '090-1234-5678', 'Prefere ligação à tarde', '2 veículos']) {
       expect(texto).toContain(trecho);
     }
   });
 
   test('campo sem valor diz que não foi informado, em vez de sumir ou mostrar "null"', () => {
     const texto = textoVisivel(
-      desenhar('dono', { ...fichaDaYamada, leitura: null, telefone: null, observacao: null }),
+      desenhar('dono', { ...fichaDaYamada, telefone: null, observacao: null }),
     );
     expect(texto).not.toMatch(/null|undefined/);
-    expect(texto.split(dicionarioPt['cliente.sem-valor']).length - 1).toBe(3);
+    expect(texto.split(dicionarioPt['cliente.sem-valor']).length - 1).toBe(2);
   });
 
   test.each(PAPEIS)('papel %s: sem identificador interno, chave ou código (RG-010)', (papel) => {
@@ -58,10 +65,19 @@ describe('ficha do cliente (DOC-02 §6)', () => {
     }
   });
 
-  test.each(PAPEIS)('papel %s: não existe botão de apagar, arquivada ou não (RN-02-007)', (papel) => {
-    for (const ficha of [fichaDaYamada, arquivada]) {
-      expect(() => semApagar(desenhar(papel, ficha))).not.toThrow();
-    }
+  test.each(PAPEIS)(
+    'papel %s: não existe botão de apagar, arquivada ou não (RN-02-007)',
+    (papel) => {
+      for (const ficha of [fichaDaYamada, arquivada]) {
+        expect(() => semApagar(desenhar(papel, ficha))).not.toThrow();
+      }
+    },
+  );
+
+  test('não mostra leitura: o campo saiu do cadastro (ADR-0022)', () => {
+    const html = desenhar('dono', { ...fichaDaYamada, leitura: 'ヤマダタロウ' } as Ficha);
+    expect(html).not.toContain('ヤマダタロウ');
+    expect(textoVisivel(html)).not.toMatch(/leitura|kana/i);
   });
 
   test('não mostra valor, faturamento nem dinheiro nenhum: isso é do DOC-05', () => {
@@ -96,10 +112,15 @@ describe('arquivar é só do dono (RN-02-009 [INVIOLÁVEL])', () => {
     expect(botoes(desenhar('mecanico', arquivada))).toContain(dicionarioPt['cliente.editar']);
   });
 
-  test.each(PAPEIS)('papel %s: a ficha arquivada abre MARCADA EM TEXTO (RN-02-014, RG-011)', (papel) => {
-    expect(textoVisivel(desenhar(papel, arquivada))).toContain(dicionarioPt['cliente.arquivado.aviso']);
-    expect(textoVisivel(desenhar(papel))).not.toContain(dicionarioPt['cliente.arquivado.aviso']);
-  });
+  test.each(PAPEIS)(
+    'papel %s: a ficha arquivada abre MARCADA EM TEXTO (RN-02-014, RG-011)',
+    (papel) => {
+      expect(textoVisivel(desenhar(papel, arquivada))).toContain(
+        dicionarioPt['cliente.arquivado.aviso'],
+      );
+      expect(textoVisivel(desenhar(papel))).not.toContain(dicionarioPt['cliente.arquivado.aviso']);
+    },
+  );
 
   test('ocupada: os botões que gravam ficam desabilitados', () => {
     const html = desenhar('dono', fichaDaYamada, { ocupada: true });

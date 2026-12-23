@@ -170,9 +170,9 @@ describe('tela de entrada', () => {
       expect(html).not.toContain('role="alert"');
     });
 
-    test('o aviso promete o que a tela cumpre: o que foi digitado volta', () => {
-      expect(AVISO).toMatch(/digitou/);
-      expect(AVISO).toMatch(/volta/);
+    test('o aviso diz o que a tela faz: o digitado fica à vista para copiar, e o formulário vem limpo', () => {
+      expect(AVISO).toMatch(/copiar/);
+      expect(AVISO).toMatch(/limpo/);
     });
 
     test('o aviso continua lá quando a senha é recusada', () => {

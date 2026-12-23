@@ -2,22 +2,23 @@
  * O estado da tela de clientes e o que cada acontecimento faz com ele. Função pura: os pedidos e
  * os temporizadores ficam em `app/clientes/painel-de-clientes.tsx`.
  *
- * Duas coisas são garantidas AQUI, e não na boa vontade de quem desenha a tela:
+ * Três coisas são garantidas AQUI, e não na boa vontade de quem desenha a tela:
  *
- * 1. A sessão cai no meio do trabalho (ADR-0021, teto de 12 horas) e o que foi digitado FICA.
- *    `SESSAO_ENCERRADA` troca a fase e mais nada do que é do usuário: a visão, o rascunho, a
- *    busca. Entrando de novo (`SESSAO_ABERTA`), a tela volta ao mesmo formulário. O rascunho vive
- *    só na memória da aba — nunca em armazenamento do navegador, que guardaria nome e telefone de
- *    cliente no aparelho do balcão.
- * 2. RN-02-013 [INVIOLÁVEL]: quem não é dono nunca fica com `incluirArquivados` ligado, venha o
+ * 1. A sessão cai no meio do trabalho (ADR-0021, teto de 12 horas) e o que foi digitado NÃO SOME
+ *    DA VISTA. `SESSAO_ENCERRADA` troca a fase e mais nada do que é do usuário: o rascunho fica no
+ *    estado, e a tela o mostra junto da entrada, como texto, para copiar.
+ * 2. SESSÃO NOVA COMEÇA LIMPA. `SESSAO_ABERTA` depois de uma sessão encerrada devolve o estado
+ *    inicial: sem rascunho, sem ficha, sem busca, sem lista. Quem entra pode ser outra pessoa, de
+ *    outra oficina — balcão com aparelho compartilhado é onde isso acontece —, e formulário que
+ *    voltasse preenchido deixaria o cliente de uma oficina a um toque de ser gravado na outra. É
+ *    troca deliberada: perde-se a comodidade de continuar de onde parou para fechar esse caminho.
+ *    A tela não tem como saber se quem entrou é a mesma pessoa, e por isso não tenta.
+ * 3. RN-02-013 [INVIOLÁVEL]: quem não é dono nunca fica com `incluirArquivados` ligado, venha o
  *    pedido de onde vier. A API já recusa; isto é para a tela não mentir sobre o que o usuário
  *    pode fazer.
  *
- * O que NÃO fica quando a sessão cai: a lista. Quem entrar depois recebe a lista da própria
- * oficina, pedida de novo.
- * [PREMISSA: o rascunho fica mesmo que quem entre depois seja outra pessoa. Ele já estava na tela
- *  antes de a sessão cair, à vista de quem estivesse no balcão; apagar por via das dúvidas é
- *  justamente perder o cadastro pela metade. Gravar continua sendo decisão de quem está na tela]
+ * O rascunho vive só na memória da aba — nunca em armazenamento do navegador, que guardaria nome e
+ * telefone de cliente no aparelho do balcão.
  */
 import type { ChaveDeTexto } from '../i18n/dicionario-pt';
 import type { SessaoDaTela } from '../sessao/ler-sessao';
@@ -29,7 +30,6 @@ export type Rascunho = Readonly<Record<CampoDoCliente, string>>;
 
 export const RASCUNHO_VAZIO: Rascunho = Object.freeze({
   nome: '',
-  leitura: '',
   telefone: '',
   observacao: '',
 });
@@ -95,11 +95,19 @@ export type Evento =
   | { readonly tipo: 'PRAZO_RENOVADO'; readonly expiraEm: number }
   | { readonly tipo: 'BUSCA_DIGITADA'; readonly texto: string }
   | { readonly tipo: 'LISTA_PEDIDA'; readonly busca: string; readonly incluirArquivados: boolean }
-  | { readonly tipo: 'LISTA_CHEGOU'; readonly clientes: readonly Cliente[]; readonly cortada: boolean }
+  | {
+      readonly tipo: 'LISTA_CHEGOU';
+      readonly clientes: readonly Cliente[];
+      readonly cortada: boolean;
+    }
   | { readonly tipo: 'CADASTRO_ABERTO' }
   | { readonly tipo: 'EDICAO_ABERTA' }
   | { readonly tipo: 'CAMPO_DIGITADO'; readonly campo: CampoDoCliente; readonly valor: string }
-  | { readonly tipo: 'PARECIDOS_CHEGARAM'; readonly clientes: readonly Cliente[]; readonly cortada: boolean }
+  | {
+      readonly tipo: 'PARECIDOS_CHEGARAM';
+      readonly clientes: readonly Cliente[];
+      readonly cortada: boolean;
+    }
   | { readonly tipo: 'OCUPOU' }
   /** A ficha foi só aberta: nada mudou, e a lista em memória continua valendo. */
   | { readonly tipo: 'FICHA_ABERTA'; readonly ficha: FichaDoCliente }
@@ -113,6 +121,11 @@ const ehDono = (sessao: SessaoDaTela | null): boolean => sessao !== null && sess
 export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel {
   switch (evento.tipo) {
     case 'SESSAO_ABERTA': {
+      // Sessão nova na aba: começa do zero (item 2 do cabeçalho). Só a sessão que já estava
+      // aberta e foi relida — o papel mudou — mantém o que está na tela.
+      if (estado.fase !== 'ABERTA') {
+        return { ...ESTADO_INICIAL, fase: 'ABERTA', sessao: evento.sessao };
+      }
       // Quem deixou de ser dono — outro usuário entrou, ou o papel mudou — perde a marca, e a
       // lista que veio com arquivados sai da tela (RN-02-013).
       const perdeArquivados = estado.incluirArquivados && !ehDono(evento.sessao);
@@ -130,7 +143,7 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
     case 'ABRINDO_DE_NOVO':
       return estado.fase === 'INDISPONIVEL' ? { ...estado, fase: 'ABRINDO' } : estado;
     case 'SESSAO_ENCERRADA':
-      // A visão, o rascunho, os parecidos e a busca ficam como estão: é o item 1 do cabeçalho.
+      // O rascunho fica como está, para a tela mostrá-lo junto da entrada: item 1 do cabeçalho.
       return { ...estado, fase: 'ENCERRADA', sessao: null, lista: null, ocupada: false };
     case 'PRAZO_RENOVADO':
       return estado.sessao === null
@@ -165,7 +178,6 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
         visao: { tipo: 'EDICAO', ficha },
         rascunho: {
           nome: ficha.nome,
-          leitura: ficha.leitura ?? '',
           telefone: ficha.telefone ?? '',
           observacao: ficha.observacao ?? '',
         },
@@ -213,7 +225,7 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
   }
 }
 
-/** Se há algo digitado num formulário aberto: é o que a tela promete guardar. */
+/** Se há algo digitado num formulário aberto: é o que a tela mostra junto da entrada. */
 export function temRascunho(estado: EstadoDoPainel): boolean {
   if (estado.visao.tipo !== 'CADASTRO' && estado.visao.tipo !== 'EDICAO') return false;
   return Object.values(estado.rascunho).some((valor) => valor !== '');

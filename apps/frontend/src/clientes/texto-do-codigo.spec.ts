@@ -10,8 +10,6 @@ import { CHAVE_DE_CODIGO_DESCONHECIDO, chaveDoCodigo, CODIGOS_COM_TEXTO } from '
 const EXIGIDOS = [
   'CLI_NOME_OBRIGATORIO',
   'CLI_NOME_SO_SEPARADOR',
-  'CLI_LEITURA_SO_KANA',
-  'CLI_LEITURA_SO_SEPARADOR',
   'CLI_TELEFONE_SO_SEPARADOR',
   'CLI_NAO_ENCONTRADO',
   'API_DADO_INVALIDO',
@@ -33,7 +31,9 @@ function codigosDoBackend(): string[] {
   const raiz = new URL('../../../backend/src', import.meta.url).pathname;
   const achados = new Set<string>();
   for (const arquivo of arquivosDe(raiz)) {
-    for (const achado of readFileSync(arquivo, 'utf8').matchAll(/'((?:SEG|CLI|API)_[A-Z0-9_]+)'/g)) {
+    for (const achado of readFileSync(arquivo, 'utf8').matchAll(
+      /'((?:SEG|CLI|API)_[A-Z0-9_]+)'/g,
+    )) {
       achados.add(achado[1]!);
     }
   }
@@ -54,15 +54,18 @@ describe('código de erro da API vira texto, nunca código cru na tela (RG-008, 
     expect(doBackend.filter((codigo) => !CODIGOS_COM_TEXTO.includes(codigo))).toEqual([]);
   });
 
-  test.each(IDIOMAS)('em %s, todo código tem texto no dicionário do idioma, e o texto não é o código', (idioma) => {
-    const textos = textosEm(idioma);
-    for (const codigo of CODIGOS_COM_TEXTO) {
-      const texto = textos(chaveDoCodigo(codigo));
-      expect(texto.trim(), codigo).not.toBe('');
-      expect(texto, codigo).not.toContain(codigo);
-      expect(texto, codigo).not.toMatch(/[A-Z]{2,4}_[A-Z0-9_]{3,}/);
-    }
-  });
+  test.each(IDIOMAS)(
+    'em %s, todo código tem texto no dicionário do idioma, e o texto não é o código',
+    (idioma) => {
+      const textos = textosEm(idioma);
+      for (const codigo of CODIGOS_COM_TEXTO) {
+        const texto = textos(chaveDoCodigo(codigo));
+        expect(texto.trim(), codigo).not.toBe('');
+        expect(texto, codigo).not.toContain(codigo);
+        expect(texto, codigo).not.toMatch(/[A-Z]{2,4}_[A-Z0-9_]{3,}/);
+      }
+    },
+  );
 
   test('dois códigos de regra diferente não dividem o mesmo texto de cliente', () => {
     const deCliente = CODIGOS_COM_TEXTO.filter((codigo) => codigo.startsWith('CLI_'));
@@ -70,16 +73,30 @@ describe('código de erro da API vira texto, nunca código cru na tela (RG-008, 
     expect(new Set(chaves).size).toBe(deCliente.length);
   });
 
-  test('a leitura recusada diz o porquê: aceita só kana (DOC-02, RN-02-003)', () => {
-    expect(dicionarioPt[chaveDoCodigo('CLI_LEITURA_SO_KANA')]).toMatch(/só kana/);
+  test('a tabela não guarda código que o backend não emite mais', () => {
+    const doBackend = codigosDoBackend();
+    expect(CODIGOS_COM_TEXTO.filter((codigo) => !doBackend.includes(codigo))).toEqual([]);
   });
 
-  test.each(['VEI_PLACA_REPETIDA', 'QUALQUER_COISA', '', 'cli_nome_obrigatorio', 'toString', '__proto__', 'constructor'])(
-    'código desconhecido "%s" cai no texto genérico, que existe e não mostra código',
-    (codigo) => {
-      const chave: ChaveDeTexto = chaveDoCodigo(codigo);
-      expect(chave).toBe(CHAVE_DE_CODIGO_DESCONHECIDO);
-      expect(dicionarioPt[chave]).not.toContain(codigo === '' ? '\u0000' : codigo);
-    },
-  );
+  test('nenhum texto fala em leitura nem em kana: o campo saiu do cadastro (ADR-0022)', () => {
+    for (const [chave, texto] of Object.entries(dicionarioPt)) {
+      expect(chave, chave).not.toMatch(/leitura|kana/i);
+      expect(texto, chave).not.toMatch(/leitura|kana|hiragana|katakana|kanji/i);
+    }
+  });
+
+  test.each([
+    'VEI_PLACA_REPETIDA',
+    'CLI_LEITURA_SO_KANA',
+    'QUALQUER_COISA',
+    '',
+    'cli_nome_obrigatorio',
+    'toString',
+    '__proto__',
+    'constructor',
+  ])('código desconhecido "%s" cai no texto genérico, que existe e não mostra código', (codigo) => {
+    const chave: ChaveDeTexto = chaveDoCodigo(codigo);
+    expect(chave).toBe(CHAVE_DE_CODIGO_DESCONHECIDO);
+    expect(dicionarioPt[chave]).not.toContain(codigo === '' ? '\u0000' : codigo);
+  });
 });

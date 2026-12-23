@@ -1,9 +1,9 @@
 /**
  * O desenho do cadastro e da edição de cliente (DOC-02 §6). Não guarda estado nem fala com a API:
- * o que está digitado mora em quem chama, e é por isso que sobrevive à queda da sessão.
+ * o que está digitado mora em quem chama.
  *
- * Campos: nome, leitura, telefone e observação. Não há endereço, situação de crédito nem campo de
- * idioma.
+ * Campos: nome, telefone e observação (ADR-0022: a leitura em kana saiu). Não há endereço,
+ * situação de crédito nem campo de idioma. ADR-0023: no balcão, nome e telefone lado a lado.
  *
  * Os campos limitam o tamanho. Acima do teto a API responde 400 genérico, sem dizer qual campo;
  * quem digitasse 300 caracteres no nome não descobriria por quê. Os números são os do backend —
@@ -23,7 +23,6 @@ import type { FalhaDaTela, Parecidos, Rascunho } from '../../clientes/estado-do-
 import type { ChaveDeTexto } from '../../i18n/dicionario-pt';
 import { AvisoDeFalha } from './aviso-de-falha';
 import {
-  AJUDA,
   AREA_DE_TEXTO,
   AVISO,
   BOTAO_PRINCIPAL,
@@ -39,7 +38,6 @@ import {
 /** Em caracteres, os mesmos de `LIMITES` em backend/src/cadastro/cliente.service.ts. */
 export const LIMITES_DOS_CAMPOS = {
   nome: 200,
-  leitura: 200,
   telefone: 50,
   observacao: 2000,
 } as const satisfies Record<CampoDoCliente, number>;
@@ -60,9 +58,9 @@ export interface PropriedadesDoFormulario {
   readonly aoCancelar: () => void;
 }
 
-/** Nome, leitura e telefone de quem já existe, numa linha, sem "null" onde não há valor. */
+/** Nome e telefone de quem já existe, numa linha, sem "null" onde não há valor. */
 function linhaDoParecido(cliente: Cliente): string {
-  return [cliente.nome, cliente.leitura, cliente.telefone]
+  return [cliente.nome, cliente.telefone]
     .filter((parte): parte is string => parte !== null)
     .join(' · ');
 }
@@ -91,7 +89,7 @@ export function FormularioDeCliente({
     );
   const classeDo = (campo: CampoDoCliente): string => (culpado === campo ? CAMPO_COM_ERRO : CAMPO);
   return (
-    <div>
+    <div className="max-w-3xl">
       <h1 className={TITULO}>
         {textos(cadastro ? 'cliente.cadastro.titulo' : 'cliente.edicao.titulo')}
       </h1>
@@ -101,65 +99,48 @@ export function FormularioDeCliente({
           <AvisoDeFalha textos={textos} falha={falha} />
         )}
         <form className={CARTAO} noValidate onSubmit={aoEnviar}>
-          <label htmlFor="nome" className={ROTULO}>
-            {textos('cliente.nome')}
-          </label>
-          <input
-            id="nome"
-            name="nome"
-            type="text"
-            maxLength={LIMITES_DOS_CAMPOS.nome}
-            value={rascunho.nome}
-            autoComplete="off"
-            spellCheck={false}
-            aria-invalid={culpado === 'nome' ? true : undefined}
-            aria-describedby={culpado === 'nome' ? 'erro-nome' : undefined}
-            className={classeDo('nome')}
-            onChange={(evento) => aoMudar('nome', evento.target.value)}
-            onBlur={aoSairDoCampo}
-          />
-          {culpado === 'nome' ? erroDoCampo : null}
-
-          <label htmlFor="leitura" className={`${ROTULO} mt-5`}>
-            {textos('cliente.leitura')}
-          </label>
-          <input
-            id="leitura"
-            name="leitura"
-            type="text"
-            maxLength={LIMITES_DOS_CAMPOS.leitura}
-            value={rascunho.leitura}
-            autoComplete="off"
-            spellCheck={false}
-            aria-invalid={culpado === 'leitura' ? true : undefined}
-            aria-describedby={culpado === 'leitura' ? 'ajuda-leitura erro-leitura' : 'ajuda-leitura'}
-            className={classeDo('leitura')}
-            onChange={(evento) => aoMudar('leitura', evento.target.value)}
-            onBlur={aoSairDoCampo}
-          />
-          <p id="ajuda-leitura" className={AJUDA}>
-            {textos('cliente.leitura.ajuda')}
-          </p>
-          {culpado === 'leitura' ? erroDoCampo : null}
-
-          <label htmlFor="telefone" className={`${ROTULO} mt-5`}>
-            {textos('cliente.telefone')}
-          </label>
-          <input
-            id="telefone"
-            name="telefone"
-            type="tel"
-            inputMode="tel"
-            maxLength={LIMITES_DOS_CAMPOS.telefone}
-            value={rascunho.telefone}
-            autoComplete="off"
-            aria-invalid={culpado === 'telefone' ? true : undefined}
-            aria-describedby={culpado === 'telefone' ? 'erro-telefone' : undefined}
-            className={classeDo('telefone')}
-            onChange={(evento) => aoMudar('telefone', evento.target.value)}
-            onBlur={aoSairDoCampo}
-          />
-          {culpado === 'telefone' ? erroDoCampo : null}
+          <div className="space-y-5 md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] md:gap-6 md:space-y-0">
+            <div>
+              <label htmlFor="nome" className={ROTULO}>
+                {textos('cliente.nome')}
+              </label>
+              <input
+                id="nome"
+                name="nome"
+                type="text"
+                maxLength={LIMITES_DOS_CAMPOS.nome}
+                value={rascunho.nome}
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={culpado === 'nome' ? true : undefined}
+                aria-describedby={culpado === 'nome' ? 'erro-nome' : undefined}
+                className={classeDo('nome')}
+                onChange={(evento) => aoMudar('nome', evento.target.value)}
+                onBlur={aoSairDoCampo}
+              />
+              {culpado === 'nome' ? erroDoCampo : null}
+            </div>
+            <div>
+              <label htmlFor="telefone" className={ROTULO}>
+                {textos('cliente.telefone')}
+              </label>
+              <input
+                id="telefone"
+                name="telefone"
+                type="tel"
+                inputMode="tel"
+                maxLength={LIMITES_DOS_CAMPOS.telefone}
+                value={rascunho.telefone}
+                autoComplete="off"
+                aria-invalid={culpado === 'telefone' ? true : undefined}
+                aria-describedby={culpado === 'telefone' ? 'erro-telefone' : undefined}
+                className={classeDo('telefone')}
+                onChange={(evento) => aoMudar('telefone', evento.target.value)}
+                onBlur={aoSairDoCampo}
+              />
+              {culpado === 'telefone' ? erroDoCampo : null}
+            </div>
+          </div>
 
           <label htmlFor="observacao" className={`${ROTULO} mt-5`}>
             {textos('cliente.observacao')}
@@ -178,7 +159,7 @@ export function FormularioDeCliente({
           {culpado === 'observacao' ? erroDoCampo : null}
 
           {cadastro && parecidos.clientes.length > 0 ? (
-            <div role="status" className={`${AVISO} mt-5`}>
+            <section role="status" className={`${AVISO} mt-5`}>
               <p className="font-semibold">{textos('cliente.parecidos.titulo')}</p>
               <ul className="mt-2 list-disc space-y-1 pl-5">
                 {parecidos.clientes.map((cliente) => (
@@ -191,7 +172,7 @@ export function FormularioDeCliente({
                 <p className="mt-2">{textos('cliente.parecidos.cortada')}</p>
               ) : null}
               <p className="mt-2">{textos('cliente.parecidos.pode-gravar')}</p>
-            </div>
+            </section>
           ) : null}
 
           <div className="mt-6 flex flex-col gap-3 sm:flex-row">

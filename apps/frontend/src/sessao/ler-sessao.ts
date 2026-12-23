@@ -98,7 +98,9 @@ export async function lerSessao({
  * Abre a sessão numa aba que não sabe nada — recém-carregada, ou que acabou de entrar: renova, para
  * saber o prazo do token, e lê o resto. Ou devolve a sessão inteira, ou nenhuma.
  */
-export async function abrirSessao(dependencias: DependenciasDaSessao): Promise<ResultadoDaAbertura> {
+export async function abrirSessao(
+  dependencias: DependenciasDaSessao,
+): Promise<ResultadoDaAbertura> {
   const renovada = await renovarSessao(dependencias);
   if (renovada.situacao !== 'RENOVADA') return renovada;
   const lida = await lerSessao(dependencias);

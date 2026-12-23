@@ -1,6 +1,9 @@
 /**
  * O desenho da ficha do cliente (DOC-02 §6). Não guarda estado nem fala com a API.
  *
+ * ADR-0023: no balcão, rótulo à esquerda e valor à direita, com as ações em linha. ADR-0022: sem
+ * leitura — a ficha tem telefone, observação e veículos.
+ *
  * RN-02-009 [INVIOLÁVEL]: arquivar e desarquivar são só do dono. O mecânico não vê os botões — a
  * API já recusa, e botão que só serve para ser recusado é a tela mentindo.
  * RN-02-014: a ficha arquivada abre para qualquer papel, marcada em texto (RG-011), e o mecânico
@@ -44,9 +47,9 @@ function Linha({
   readonly semValor: string;
 }): ReactElement {
   return (
-    <div className="border-t border-tinta/15 py-3 first:border-t-0 sm:grid sm:grid-cols-3 sm:gap-4">
-      <dt className="text-sm font-medium text-tinta/70">{rotulo}</dt>
-      <dd className="mt-1 whitespace-pre-wrap break-words text-lg text-tinta sm:col-span-2 sm:mt-0">
+    <div className="border-t border-tinta/15 py-4 first:border-t-0 md:grid md:grid-cols-[12rem_minmax(0,1fr)] md:gap-6">
+      <dt className="text-base font-medium text-tinta/70">{rotulo}</dt>
+      <dd className="mt-1 whitespace-pre-wrap break-words text-lg text-tinta md:mt-0">
         {valor ?? <span className="text-tinta/60">{semValor}</span>}
       </dd>
     </div>
@@ -68,14 +71,13 @@ export function FichaDoCliente({
   const podeArquivar = papel === 'dono';
   const semValor = textos('cliente.sem-valor');
   return (
-    <div>
+    <div className="max-w-3xl">
       <h1 className={`${TITULO} break-words`}>{ficha.nome}</h1>
       <div className="mt-6 space-y-4">
         {ficha.arquivado ? <p className={AVISO}>{textos('cliente.arquivado.aviso')}</p> : null}
         {falha === null ? null : <AvisoDeFalha textos={textos} falha={falha} />}
         <section className={CARTAO}>
           <dl>
-            <Linha rotulo={textos('cliente.leitura')} valor={ficha.leitura} semValor={semValor} />
             <Linha rotulo={textos('cliente.telefone')} valor={ficha.telefone} semValor={semValor} />
             <Linha
               rotulo={textos('cliente.observacao')}

@@ -18,7 +18,6 @@ const CORRELACAO = '0f6f1c2a-9e4b-4c1d-8a77-5d2e9b3c1a10';
 const cliente: Cliente = {
   id: ID,
   nome: '山田太郎',
-  leitura: 'ヤマダタロウ',
   telefone: '090-1234-5678',
   veiculos: 2,
   arquivado: false,
@@ -51,8 +50,8 @@ const com = (resposta: () => Response | Promise<Response>) => espiar(resposta).d
 describe('como a página pede', () => {
   test.each([
     ['listar', () => listarClientes, { busca: 'やまだ', arquivados: true }],
-    ['parecidos', () => clientesParecidos, { nome: 'a', leitura: '', telefone: '' }],
-    ['criar', () => criarCliente, { nome: 'a', leitura: '', telefone: '', observacao: '' }],
+    ['parecidos', () => clientesParecidos, { nome: 'a', telefone: '' }],
+    ['criar', () => criarCliente, { nome: 'a', telefone: '', observacao: '' }],
   ] as const)(
     '%s: POST à própria origem, em JSON, com credencial, sem cache e com tudo no corpo',
     async (nome, funcao, entrada) => {
@@ -74,16 +73,19 @@ describe('como a página pede', () => {
     ['abrir', abrirCliente],
     ['arquivar', arquivarCliente],
     ['desarquivar', desarquivarCliente],
-  ] as const)('%s: o identificador vai no corpo, nunca no endereço (RG-010)', async (nome, funcao) => {
-    const { chamadas, dependencias } = espiar(() => json(401, {}));
-    await funcao(ID, dependencias);
-    expect(chamadas[0]!.url).toBe(`/api/clientes/${nome}`);
-    expect(JSON.parse(String(chamadas[0]!.init!.body))).toEqual({ id: ID });
-  });
+  ] as const)(
+    '%s: o identificador vai no corpo, nunca no endereço (RG-010)',
+    async (nome, funcao) => {
+      const { chamadas, dependencias } = espiar(() => json(401, {}));
+      await funcao(ID, dependencias);
+      expect(chamadas[0]!.url).toBe(`/api/clientes/${nome}`);
+      expect(JSON.parse(String(chamadas[0]!.init!.body))).toEqual({ id: ID });
+    },
+  );
 
-  test('editar manda o identificador e os quatro campos no corpo', async () => {
+  test('editar manda o identificador e os três campos no corpo', async () => {
     const { chamadas, dependencias } = espiar(() => json(401, {}));
-    const dados = { nome: 'a', leitura: '', telefone: '090', observacao: '' };
+    const dados = { nome: 'a', telefone: '090', observacao: '' };
     await editarCliente(ID, dados, dependencias);
     expect(chamadas[0]!.url).toBe('/api/clientes/editar');
     expect(JSON.parse(String(chamadas[0]!.init!.body))).toEqual({ id: ID, ...dados });
@@ -92,7 +94,7 @@ describe('como a página pede', () => {
   test('nenhum pedido leva dado no endereço: nome e telefone ficam em registro de proxy', async () => {
     const { chamadas, dependencias } = espiar(() => json(401, {}));
     await listarClientes({ busca: '09012345678', arquivados: false }, dependencias);
-    await clientesParecidos({ nome: 'Gustavo', leitura: '', telefone: '090' }, dependencias);
+    await clientesParecidos({ nome: 'Gustavo', telefone: '090' }, dependencias);
     for (const chamada of chamadas) {
       expect(String(chamada.url)).not.toMatch(/[?#]|090|Gustavo/);
     }
@@ -116,12 +118,24 @@ describe('o que a página entende da resposta', () => {
     expect(resultado).toStrictEqual({ situacao: 'OK', clientes: [cliente], cortada: true });
   });
 
+  test('nenhum pedido manda leitura: o campo saiu do cadastro e a API o recusa (ADR-0022)', async () => {
+    const { chamadas, dependencias } = espiar(() => json(401, {}));
+    const comSobra = { nome: 'a', telefone: '', observacao: '', leitura: 'ア' };
+    await criarCliente(comSobra, dependencias);
+    await editarCliente(ID, comSobra, dependencias);
+    await clientesParecidos(comSobra, dependencias);
+    expect(chamadas).toHaveLength(3);
+    for (const chamada of chamadas) {
+      expect(JSON.parse(String(chamada.init!.body))).not.toHaveProperty('leitura');
+    }
+  });
+
   test('campo a mais na resposta não chega à tela', async () => {
     const resultado = await listarClientes(
       { busca: '', arquivados: false },
       com(() =>
         json(200, {
-          clientes: [{ ...cliente, empresaId: 'x', nomeNormalizado: 'y' }],
+          clientes: [{ ...cliente, empresaId: 'x', nomeNormalizado: 'y', leitura: 'ア' }],
           cortada: false,
           total: 9,
         }),
@@ -141,13 +155,16 @@ describe('o que a página entende da resposta', () => {
     ['arquivado ausente', { clientes: [{ ...cliente, arquivado: undefined }], cortada: false }],
     ['telefone numérico', { clientes: [{ ...cliente, telefone: 9 }], cortada: false }],
     ['nulo', null],
-  ])('resposta 200 malformada (%s) é indisponibilidade, nunca lista pela metade', async (_caso, corpo) => {
-    const resultado = await listarClientes(
-      { busca: '', arquivados: false },
-      com(() => json(200, corpo, { 'x-correlacao': CORRELACAO })),
-    );
-    expect(resultado).toStrictEqual({ situacao: 'INDISPONIVEL', correlacao: CORRELACAO });
-  });
+  ])(
+    'resposta 200 malformada (%s) é indisponibilidade, nunca lista pela metade',
+    async (_caso, corpo) => {
+      const resultado = await listarClientes(
+        { busca: '', arquivados: false },
+        com(() => json(200, corpo, { 'x-correlacao': CORRELACAO })),
+      );
+      expect(resultado).toStrictEqual({ situacao: 'INDISPONIVEL', correlacao: CORRELACAO });
+    },
+  );
 
   test('lista sem "arquivado" não vira lista de ativos por omissão (RG-011)', async () => {
     const { arquivado: _fora, ...semMarca } = cliente;
@@ -159,9 +176,18 @@ describe('o que a página entende da resposta', () => {
   });
 
   test.each([
-    ['criar', (d: { buscar: typeof fetch }) => criarCliente({ nome: 'a', leitura: '', telefone: '', observacao: '' }, d), 201],
+    [
+      'criar',
+      (d: { buscar: typeof fetch }) => criarCliente({ nome: 'a', telefone: '', observacao: '' }, d),
+      201,
+    ],
     ['abrir', (d: { buscar: typeof fetch }) => abrirCliente(ID, d), 200],
-    ['editar', (d: { buscar: typeof fetch }) => editarCliente(ID, { nome: 'a', leitura: '', telefone: '', observacao: '' }, d), 200],
+    [
+      'editar',
+      (d: { buscar: typeof fetch }) =>
+        editarCliente(ID, { nome: 'a', telefone: '', observacao: '' }, d),
+      200,
+    ],
     ['arquivar', (d: { buscar: typeof fetch }) => arquivarCliente(ID, d), 200],
     ['desarquivar', (d: { buscar: typeof fetch }) => desarquivarCliente(ID, d), 200],
   ] as const)('%s aceito devolve a ficha', async (_nome, chamar, status) => {
@@ -172,7 +198,10 @@ describe('o que a página entende da resposta', () => {
 
   test('401 é sessão encerrada, e só ele', async () => {
     const pedir = (status: number) =>
-      listarClientes({ busca: '', arquivados: false }, com(() => json(status, { codigo: 'SEG_NAO_AUTENTICADO' })));
+      listarClientes(
+        { busca: '', arquivados: false },
+        com(() => json(status, { codigo: 'SEG_NAO_AUTENTICADO' })),
+      );
     expect(await pedir(401)).toStrictEqual({ situacao: 'SESSAO_ENCERRADA' });
     for (const status of [400, 403, 404, 500, 502]) {
       expect((await pedir(status)).situacao, String(status)).not.toBe('SESSAO_ENCERRADA');
@@ -181,7 +210,7 @@ describe('o que a página entende da resposta', () => {
 
   test('recusa com código: o código e o campo, e nada mais do corpo', async () => {
     const resultado = await criarCliente(
-      { nome: '', leitura: '', telefone: '', observacao: '' },
+      { nome: '', telefone: '', observacao: '' },
       com(() =>
         json(422, { codigo: 'CLI_NOME_OBRIGATORIO', campo: 'nome', correlacao: CORRELACAO, x: 1 }),
       ),
@@ -195,7 +224,7 @@ describe('o que a página entende da resposta', () => {
 
   test('campo que não é do cadastro não vira campo culpado', async () => {
     const resultado = await criarCliente(
-      { nome: '', leitura: '', telefone: '', observacao: '' },
+      { nome: '', telefone: '', observacao: '' },
       com(() => json(422, { codigo: 'CLI_NOME_OBRIGATORIO', campo: '<b>senha</b>' })),
     );
     expect(resultado).toStrictEqual({ situacao: 'RECUSADO', codigo: 'CLI_NOME_OBRIGATORIO' });
@@ -205,7 +234,10 @@ describe('o que a página entende da resposta', () => {
     'situação %i com código é recusa; sem código que pareça código, indisponibilidade',
     async (status) => {
       const pedir = (corpo: unknown) =>
-        abrirCliente(ID, com(() => json(status, corpo, { 'x-correlacao': CORRELACAO })));
+        abrirCliente(
+          ID,
+          com(() => json(status, corpo, { 'x-correlacao': CORRELACAO })),
+        );
       expect(await pedir({ codigo: 'API_DADO_INVALIDO' })).toStrictEqual({
         situacao: 'RECUSADO',
         codigo: 'API_DADO_INVALIDO',
@@ -220,18 +252,32 @@ describe('o que a página entende da resposta', () => {
   );
 
   test('recusa sem corpo nenhum (a do próprio servidor do frontend) é indisponibilidade', async () => {
-    const resultado = await abrirCliente(ID, com(() => new Response(null, { status: 403 })));
+    const resultado = await abrirCliente(
+      ID,
+      com(() => new Response(null, { status: 403 })),
+    );
     expect(resultado).toStrictEqual({ situacao: 'INDISPONIVEL' });
   });
 
-  test.each([500, 502, 503])('situação %i é indisponibilidade, com o código para o suporte se vier', async (status) => {
-    expect(
-      await abrirCliente(ID, com(() => json(status, { codigo: 'API_ERRO_INTERNO' }, { 'x-correlacao': CORRELACAO }))),
-    ).toStrictEqual({ situacao: 'INDISPONIVEL', correlacao: CORRELACAO });
-    expect(await abrirCliente(ID, com(() => json(status, {})))).toStrictEqual({
-      situacao: 'INDISPONIVEL',
-    });
-  });
+  test.each([500, 502, 503])(
+    'situação %i é indisponibilidade, com o código para o suporte se vier',
+    async (status) => {
+      expect(
+        await abrirCliente(
+          ID,
+          com(() => json(status, { codigo: 'API_ERRO_INTERNO' }, { 'x-correlacao': CORRELACAO })),
+        ),
+      ).toStrictEqual({ situacao: 'INDISPONIVEL', correlacao: CORRELACAO });
+      expect(
+        await abrirCliente(
+          ID,
+          com(() => json(status, {})),
+        ),
+      ).toStrictEqual({
+        situacao: 'INDISPONIVEL',
+      });
+    },
+  );
 
   test('sem rede é indisponibilidade, sem código e sem motivo', async () => {
     const resultado = await abrirCliente(ID, {

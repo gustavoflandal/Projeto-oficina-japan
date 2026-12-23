@@ -51,10 +51,9 @@ function desenhar(opcoes: Opcoes = {}): string {
 const PAPEIS = ['dono', 'mecanico'] as const;
 
 describe('lista de clientes (DOC-02 §6)', () => {
-  test('mostra nome, leitura, telefone e quantos veículos tem', () => {
+  test('mostra nome, telefone e quantos veículos tem', () => {
     const texto = textoVisivel(desenhar());
     expect(texto).toContain('山田太郎');
-    expect(texto).toContain('ヤマダタロウ');
     expect(texto).toContain('090-1234-5678');
     expect(texto).toContain('2 veículos');
     expect(texto).toContain('Gustavo Silva');
@@ -70,18 +69,21 @@ describe('lista de clientes (DOC-02 §6)', () => {
     expect(textoVisivel(desenhar({ clientes: [{ ...yamada, veiculos }] }))).toContain(esperado);
   });
 
-  test('quem não tem leitura nem telefone aparece sem linha vazia e sem "null"', () => {
+  test('quem não tem telefone aparece sem linha vazia e sem "null"', () => {
     const html = desenhar({ clientes: [gustavo] });
     expect(textoVisivel(html)).not.toMatch(/null|undefined/);
     expect(textoVisivel(html)).toContain(dicionarioPt['clientes.sem-telefone']);
   });
 
-  test.each(PAPEIS)('papel %s: não mostra identificador interno, chave nem código (RG-010)', (papel) => {
-    const html = desenhar({ papel, incluirArquivados: papel === 'dono' });
-    expect(() => semInternos(html)).not.toThrow();
-    expect(html).not.toContain(ID_DA_YAMADA);
-    expect(html).not.toContain(ID_DO_GUSTAVO);
-  });
+  test.each(PAPEIS)(
+    'papel %s: não mostra identificador interno, chave nem código (RG-010)',
+    (papel) => {
+      const html = desenhar({ papel, incluirArquivados: papel === 'dono' });
+      expect(() => semInternos(html)).not.toThrow();
+      expect(html).not.toContain(ID_DA_YAMADA);
+      expect(html).not.toContain(ID_DO_GUSTAVO);
+    },
+  );
 
   test.each(PAPEIS)('papel %s: não existe botão nem texto de apagar (RN-02-007)', (papel) => {
     const html = desenhar({ papel, clientes: [yamada, { ...gustavo, arquivado: true }] });
@@ -112,7 +114,9 @@ describe('lista cortada (RN-02-012)', () => {
   });
 
   test('não cortada: o aviso não aparece', () => {
-    expect(textoVisivel(desenhar({ cortada: false }))).not.toContain(dicionarioPt['clientes.cortada']);
+    expect(textoVisivel(desenhar({ cortada: false }))).not.toContain(
+      dicionarioPt['clientes.cortada'],
+    );
   });
 
   test('o aviso de corte vem ANTES da lista: quem só olha o começo da tela o lê', () => {
@@ -170,10 +174,36 @@ describe('arquivados na lista (RN-02-013 [INVIOLÁVEL])', () => {
   });
 });
 
+describe('lista no balcão (ADR-0023)', () => {
+  test('as colunas têm cabeçalho em texto: nome, telefone e veículos', () => {
+    const html = desenhar();
+    const cabecalho = /<div aria-hidden="true"[^>]*>(.*?)<\/div>/s.exec(html)?.[1] ?? '';
+    expect(textoVisivel(cabecalho)).toBe(
+      [
+        dicionarioPt['cliente.nome'],
+        dicionarioPt['cliente.telefone'],
+        dicionarioPt['cliente.veiculos'],
+      ].join(' '),
+    );
+  });
+
+  test('lista vazia ou carregando não mostra cabeçalho de coluna', () => {
+    expect(desenhar({ clientes: [] })).not.toContain('aria-hidden');
+    expect(desenhar({ clientes: null })).not.toContain('aria-hidden');
+  });
+
+  test('a lista não mostra leitura de ninguém, nem que a API mande uma (ADR-0022)', () => {
+    const comSobra = { ...yamada, leitura: 'ヤマダタロウ' };
+    expect(desenhar({ clientes: [comSobra] })).not.toContain('ヤマダタロウ');
+  });
+});
+
 describe('busca e estados da lista', () => {
   test('o campo de busca tem rótulo, limita o tamanho e mostra o que foi digitado', () => {
-    const html = desenhar({ busca: 'やまだ' });
-    expect(html).toMatch(/<input[^>]*type="search"[^>]*maxLength="200"[^>]*value="やまだ"/);
+    const html = desenhar({ busca: 'silva' });
+    expect(html).toMatch(/<input[^>]*type="search"[^>]*maxLength="200"[^>]*value="silva"/);
+    // ADR-0022: procura-se por nome ou telefone; leitura não existe mais.
+    expect(dicionarioPt['clientes.busca.rotulo']).not.toMatch(/leitura/i);
     expect(textoVisivel(html)).toContain(dicionarioPt['clientes.busca.rotulo']);
     expect(botoes(html)).toContain(dicionarioPt['clientes.busca.procurar']);
   });

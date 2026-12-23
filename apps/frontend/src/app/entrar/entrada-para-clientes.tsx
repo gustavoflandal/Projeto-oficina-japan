@@ -9,9 +9,10 @@
  * renova, lê o idioma e o papel — do mesmo jeito que numa aba recarregada. Um caminho só.
  */
 import type { ReactElement } from 'react';
+import { TELA_DE_CLIENTES } from '../navegacao';
 import { FormularioDeEntrada } from './formulario-de-entrada';
 
-export const DEPOIS_DA_ENTRADA = '/clientes';
+export const DEPOIS_DA_ENTRADA = TELA_DE_CLIENTES;
 
 export function EntradaParaClientes(): ReactElement {
   return <FormularioDeEntrada aoEntrar={() => window.location.assign(DEPOIS_DA_ENTRADA)} />;

@@ -8,7 +8,6 @@ export const ID_DO_GUSTAVO = '0c000000-0000-4000-8000-0000000000b2';
 export const yamada: Cliente = {
   id: ID_DA_YAMADA,
   nome: '山田太郎',
-  leitura: 'ヤマダタロウ',
   telefone: '090-1234-5678',
   veiculos: 2,
   arquivado: false,
@@ -17,7 +16,6 @@ export const yamada: Cliente = {
 export const gustavo: Cliente = {
   id: ID_DO_GUSTAVO,
   nome: 'Gustavo Silva',
-  leitura: null,
   telefone: null,
   veiculos: 0,
   arquivado: false,

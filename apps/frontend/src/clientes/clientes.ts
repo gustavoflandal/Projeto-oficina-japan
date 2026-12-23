@@ -20,14 +20,14 @@ export const CAMINHOS_DE_CLIENTE = {
   desarquivar: '/api/clientes/desarquivar',
 } as const;
 
-export const CAMPOS_DO_CLIENTE = ['nome', 'leitura', 'telefone', 'observacao'] as const;
+/** ADR-0022: sem leitura em kana. O nome aceita qualquer escrita. */
+export const CAMPOS_DO_CLIENTE = ['nome', 'telefone', 'observacao'] as const;
 export type CampoDoCliente = (typeof CAMPOS_DO_CLIENTE)[number];
 
 /** O que a lista mostra. O identificador serve para abrir a ficha e nunca vai para a marcação. */
 export interface Cliente {
   readonly id: string;
   readonly nome: string;
-  readonly leitura: string | null;
   readonly telefone: string | null;
   /** Inteiro (RG-002). */
   readonly veiculos: number;
@@ -39,17 +39,15 @@ export interface FichaDoCliente extends Cliente {
   readonly observacao: string | null;
 }
 
-/** O que o formulário manda: os quatro campos como estão na tela. Vazio é "sem valor". */
+/** O que o formulário manda: os três campos como estão na tela. Vazio é "sem valor". */
 export interface DadosDoCliente {
   readonly nome: string;
-  readonly leitura: string;
   readonly telefone: string;
   readonly observacao: string;
 }
 
 export interface Digitado {
   readonly nome: string;
-  readonly leitura: string;
   readonly telefone: string;
 }
 
@@ -68,8 +66,7 @@ export type Falha =
   | { readonly situacao: 'INDISPONIVEL'; readonly correlacao?: string };
 
 export type ResultadoDaLista =
-  | { readonly situacao: 'OK'; readonly clientes: Cliente[]; readonly cortada: boolean }
-  | Falha;
+  { readonly situacao: 'OK'; readonly clientes: Cliente[]; readonly cortada: boolean } | Falha;
 
 export type ResultadoDaFicha = { readonly situacao: 'OK'; readonly ficha: FichaDoCliente } | Falha;
 
@@ -89,14 +86,14 @@ const textoOuNulo = (valor: unknown): valor is string | null =>
 /** Um cliente com exatamente os campos da lista, ou null. Campo a mais não passa adiante. */
 function lerCliente(valor: unknown): Cliente | null {
   if (typeof valor !== 'object' || valor === null) return null;
-  const { id, nome, leitura, telefone, veiculos, arquivado } = valor as Record<string, unknown>;
+  const { id, nome, telefone, veiculos, arquivado } = valor as Record<string, unknown>;
   if (typeof id !== 'string' || !UUID.test(id)) return null;
   if (typeof nome !== 'string') return null;
-  if (!textoOuNulo(leitura) || !textoOuNulo(telefone)) return null;
+  if (!textoOuNulo(telefone)) return null;
   if (typeof veiculos !== 'number' || !Number.isSafeInteger(veiculos) || veiculos < 0) return null;
   // Sem "arquivado" não se presume ativo: a marca em texto depende deste campo.
   if (typeof arquivado !== 'boolean') return null;
-  return { id, nome, leitura, telefone, veiculos, arquivado };
+  return { id, nome, telefone, veiculos, arquivado };
 }
 
 function lerFicha(valor: unknown): FichaDoCliente | null {
@@ -152,7 +149,12 @@ async function pedir(
   if (resposta.status === 401) return SESSAO_ENCERRADA;
   const lido: unknown = await resposta.json().catch(() => null);
   if (resposta.status === 200 || resposta.status === 201) return { aceito: lido, resposta };
-  if (resposta.status >= 400 && resposta.status < 500 && typeof lido === 'object' && lido !== null) {
+  if (
+    resposta.status >= 400 &&
+    resposta.status < 500 &&
+    typeof lido === 'object' &&
+    lido !== null
+  ) {
     const { codigo, campo } = lido as Record<string, unknown>;
     if (typeof codigo === 'string' && CODIGO.test(codigo)) {
       const doCadastro = CAMPOS_DO_CLIENTE.find((nome) => nome === campo);
@@ -196,17 +198,17 @@ export function listarClientes(
 
 /** RN-02-011: quem já existe e parece ser a mesma pessoa. É aviso; não impede cadastro. */
 export function clientesParecidos(
-  { nome, leitura, telefone }: Digitado,
+  { nome, telefone }: Digitado,
   dependencias: DependenciasDeCliente,
 ): Promise<ResultadoDaLista> {
-  return pedirLista(CAMINHOS_DE_CLIENTE.parecidos, { nome, leitura, telefone }, dependencias);
+  return pedirLista(CAMINHOS_DE_CLIENTE.parecidos, { nome, telefone }, dependencias);
 }
 
 export function criarCliente(
-  { nome, leitura, telefone, observacao }: DadosDoCliente,
+  { nome, telefone, observacao }: DadosDoCliente,
   dependencias: DependenciasDeCliente,
 ): Promise<ResultadoDaFicha> {
-  return pedirFicha(CAMINHOS_DE_CLIENTE.criar, { nome, leitura, telefone, observacao }, dependencias);
+  return pedirFicha(CAMINHOS_DE_CLIENTE.criar, { nome, telefone, observacao }, dependencias);
 }
 
 export function abrirCliente(
@@ -218,14 +220,10 @@ export function abrirCliente(
 
 export function editarCliente(
   id: string,
-  { nome, leitura, telefone, observacao }: DadosDoCliente,
+  { nome, telefone, observacao }: DadosDoCliente,
   dependencias: DependenciasDeCliente,
 ): Promise<ResultadoDaFicha> {
-  return pedirFicha(
-    CAMINHOS_DE_CLIENTE.editar,
-    { id, nome, leitura, telefone, observacao },
-    dependencias,
-  );
+  return pedirFicha(CAMINHOS_DE_CLIENTE.editar, { id, nome, telefone, observacao }, dependencias);
 }
 
 /** RN-02-009 [INVIOLÁVEL]: só o dono. A tela não mostra o botão ao mecânico, e a API recusa. */

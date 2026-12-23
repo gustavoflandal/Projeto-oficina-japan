@@ -1,9 +1,12 @@
 /**
  * O desenho da lista de clientes (DOC-02 §6). Não guarda estado nem fala com a API.
  *
- * Mostra nome, leitura, telefone e quantos veículos. Não mostra identificador interno (RG-010):
- * abrir a ficha devolve o próprio cliente a quem chamou, e o identificador nunca vai para a
- * marcação.
+ * ADR-0023: desenhada para o balcão — nome, telefone e veículos em três colunas com cabeçalho. No
+ * celular as colunas se empilham dentro de cada linha.
+ *
+ * Mostra nome, telefone e quantos veículos (ADR-0022: sem leitura). Não mostra identificador
+ * interno (RG-010): abrir a ficha devolve o próprio cliente a quem chamou, e o identificador nunca
+ * vai para a marcação.
  *
  * RN-02-012: lista cortada DIZ que foi cortada, antes da lista. Sem isso o balcão conclui que
  * aqueles são todos os clientes da oficina.
@@ -27,12 +30,13 @@ import {
   BOTAO_SECUNDARIO,
   CAMPO,
   CARTAO,
+  COLUNAS_DA_LISTA,
   MARCA,
   ROTULO,
   TITULO,
 } from './estilos';
 
-/** O mesmo teto do nome: termo maior que isso não é nome, leitura nem telefone. */
+/** O mesmo teto do nome: termo maior que isso não é nome nem telefone. */
 const TAMANHO_MAXIMO_DA_BUSCA = 200;
 
 export interface PropriedadesDaLista {
@@ -55,8 +59,8 @@ export interface PropriedadesDaLista {
 }
 
 const ITEM =
-  'flex min-h-16 w-full flex-col gap-1 px-1 py-3 text-left focus:outline-none focus:ring-4 ' +
-  'focus:ring-ambar sm:flex-row sm:items-center sm:justify-between sm:gap-4';
+  `${COLUNAS_DA_LISTA} w-full items-center px-3 py-3 text-left hover:bg-nevoa ` +
+  'focus:outline-none focus:ring-4 focus:ring-ambar md:px-4';
 
 function ItemDaLista({
   textos,
@@ -68,22 +72,17 @@ function ItemDaLista({
   readonly aoAbrir: (cliente: Cliente) => void;
 }): ReactElement {
   return (
-    <li className="border-t border-tinta/15 first:border-t-0">
+    <li className="border-t border-tinta/15">
       <button type="button" className={ITEM} onClick={() => aoAbrir(cliente)}>
-        <span className="min-w-0">
-          <span className="block break-words text-lg font-semibold text-tinta">
-            {cliente.nome}{' '}
-            {cliente.arquivado ? (
-              <span className={MARCA}>{textos('clientes.arquivado')}</span>
-            ) : null}
-          </span>
-          {cliente.leitura === null ? null : (
-            <span className="block break-words text-sm text-tinta/70">{cliente.leitura}</span>
-          )}
+        <span className="block min-w-0 break-words text-lg font-semibold text-tinta">
+          {cliente.nome}{' '}
+          {cliente.arquivado ? <span className={MARCA}>{textos('clientes.arquivado')}</span> : null}
         </span>
-        <span className="shrink-0 text-base text-tinta/80 sm:text-right">
-          <span className="block">{cliente.telefone ?? textos('clientes.sem-telefone')}</span>
-          <span className="block text-sm">{textoDeVeiculos(textos, cliente.veiculos)}</span>
+        <span className="block text-base text-tinta/80">
+          {cliente.telefone ?? textos('clientes.sem-telefone')}
+        </span>
+        <span className="block text-base text-tinta/80">
+          {textoDeVeiculos(textos, cliente.veiculos)}
         </span>
       </button>
     </li>
@@ -118,7 +117,7 @@ export function ListaDeClientes({
         </button>
       </div>
 
-      <form role="search" className="mt-6" noValidate onSubmit={aoProcurar}>
+      <form role="search" className={`${CARTAO} mt-6`} noValidate onSubmit={aoProcurar}>
         <label htmlFor="busca" className={ROTULO}>
           {textos('clientes.busca.rotulo')}
         </label>
@@ -133,7 +132,7 @@ export function ListaDeClientes({
             autoCapitalize="none"
             spellCheck={false}
             enterKeyHint="search"
-            className={CAMPO}
+            className={`${CAMPO} sm:flex-1`}
             onChange={(evento) => aoMudarBusca(evento.target.value)}
           />
           <button type="submit" className={BOTAO_PRINCIPAL}>
@@ -146,7 +145,7 @@ export function ListaDeClientes({
           ) : null}
         </div>
         {podeVerArquivados ? (
-          <label className="mt-4 flex min-h-14 items-center gap-3 text-base text-tinta">
+          <label className="mt-4 flex min-h-12 w-fit items-center gap-3 text-base text-tinta">
             <input
               type="checkbox"
               name="arquivados"
@@ -166,21 +165,38 @@ export function ListaDeClientes({
             {textos('clientes.cortada')}
           </p>
         ) : null}
-        <section className={CARTAO}>
+        <section className="overflow-hidden rounded-xl bg-white shadow-sm">
           {clientes === null ? (
             falha === null ? (
-              <p className="text-lg text-tinta/80">{textos('clientes.carregando')}</p>
+              <p className="p-5 text-lg text-tinta/80">{textos('clientes.carregando')}</p>
             ) : null
           ) : clientes.length === 0 ? (
-            <p className="text-lg text-tinta/80">
+            <p className="p-5 text-lg text-tinta/80">
               {textos(comBusca ? 'clientes.vazia.busca' : 'clientes.vazia')}
             </p>
           ) : (
-            <ul>
-              {clientes.map((cliente) => (
-                <ItemDaLista key={cliente.id} textos={textos} cliente={cliente} aoAbrir={aoAbrir} />
-              ))}
-            </ul>
+            <div>
+              {/* Cabeçalho das colunas do balcão. Fora da leitura de tela: cada linha já diz o
+                  nome, o telefone e "2 veículos" por extenso. */}
+              <div
+                aria-hidden="true"
+                className={`${COLUNAS_DA_LISTA} hidden bg-nevoa/60 px-4 py-3 text-sm font-semibold uppercase tracking-wide text-tinta/70`}
+              >
+                <span>{textos('cliente.nome')}</span>
+                <span>{textos('cliente.telefone')}</span>
+                <span>{textos('cliente.veiculos')}</span>
+              </div>
+              <ul>
+                {clientes.map((cliente) => (
+                  <ItemDaLista
+                    key={cliente.id}
+                    textos={textos}
+                    cliente={cliente}
+                    aoAbrir={aoAbrir}
+                  />
+                ))}
+              </ul>
+            </div>
           )}
         </section>
       </div>
