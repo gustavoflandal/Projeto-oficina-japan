@@ -491,6 +491,12 @@ formatação existe **apenas na raiz**, em `pnpm lint`, que é `pnpm -r run lint
 `prettier --check`. Nesta sessão vários "lint limpo" foram reportados depois de rodar só o do
 pacote, e 16 arquivos ficaram fora de formato. **Rode `pnpm lint` na raiz.**
 
+**Acrescentado em 22/12/2026, por decisão do controlador:** a tarefa inclui **sair da sessão** —
+rota `POST /autenticacao/sair` que expira o cookie, e o botão na barra lateral. Veio como
+`[DEBITO]` honesto do implementador, mas a proibição 14 não deixa adiá-lo: balcão com máquina
+compartilhada e sessão de 12 horas, e sem sair não se troca de pessoa. **Limite a declarar:** a
+sessão não tem registro no servidor, então sair limpa o cookie e **não** invalida token já copiado.
+
 **Arquivos:**
 - Criar: `apps/frontend/src/app/clientes/page.tsx`, `lista-de-clientes.tsx`, `ficha-do-cliente.tsx`, `formulario-de-cliente.tsx`
 - Modificar: `apps/frontend/src/i18n/textos.ts`
