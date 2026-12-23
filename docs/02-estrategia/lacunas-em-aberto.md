@@ -27,6 +27,7 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 
 | LACUNA-021 | Como acrescentar chave estrangeira composta a tabela já povoada e com `FORCE ROW LEVEL SECURITY`. Medido na CAD-1: `ADD FOREIGN KEY` falha para o dono comum, e validar oficina por oficina dentro de contexto produz restrição **falsamente** dada por validada. O caminho que funciona desliga o `FORCE` das duas tabelas pelo tempo da validação. Atinge o `[DEBITO]` da `0002:145`, que a `0002` não pode mais editar | Pagar o débito da chave composta da auditoria, que depende da LACUNA-001 | Aberta |
 | LACUNA-022 | Nome de cliente viaja em `?busca=` na chamada do servidor do frontend para a API. Cadeia de registro de acesso costuma gravar a linha de consulta inteira, então o nome do cliente da oficina pode acabar em log que ninguém decidiu guardar. Medido na CAD-1 Task 7 | Decidir o registro de acesso, junto com a LACUNA-001 (APPI) | Aberta |
+| LACUNA-023 | Como o dono acha um veículo arquivado para desarquivar. Hoje o único caminho é tentar cadastrar a placa de novo e ler o identificador no erro `VEI_PLACA_DE_ARQUIVADO`. Apurado na CAD-1B Task 8 | Telas de veículo (Task 9), ou a primeira vez que uma oficina arquivar por engano | Aberta |
 | LACUNA-020 | Política de conteúdo (`Content-Security-Policy` para script) no frontend. Hoje a página só é proibida de ser embutida. Era um item do detalhe da LACUNA-018 e **não foi decidido** quando ela fechou: separado em 22/12/2026 para não ficar dado por resolvido | Defesa em profundidade contra script injetado. Não bloqueia a construção; importa antes de dado real, porque o cookie `HttpOnly` protege o token e não protege o que um script faça em nome da sessão aberta | Aberta |
 | LACUNA-019 | Se o telefone basta como contato do cliente da oficina, ou se o aviso de shaken vai precisar de outro canal gravado no cadastro (LINE, email) | Cadastro de cliente completo e aviso de shaken (DOC-06) | Aberta |
 
@@ -163,3 +164,27 @@ Minha inclinação é a primeira, porque a regra do log precisa existir de todo 
 projeto decide junto com a APPI, não antes.
 
 Apurado em 22/12/2026, na Task 7 da CAD-1.
+
+
+## LACUNA-023 — achar veículo arquivado para desarquivar
+
+Arquivar veículo existe e funciona. **Desarquivar também** — o que não existe é o caminho até ele.
+
+O veículo arquivado sai da lista, da busca e da contagem do cliente, de propósito (RN-03-010). Então
+o único jeito de um dono chegar nele hoje é **tentar cadastrar a mesma placa de novo** e ler o
+identificador que vem no erro `VEI_PLACA_DE_ARQUIVADO`. Isso é descobrir por acidente, e esbarra na
+`RG-010`, que proíbe identificador interno aparecer para o usuário.
+
+O caso real: a oficina arquiva o carro achando que o cliente não volta, e ele volta seis meses
+depois. Hoje o balcão não consegue trazê-lo de volta sem ajuda.
+
+Opções:
+
+- **Filtro de arquivados na lista de veículos, só para o dono**, como já existe na lista de clientes.
+  É o caminho simétrico, e o mais provável.
+- **Busca que encontra arquivado e o mostra marcado**, sem filtro próprio.
+- **Nada agora**, e o dono usa o banco quando acontecer. Barato, e transfere o problema.
+
+Minha inclinação é a primeira, pela simetria com cliente — mas é decisão do dono, e cabe na Task 9.
+
+Apurado em 23/12/2026, na Task 8 da CAD-1B.
