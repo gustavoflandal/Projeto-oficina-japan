@@ -20,12 +20,14 @@ const lista = (parte: Partial<PropriedadesDaListaDeVeiculos> = {}): string =>
       busca=""
       buscaAplicada=""
       incluirClienteArquivado={false}
+      incluirArquivados={false}
       falha={null}
       aoMudarBusca={nada}
       aoProcurar={nada}
       aoVerTodos={nada}
       aoTentarDeNovo={nada}
       aoMudarClienteArquivado={nada}
+      aoMudarArquivados={nada}
       aoAbrir={nada}
       aoCadastrar={nada}
       {...parte}
@@ -80,8 +82,20 @@ describe('a lista de veículos (DOC-03 §6)', () => {
     expect(lista({ papel: 'mecanico' })).not.toMatch(/type="checkbox"|arquivad/i);
   });
 
-  test('não há filtro de veículo arquivado (LACUNA-023)', () => {
-    expect(textoVisivel(lista())).not.toMatch(/veículos? arquivados?|mostrar .*arquivados/i);
+  test('ADR-0028: o dono tem o filtro de veículos arquivados; o mecânico não', () => {
+    expect(textoVisivel(lista())).toContain(dicionarioPt['veiculos.arquivados.incluir']);
+    expect(lista()).toMatch(/name="arquivados"/);
+    expect(lista({ papel: 'mecanico' })).not.toMatch(/name="arquivados"/);
+  });
+
+  test('ADR-0028: o veículo arquivado vem marcado em TEXTO (RG-011), e só ele', () => {
+    const guardado = { ...corolla, arquivado: true };
+    expect(textoVisivel(lista({ veiculos: [guardado] }))).toContain(
+      '品川 300 あ 12-34 Veículo arquivado',
+    );
+    expect(textoVisivel(lista({ veiculos: [corolla] }))).not.toContain(
+      dicionarioPt['veiculos.arquivado'],
+    );
   });
 
   test('lista que falhou tem como tentar de novo, sem cartão vazio', () => {

@@ -3,8 +3,11 @@
  *
  * Mostra placa como foi digitada (RN-03-004), modelo, cliente e a data do vencimento do shaken,
  * com "Vencido" em texto (RG-011). Quem apura o vencido é a API. A janela de 90, 60 e 30 dias é do
- * DOC-06 e não está aqui. Não há identificador na marcação (RG-010), nem filtro de veículo
- * arquivado (LACUNA-023), nem botão de apagar (RN-03-010 [INVIOLÁVEL]).
+ * DOC-06 e não está aqui. Não há identificador na marcação (RG-010) nem botão de apagar
+ * (RN-03-010 [INVIOLÁVEL]).
+ *
+ * ADR-0028: o dono liga "mostrar também os veículos arquivados"; eles vêm marcados em texto
+ * (RG-011). A opção não existe para o mecânico.
  */
 import type { FormEvent, ReactElement } from 'react';
 import type { FalhaDaTela } from '../../clientes/estado-do-painel';
@@ -41,12 +44,14 @@ export interface PropriedadesDaListaDeVeiculos {
   readonly busca: string;
   readonly buscaAplicada: string;
   readonly incluirClienteArquivado: boolean;
+  readonly incluirArquivados: boolean;
   readonly falha: FalhaDaTela | null;
   readonly aoMudarBusca: (texto: string) => void;
   readonly aoProcurar: (evento: FormEvent<HTMLFormElement>) => void;
   readonly aoVerTodos: () => void;
   readonly aoTentarDeNovo: () => void;
   readonly aoMudarClienteArquivado: (incluir: boolean) => void;
+  readonly aoMudarArquivados: (incluir: boolean) => void;
   readonly aoAbrir: (veiculo: VeiculoDaLista) => void;
   readonly aoCadastrar: () => void;
 }
@@ -70,7 +75,10 @@ export function LinhasDeVeiculo({
         <li key={veiculo.id} className="border-t border-tinta/15">
           <button type="button" className={ITEM} onClick={() => aoAbrir(veiculo)}>
             <span className="block min-w-0 break-words text-lg font-semibold text-tinta">
-              {veiculo.placa}
+              {veiculo.placa}{' '}
+              {veiculo.arquivado ? (
+                <span className={MARCA}>{textos('veiculos.arquivado')}</span>
+              ) : null}
             </span>
             <span className="block min-w-0 break-words text-base text-tinta/80">
               {veiculo.modelo}
@@ -97,12 +105,14 @@ export function ListaDeVeiculos({
   busca,
   buscaAplicada,
   incluirClienteArquivado,
+  incluirArquivados,
   falha,
   aoMudarBusca,
   aoProcurar,
   aoVerTodos,
   aoTentarDeNovo,
   aoMudarClienteArquivado,
+  aoMudarArquivados,
   aoAbrir,
   aoCadastrar,
 }: PropriedadesDaListaDeVeiculos): ReactElement {
@@ -143,6 +153,18 @@ export function ListaDeVeiculos({
             </button>
           ) : null}
         </div>
+        {papel === 'dono' ? (
+          <label className="mt-4 flex min-h-12 w-fit items-center gap-3 text-base text-tinta">
+            <input
+              type="checkbox"
+              name="arquivados"
+              className="h-6 w-6 accent-petroleo"
+              checked={incluirArquivados}
+              onChange={(evento) => aoMudarArquivados(evento.target.checked)}
+            />
+            <span>{textos('veiculos.arquivados.incluir')}</span>
+          </label>
+        ) : null}
         {papel === 'dono' ? (
           <label className="mt-4 flex min-h-12 w-fit items-center gap-3 text-base text-tinta">
             <input

@@ -139,6 +139,100 @@ describe('a página de veículos', () => {
   });
 });
 
+describe('veículos arquivados na lista (ADR-0028)', () => {
+  test('o dono liga, o pedido leva, e continua ligado ao procurar de novo', async () => {
+    const e = await aberta();
+    e.controle.veiculos.mudarArquivados(true);
+    expect(e.pedidos.at(-1)?.corpo.arquivados).toBe(true);
+    e.controle.veiculos.mudarBuscaDeCliente('');
+    e.controle.veiculos.mudarBusca('fit');
+    e.controle.veiculos.procurar();
+    expect(e.pedidos.at(-1)?.corpo).toMatchObject({ busca: 'fit', arquivados: true });
+    e.controle.veiculos.mudarArquivados(false);
+    expect(e.pedidos.at(-1)?.corpo.arquivados).toBe(false);
+  });
+
+  test('o mecânico não liga', async () => {
+    const e = await aberta('VEICULOS', 'mecanico');
+    e.controle.veiculos.mudarArquivados(true);
+    expect(e.pedidos.at(-1)?.corpo.arquivados).toBe(false);
+  });
+
+  test('desarquivar a partir da lista filtrada e voltar pede a lista de novo, com o filtro', async () => {
+    const e = await aberta();
+    await e.noAr(LISTAR).responder(lista());
+    e.controle.veiculos.mudarArquivados(true);
+    const guardado = { ...corolla, arquivado: true };
+    await e.noAr(LISTAR).responder(lista([guardado]));
+    e.controle.veiculos.abrir(guardado);
+    await e.noAr(ABRIR).responder(json(200, { ...fichaDoCorolla, arquivado: true }));
+    e.controle.veiculos.mudarArquivado(false);
+    await e.noAr('/api/veiculos/desarquivar').responder(json(200, fichaDoCorolla));
+    e.controle.veiculos.voltar();
+    expect(e.noAr(LISTAR).corpo.arquivados).toBe(true);
+  });
+});
+
+describe('Q-M1: o dono vira mecânico com um pedido no ar', () => {
+  const comNome = {
+    ...corolla,
+    cliente: { id: ID_DA_DONA, nome: 'Zulmira Arquivada', arquivado: true },
+  };
+
+  /** Uma gravação recusada por permissão faz a tela reler o papel. */
+  async function rebaixar(e: Awaited<ReturnType<typeof aberta>>): Promise<void> {
+    await e.noAr(EDITAR).responder(json(403, { codigo: 'SEG_SEM_PERMISSAO' }));
+    await e
+      .noAr(SESSAO)
+      .responder(
+        json(200, { idioma: 'pt-BR', papel: 'mecanico', terminaEmSegundos: 43_200, marca: MARCA }),
+      );
+    await e.noAr(RENOVAR).responder(json(200, { expiraEmSegundos: 900 }));
+    expect(e.estado().sessao?.papel).toBe('mecanico');
+  }
+
+  test.each([
+    ['sem filtro', false],
+    ['com os arquivados ligados', true],
+  ])('a lista pedida como dono não entra (%s)', async (_caso, filtro) => {
+    const e = await aberta();
+    if (filtro) e.controle.veiculos.mudarArquivados(true);
+    const atrasadas = e.pedidos.filter((p) => p.url === LISTAR && !p.respondido);
+    e.controle.veiculos.abrir(corolla);
+    await e.noAr(ABRIR).responder(json(200, fichaDoCorolla));
+    e.controle.veiculos.editar();
+    e.controle.veiculos.digitar('modelo', 'outro');
+    e.controle.veiculos.enviar();
+    await rebaixar(e);
+    e.controle.veiculos.voltar();
+    e.controle.veiculos.voltar();
+    for (const atrasada of atrasadas) await atrasada.responder(lista([comNome]));
+    expect(JSON.stringify(e.estado())).not.toContain('Zulmira');
+    // E a lista é pedida de novo, já como mecânico.
+    expect(e.noAr(LISTAR).corpo).toMatchObject({ arquivados: false, clienteArquivado: false });
+  });
+
+  test('os veículos do cliente pedidos como dono também não entram', async () => {
+    const e = await aberta('CLIENTES');
+    await e.noAr(CLIENTES).responder(json(200, { clientes: [yamada], cortada: false }));
+    e.controle.abrirFicha(yamada);
+    await e.noAr(ABRIR_CLIENTE).responder(json(200, { ...yamada, observacao: null }));
+    const atrasada = e.noAr(LISTAR);
+    e.controle.editar();
+    e.controle.enviar();
+    await e.noAr('/api/clientes/editar').responder(json(403, { codigo: 'SEG_SEM_PERMISSAO' }));
+    await e
+      .noAr(SESSAO)
+      .responder(
+        json(200, { idioma: 'pt-BR', papel: 'mecanico', terminaEmSegundos: 43_200, marca: MARCA }),
+      );
+    await e.noAr(RENOVAR).responder(json(200, { expiraEmSegundos: 900 }));
+    e.controle.voltar();
+    await atrasada.responder(lista([comNome]));
+    expect(JSON.stringify(e.estado())).not.toContain('Zulmira');
+  });
+});
+
 describe('o seletor de cliente não oferece arquivado', () => {
   test('pede SEM arquivados, mesmo com o dono tendo ligado arquivados em outro lugar', async () => {
     const e = await aberta('CLIENTES');
@@ -300,6 +394,7 @@ describe('os veículos do cliente (DOC-02 §6)', () => {
       busca: '',
       cliente: ID_DA_DONA,
       clienteArquivado: false,
+      arquivados: false,
     });
     await e.noAr(LISTAR).responder(lista());
     expect(e.v().doCliente?.lista?.veiculos).toEqual([corolla]);

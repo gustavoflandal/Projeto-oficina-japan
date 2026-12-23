@@ -11,7 +11,8 @@
  * para duas gravações ao mesmo tempo. `donoDaPlaca` só serve para DESCREVER a recusa depois dela.
  *
  * RN-03-010 [INVIOLÁVEL]: não há instrução de remover linha, e o papel do banco não tem o
- * privilégio. A única consulta que devolve vários veículos, `listar`, filtra `not v.arquivado`.
+ * privilégio. A única consulta que devolve vários veículos, `listar`, filtra `not v.arquivado`,
+ * salvo quando o dono pede (ADR-0028); o arquivado vem marcado.
  *
  * Cliente arquivado visto pelo veículo (ADR-0027, sobre a RN-02-013 [INVIOLÁVEL] e a RN-02-014):
  * - NA LISTA, quem não é dono não recebe o nome nem o identificador dele: só a marca de
@@ -51,6 +52,8 @@ export interface VeiculoDaLista {
   readonly vencimentoShaken: string | null;
   /** RN-03-008: anterior a hoje em JST. */
   readonly vencido: boolean;
+  /** Com este campo a tela escreve "arquivado" na linha, em texto (RG-011, ADR-0028). */
+  readonly arquivado: boolean;
 }
 
 export interface FichaDoVeiculo extends VeiculoDaLista {
@@ -58,7 +61,6 @@ export interface FichaDoVeiculo extends VeiculoDaLista {
   readonly ano: number | null;
   readonly quilometragem: number | null;
   readonly observacao: string | null;
-  readonly arquivado: boolean;
 }
 
 /** Os campos que o usuário preenche, com as formas normalizadas. */
@@ -109,6 +111,11 @@ export interface OpcoesDaListaDeVeiculos {
    * lido no banco. Sem valor padrão de propósito.
    */
   readonly mostrarClienteArquivado: boolean;
+  /**
+   * ADR-0028: se a lista traz veículo arquivado. Só `true` para o dono que pede, com o papel lido
+   * no banco. Sem valor padrão de propósito.
+   */
+  readonly incluirArquivados: boolean;
 }
 
 /** A data vai como texto para não virar `Date`, que carrega hora e fuso. */
@@ -131,7 +138,8 @@ const clienteNaLista = (mostrar: number): string => `case
 const colunas = (hoje: number, cliente: string): string => `v.id, v.placa, v.modelo,
   ${cliente} as cliente,
   ${VENCIMENTO} as "vencimentoShaken",
-  coalesce(v.vencimento_shaken < $${hoje}::date, false) as vencido`;
+  coalesce(v.vencimento_shaken < $${hoje}::date, false) as vencido,
+  v.arquivado`;
 
 const DE = `oficina.veiculo v
   join oficina.cliente c on c.empresa_id = v.empresa_id and c.id = v.cliente_id`;
@@ -180,7 +188,7 @@ export class VeiculoRepositorio {
     hoje: string,
   ): Promise<FichaDoVeiculo | null> {
     const { rows } = await conexao.query<FichaDoVeiculo>(
-      `select ${colunas(3, CLIENTE)}, v.ano, v.quilometragem, v.observacao, v.arquivado
+      `select ${colunas(3, CLIENTE)}, v.ano, v.quilometragem, v.observacao
          from ${DE}
         where v.empresa_id = $1 and v.id = $2`,
       [empresaId, id, hoje],
@@ -228,7 +236,7 @@ export class VeiculoRepositorio {
   }
 
   /**
-   * A lista do balcão, só de veículo não arquivado (RN-03-010), com teto. O termo é procurado com
+   * A lista do balcão, com teto. Arquivado só entra quando o dono pede (RN-03-010, ADR-0028). O termo é procurado com
    * `strpos`: não há curinga para escapar.
    */
   async listar(
@@ -264,10 +272,12 @@ export class VeiculoRepositorio {
       parametros.push(filtro.clienteId);
       filtragem += ` and v.cliente_id = $${parametros.length}`;
     }
+    // Qualquer coisa que não seja `true` mantém o filtro.
+    const semArquivado = opcoes.incluirArquivados === true ? '' : 'and not v.arquivado';
     const { rows } = await conexao.query<VeiculoDaLista>(
       `select ${colunas(3, clienteNaLista(4))}
          from ${DE}
-        where v.empresa_id = $1 and not v.arquivado ${filtragem}
+        where v.empresa_id = $1 ${semArquivado} ${filtragem}
         order by v.placa_normalizada collate "C", v.id
         limit $2`,
       parametros,

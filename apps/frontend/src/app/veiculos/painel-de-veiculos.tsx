@@ -34,6 +34,7 @@ export function PainelDeVeiculos({
         busca={veiculos.busca}
         buscaAplicada={veiculos.buscaAplicada}
         incluirClienteArquivado={veiculos.incluirClienteArquivado}
+        incluirArquivados={veiculos.incluirArquivados}
         falha={falha}
         aoMudarBusca={(texto) => controle.mudarBusca(texto)}
         aoProcurar={(evento) => {
@@ -43,6 +44,7 @@ export function PainelDeVeiculos({
         aoVerTodos={() => controle.verTodos()}
         aoTentarDeNovo={() => controle.tentarListaDeNovo()}
         aoMudarClienteArquivado={(incluir) => controle.mudarClienteArquivado(incluir)}
+        aoMudarArquivados={(incluir) => controle.mudarArquivados(incluir)}
         aoAbrir={(veiculo) => controle.abrir(veiculo)}
         aoCadastrar={() => controle.cadastrar()}
       />

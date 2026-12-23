@@ -44,7 +44,7 @@ const corpoDoVeiculo = z.strictObject({
   observacao: opcional,
 });
 
-const PARAMETROS = ['busca', 'cliente', 'cliente_arquivado'];
+const PARAMETROS = ['busca', 'cliente', 'cliente_arquivado', 'arquivados'];
 
 @Controller('veiculos')
 export class VeiculoController {
@@ -62,12 +62,15 @@ export class VeiculoController {
 
   /**
    * `?busca=` procura por placa, modelo ou cliente. `?cliente=<id>` traz só os veículos dele
-   * (DOC-02 §6). Veículo arquivado não vem, para papel nenhum.
+   * (DOC-02 §6).
+   *
+   * `?arquivados=incluir` PEDE os veículos arquivados junto (ADR-0028). É pedido, não permissão: o
+   * serviço só atende se o papel lido no banco for dono; o mecânico recebe o mesmo que receberia
+   * sem pedir, sem recusa que confirme que há algo arquivado.
    *
    * `?cliente_arquivado=incluir` PEDE que a busca case também o nome de cliente arquivado. É
    * pedido, não permissão (RN-02-013 [INVIOLÁVEL]): o serviço só atende se o papel lido no banco
-   * for dono. O nome diz que o alargamento é sobre o CLIENTE: `arquivados` fica livre para o
-   * veículo arquivado (LACUNA-023), e aqui é recusado.
+   * for dono. Este alarga a BUSCA pelo cliente; `arquivados` é sobre o VEÍCULO.
    */
   @Get()
   @Autenticada()
@@ -83,7 +86,12 @@ export class VeiculoController {
     if (clienteArquivado !== undefined && clienteArquivado !== 'incluir') {
       throw new BadRequestException();
     }
+    const arquivados = lerTermo(consulta, 'arquivados');
+    if (arquivados !== undefined && arquivados !== 'incluir') {
+      throw new BadRequestException();
+    }
     return this.veiculos.listar(contexto, {
+      pedeArquivados: arquivados === 'incluir',
       busca: lerTermo(consulta, 'busca'),
       clienteId: lerTermo(consulta, 'cliente'),
       pedeClienteArquivado: clienteArquivado === 'incluir',

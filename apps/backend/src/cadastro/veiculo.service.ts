@@ -71,6 +71,8 @@ export interface PedidoDeLista {
   readonly busca?: string;
   readonly clienteId?: string;
   readonly pedeClienteArquivado: boolean;
+  /** Veículos arquivados junto (ADR-0028). */
+  readonly pedeArquivados: boolean;
 }
 
 /** `[PREMISSA: o DOC-03 não diz teto; o mesmo da lista de clientes, RN-02-012]` */
@@ -299,7 +301,7 @@ export class VeiculoService {
    *
    * RN-02-013 [INVIOLÁVEL] e ADR-0027: o papel é lido no banco nesta transação, em todo pedido de
    * lista. Só o dono recebe o nome de cliente arquivado, e só o dono que pede tem a busca casando
-   * esse nome. O pedido não traz veículo arquivado (LACUNA-023).
+   * esse nome. ADR-0028: só o dono que pede recebe veículo arquivado.
    */
   listar(contexto: ContextoDeEmpresa, pedido: PedidoDeLista): Promise<ListaDeVeiculos> {
     const { busca, clienteId } = pedido;
@@ -316,6 +318,7 @@ export class VeiculoService {
         limite: LIMITE_DA_LISTA_DE_VEICULOS + 1,
         incluirClientesArquivados: dono && pedido.pedeClienteArquivado === true,
         mostrarClienteArquivado: dono,
+        incluirArquivados: dono && pedido.pedeArquivados === true,
       });
       return {
         veiculos: linhas.slice(0, LIMITE_DA_LISTA_DE_VEICULOS),

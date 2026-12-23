@@ -36,11 +36,14 @@ export interface NucleoDoControle {
 export interface ControleDeVeiculos {
   /** Chamado pelo controle do balcão depois de cada acontecimento. */
   pedirSeFaltar(evento: Evento): void;
+  /** O que está no ar deixa de valer: a resposta será ignorada e pedida de novo. */
+  descartarPedidos(): void;
   mudarBusca(texto: string): void;
   procurar(): void;
   verTodos(): void;
   tentarListaDeNovo(): void;
   mudarClienteArquivado(incluir: boolean): void;
+  mudarArquivados(incluir: boolean): void;
   abrir(veiculo: VeiculoDaLista): void;
   /** A partir da ficha do cliente: voltar é para ela. */
   abrirDoCliente(veiculo: VeiculoDaLista): void;
@@ -74,17 +77,27 @@ export function criarControleDeVeiculos(nucleo: NucleoDoControle): ControleDeVei
   function pedirLista(pedidaAgora: boolean): void {
     const estado = ler();
     const aba = daAba();
-    const { visao, lista, buscaAplicada, incluirClienteArquivado } = estado.veiculos;
+    const { visao, lista, buscaAplicada, incluirClienteArquivado, incluirArquivados } =
+      estado.veiculos;
     if (aba === null || estado.tela !== 'VEICULOS' || visao.tipo !== 'LISTA') return;
     if (lista !== null || estado.falha !== null) return;
     const aindaVale = nestaSessao();
-    const chave = JSON.stringify([aba.marca, buscaAplicada, incluirClienteArquivado]);
+    const chave = JSON.stringify([
+      aba.marca,
+      buscaAplicada,
+      incluirClienteArquivado,
+      incluirArquivados,
+    ]);
     if (listaNoAr === chave && !pedidaAgora) return;
     pedidoDaLista += 1;
     const pedido = pedidoDaLista;
     listaNoAr = chave;
     void listarVeiculos(
-      { busca: buscaAplicada, clienteArquivado: incluirClienteArquivado },
+      {
+        busca: buscaAplicada,
+        clienteArquivado: incluirClienteArquivado,
+        arquivados: incluirArquivados,
+      },
       aba,
     ).then((resultado) => {
       if (pedido !== pedidoDaLista) return;
@@ -112,22 +125,26 @@ export function criarControleDeVeiculos(nucleo: NucleoDoControle): ControleDeVei
     const pedido = pedidoDoCliente;
     doClienteNoAr = chave;
     const aindaVale = nestaSessao();
-    void listarVeiculos({ busca: '', cliente: clienteId, clienteArquivado: false }, aba).then(
-      (resultado) => {
-        if (pedido !== pedidoDoCliente) return;
-        doClienteNoAr = null;
-        if (!aindaVale()) return;
-        if (resultado.situacao === 'OK') {
-          const { veiculos, cortada } = resultado;
-          despachar({ tipo: 'DO_CLIENTE_CHEGOU', clienteId, lista: { veiculos, cortada } });
-        } else if (resultado.situacao === 'SESSAO_ENCERRADA') {
-          tratar(resultado);
-        } else {
-          // A falha fica na parte dos veículos: a ficha do cliente continua valendo.
-          despachar({ tipo: 'DO_CLIENTE_CHEGOU', clienteId, lista: null });
-        }
-      },
-    );
+    const pedidoAoServidor = {
+      busca: '',
+      cliente: clienteId,
+      clienteArquivado: false,
+      arquivados: false,
+    };
+    void listarVeiculos(pedidoAoServidor, aba).then((resultado) => {
+      if (pedido !== pedidoDoCliente) return;
+      doClienteNoAr = null;
+      if (!aindaVale()) return;
+      if (resultado.situacao === 'OK') {
+        const { veiculos, cortada } = resultado;
+        despachar({ tipo: 'DO_CLIENTE_CHEGOU', clienteId, lista: { veiculos, cortada } });
+      } else if (resultado.situacao === 'SESSAO_ENCERRADA') {
+        tratar(resultado);
+      } else {
+        // A falha fica na parte dos veículos: a ficha do cliente continua valendo.
+        despachar({ tipo: 'DO_CLIENTE_CHEGOU', clienteId, lista: null });
+      }
+    });
   }
 
   function procurarCliente(): void {
@@ -185,16 +202,36 @@ export function criarControleDeVeiculos(nucleo: NucleoDoControle): ControleDeVei
     });
   }
 
+  function descartarPedidos(): void {
+    pedidoDaLista += 1;
+    listaNoAr = null;
+    pedidoDoCliente += 1;
+    doClienteNoAr = null;
+  }
+
+  /** A lista como está na tela, pedida de novo com o que mudar. */
+  function pedirDeNovo(parte: {
+    readonly busca?: string;
+    readonly incluir?: boolean;
+    readonly arquivados?: boolean;
+  }): void {
+    const { buscaAplicada, incluirClienteArquivado, incluirArquivados } = ler().veiculos;
+    despachar({
+      tipo: 'LISTA_PEDIDA',
+      busca: buscaAplicada,
+      incluir: incluirClienteArquivado,
+      arquivados: incluirArquivados,
+      ...parte,
+    });
+  }
+
   return {
+    descartarPedidos,
+
     pedirSeFaltar(evento) {
       const lista = evento.tipo === 'VEICULOS' ? evento.evento.tipo : null;
       // Uma gravação voltou: lista pedida antes dela não é mais a da tela.
-      if (lista === 'FICHA_CHEGOU' || evento.tipo === 'FICHA_CHEGOU') {
-        pedidoDaLista += 1;
-        listaNoAr = null;
-        pedidoDoCliente += 1;
-        doClienteNoAr = null;
-      }
+      if (lista === 'FICHA_CHEGOU' || evento.tipo === 'FICHA_CHEGOU') descartarPedidos();
       pedirLista(lista === 'LISTA_PEDIDA');
       pedirDoCliente();
     },
@@ -204,31 +241,26 @@ export function criarControleDeVeiculos(nucleo: NucleoDoControle): ControleDeVei
     },
 
     procurar() {
-      const { busca, incluirClienteArquivado } = ler().veiculos;
-      despachar({ tipo: 'LISTA_PEDIDA', busca, incluir: incluirClienteArquivado });
+      pedirDeNovo({ busca: ler().veiculos.busca });
     },
 
     verTodos() {
       despachar({ tipo: 'BUSCA_DIGITADA', texto: '' });
-      despachar({
-        tipo: 'LISTA_PEDIDA',
-        busca: '',
-        incluir: ler().veiculos.incluirClienteArquivado,
-      });
+      pedirDeNovo({ busca: '' });
     },
 
     tentarListaDeNovo() {
       const { fase, falha, veiculos } = ler();
       if (fase !== 'ABERTA' || veiculos.lista !== null || falha === null) return;
-      despachar({
-        tipo: 'LISTA_PEDIDA',
-        busca: veiculos.buscaAplicada,
-        incluir: veiculos.incluirClienteArquivado,
-      });
+      pedirDeNovo({});
     },
 
     mudarClienteArquivado(incluir) {
-      despachar({ tipo: 'LISTA_PEDIDA', busca: ler().veiculos.buscaAplicada, incluir });
+      pedirDeNovo({ incluir });
+    },
+
+    mudarArquivados(incluir) {
+      pedirDeNovo({ arquivados: incluir });
     },
 
     abrir(veiculo) {

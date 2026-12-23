@@ -92,6 +92,8 @@ export const dicionarioPt = {
   'veiculos.cadastrar': 'Cadastrar veículo',
   'veiculos.busca.rotulo': 'Procurar por placa, modelo ou cliente',
   'veiculos.cliente-arquivado.incluir': 'Procurar também pelo nome de cliente arquivado',
+  'veiculos.arquivados.incluir': 'Mostrar também os veículos arquivados',
+  'veiculos.arquivado': 'Veículo arquivado',
   'veiculos.carregando': 'Carregando…',
   'veiculos.vazia': 'Nenhum veículo cadastrado ainda.',
   'veiculos.vazia.busca': 'Nenhum veículo encontrado nessa busca.',
@@ -161,7 +163,7 @@ export const dicionarioPt = {
     'A placa precisa ter letras ou números. Só traço ou ponto não identifica um carro.',
   'erro.veiculo.placa-repetida': 'Já existe um veículo com esta placa nesta oficina.',
   'erro.veiculo.placa-de-arquivado':
-    'Já existe um veículo arquivado com esta placa nesta oficina. Ele não pode ser cadastrado de novo.',
+    'Já existe um veículo arquivado com esta placa nesta oficina. Não cadastre de novo: o dono pode mostrar os arquivados na lista de veículos e desarquivar.',
   'erro.veiculo.modelo-obrigatorio': 'Informe o modelo.',
   'erro.veiculo.cliente-obrigatorio': 'Escolha o cliente do veículo.',
   'erro.veiculo.cliente-nao-encontrado': 'Cliente não encontrado. Escolha outro.',

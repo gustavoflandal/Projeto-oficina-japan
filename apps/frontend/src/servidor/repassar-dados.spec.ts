@@ -437,8 +437,13 @@ describe('operações de veículo (DOC-03)', () => {
     );
   });
 
+  test('arquivados vira o parâmetro da API só quando é `true` (ADR-0028)', async () => {
+    expect(await caminho({ arquivados: true })).toBe('/veiculos?arquivados=incluir');
+    expect(await caminho({ arquivados: false })).toBe('/veiculos');
+  });
+
   test.each([
-    ['arquivados (LACUNA-023)', { arquivados: true }],
+    ['arquivados que não é sim ou não', { arquivados: 'incluir' }],
     ['cliente que não é identificador', { cliente: '../x' }],
     ['busca longa', { busca: 'a'.repeat(201) }],
   ])('a lista recusa %s', async (_caso, corpo) => {

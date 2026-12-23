@@ -57,6 +57,8 @@ export interface VeiculoDaLista {
   readonly vencimentoShaken: string | null;
   /** RN-03-008: quem apura é a API, em JST. A tela não compara datas. */
   readonly vencido: boolean;
+  /** ADR-0028: só vem `true` para o dono que pediu os arquivados. */
+  readonly arquivado: boolean;
 }
 
 export interface FichaDoVeiculo extends VeiculoDaLista {
@@ -64,7 +66,6 @@ export interface FichaDoVeiculo extends VeiculoDaLista {
   readonly ano: number | null;
   readonly quilometragem: number | null;
   readonly observacao: string | null;
-  readonly arquivado: boolean;
 }
 
 /**
@@ -87,6 +88,8 @@ export interface PedidoDeVeiculos {
   readonly cliente?: string;
   /** Pede a busca também pelo nome de cliente arquivado. A API decide, pelo banco. */
   readonly clienteArquivado: boolean;
+  /** Pede os veículos arquivados junto. A API decide, pelo banco. */
+  readonly arquivados: boolean;
 }
 
 export type FalhaDoVeiculo = Falha<CampoDoVeiculo>;
@@ -123,36 +126,37 @@ function lerCliente(valor: unknown): ClienteDoVeiculo | ClienteOculto | null {
 
 function lerVeiculo(valor: unknown): VeiculoDaLista | null {
   if (!ehObjeto(valor)) return null;
-  const { id, placa, modelo, vencimentoShaken, vencido } = valor;
+  const { id, placa, modelo, vencimentoShaken, vencido, arquivado } = valor;
   const cliente = lerCliente(valor.cliente);
   if (!ehId(id) || typeof placa !== 'string' || typeof modelo !== 'string') return null;
   if (cliente === null || typeof vencido !== 'boolean') return null;
+  // Sem "arquivado" não se presume ativo: a marca em texto depende deste campo.
+  if (typeof arquivado !== 'boolean') return null;
   if (
     vencimentoShaken !== null &&
     !(typeof vencimentoShaken === 'string' && DATA.test(vencimentoShaken))
   ) {
     return null;
   }
-  return { id, placa, modelo, cliente, vencimentoShaken, vencido };
+  return { id, placa, modelo, cliente, vencimentoShaken, vencido, arquivado };
 }
 
 function lerFicha(valor: unknown): FichaDoVeiculo | null {
   const veiculo = lerVeiculo(valor);
   if (veiculo === null || veiculo.cliente.id === null) return null;
-  const { ano, quilometragem, observacao, arquivado } = valor as Objeto;
+  const { ano, quilometragem, observacao } = valor as Objeto;
   if (!ehInteiroOuNulo(ano) || !ehInteiroOuNulo(quilometragem)) return null;
   if (observacao !== null && typeof observacao !== 'string') return null;
-  if (typeof arquivado !== 'boolean') return null;
-  return { ...veiculo, cliente: veiculo.cliente, ano, quilometragem, observacao, arquivado };
+  return { ...veiculo, cliente: veiculo.cliente, ano, quilometragem, observacao };
 }
 
 export async function listarVeiculos(
-  { busca, cliente, clienteArquivado }: PedidoDeVeiculos,
+  { busca, cliente, clienteArquivado, arquivados }: PedidoDeVeiculos,
   dependencias: DependenciasDeCliente,
 ): Promise<ResultadoDaListaDeVeiculos> {
   const resultado = await pedir(
     CAMINHOS_DE_VEICULO.listar,
-    { busca, cliente, clienteArquivado },
+    { busca, cliente, clienteArquivado, arquivados },
     dependencias,
     CAMPOS_DO_VEICULO,
   );

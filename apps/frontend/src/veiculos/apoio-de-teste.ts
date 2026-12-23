@@ -11,6 +11,7 @@ export const corolla: VeiculoDaLista = {
   cliente: { id: ID_DA_DONA, nome: '山田太郎', arquivado: false },
   vencimentoShaken: '2027-03-31',
   vencido: false,
+  arquivado: false,
 };
 
 export const fichaDoCorolla: FichaDoVeiculo = {
@@ -19,5 +20,4 @@ export const fichaDoCorolla: FichaDoVeiculo = {
   ano: 2018,
   quilometragem: 82000,
   observacao: 'Pneu dianteiro gasto',
-  arquivado: false,
 };

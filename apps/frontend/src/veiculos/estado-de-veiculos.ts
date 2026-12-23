@@ -55,6 +55,8 @@ export interface EstadoDeVeiculos {
   readonly busca: string;
   readonly buscaAplicada: string;
   readonly incluirClienteArquivado: boolean;
+  /** Mostrar também os veículos arquivados (ADR-0028). Só o dono liga. */
+  readonly incluirArquivados: boolean;
   readonly lista: ListaCarregada | null;
   readonly rascunho: RascunhoDeVeiculo;
   readonly seletor: SeletorDeCliente;
@@ -80,6 +82,7 @@ export const VEICULOS_INICIAL: EstadoDeVeiculos = Object.freeze<EstadoDeVeiculos
   busca: '',
   buscaAplicada: '',
   incluirClienteArquivado: false,
+  incluirArquivados: false,
   lista: null,
   rascunho: RASCUNHO_DE_VEICULO_VAZIO,
   seletor: SELETOR_VAZIO,
@@ -89,7 +92,12 @@ export const VEICULOS_INICIAL: EstadoDeVeiculos = Object.freeze<EstadoDeVeiculos
 
 export type EventoDeVeiculo =
   | { readonly tipo: 'BUSCA_DIGITADA'; readonly texto: string }
-  | { readonly tipo: 'LISTA_PEDIDA'; readonly busca: string; readonly incluir: boolean }
+  | {
+      readonly tipo: 'LISTA_PEDIDA';
+      readonly busca: string;
+      readonly incluir: boolean;
+      readonly arquivados: boolean;
+    }
   | ({ readonly tipo: 'LISTA_CHEGOU' } & ListaCarregada)
   | {
       readonly tipo: 'DO_CLIENTE_CHEGOU';
@@ -147,6 +155,7 @@ export function reduzirVeiculos(estado: EstadoDoPainel, evento: EventoDeVeiculo)
           buscaAplicada: evento.busca,
           // Negar por omissão: só com sessão de dono.
           incluirClienteArquivado: evento.incluir && estado.sessao?.papel === 'dono',
+          incluirArquivados: evento.arquivados && estado.sessao?.papel === 'dono',
           lista: null,
         },
         { falha: null },

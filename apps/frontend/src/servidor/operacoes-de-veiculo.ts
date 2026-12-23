@@ -6,7 +6,7 @@
  * API, e este servidor NÃO tem como saber se o nulo foi pedido ou se é um `NaN` que o JSON da
  * página converteu: quem garante isso é a página (`veiculos/envio.ts`).
  *
- * O parâmetro `arquivados` (veículo arquivado) não existe: é a LACUNA-023, decisão do dono.
+ * `arquivados: true` PEDE os veículos arquivados (ADR-0028). Quem decide é a API, pelo banco.
  *
  * RN-03-010 [INVIOLÁVEL]: não há operação de remover veículo, e não se acrescenta uma.
  */
@@ -79,9 +79,10 @@ export const OPERACOES_DE_VEICULO = {
    * (RN-02-013 [INVIOLÁVEL], ADR-0027). Quem decide é a API, pelo papel lido no banco.
    */
   listar: comCorpo((corpo) => {
-    const objeto = objetoCom(corpo, ['busca', 'cliente', 'clienteArquivado']);
+    const objeto = objetoCom(corpo, ['busca', 'cliente', 'clienteArquivado', 'arquivados']);
     if (objeto === null) return null;
-    const { busca, cliente, clienteArquivado } = objeto;
+    const { busca, cliente, clienteArquivado, arquivados } = objeto;
+    if (arquivados !== undefined && typeof arquivados !== 'boolean') return null;
     if (busca !== undefined && typeof busca !== 'string') return null;
     if (busca !== undefined && busca.length > TAMANHO_MAXIMO_DA_BUSCA) return null;
     if (cliente !== undefined && !ehId(cliente)) return null;
@@ -90,6 +91,7 @@ export const OPERACOES_DE_VEICULO = {
     if (busca !== undefined && busca !== '') consulta.set('busca', busca);
     if (cliente !== undefined) consulta.set('cliente', cliente);
     if (clienteArquivado === true) consulta.set('cliente_arquivado', 'incluir');
+    if (arquivados === true) consulta.set('arquivados', 'incluir');
     const texto = consulta.toString();
     return { metodo: 'GET', caminho: texto === '' ? '/veiculos' : `/veiculos?${texto}` };
   }),

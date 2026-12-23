@@ -217,7 +217,13 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
         // arquivado (ADR-0027), e a busca por ele.
         veiculos:
           estado.sessao.papel === 'dono' && !ehDono(evento.sessao)
-            ? { ...estado.veiculos, incluirClienteArquivado: false, lista: null, doCliente: null }
+            ? {
+                ...estado.veiculos,
+                incluirClienteArquivado: false,
+                incluirArquivados: false,
+                lista: null,
+                doCliente: null,
+              }
             : estado.veiculos,
       };
     }

@@ -183,6 +183,15 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
       pedidoDaLista += 1;
       listaNoAr = null;
     }
+    // Q-M1: o papel mudou com a sessão aberta. O que foi pedido antes pode voltar na forma do
+    // papel antigo — com nome de cliente arquivado (ADR-0027) — e não entra.
+    if (
+      antes.sessao !== null &&
+      estado.sessao !== null &&
+      antes.sessao.papel !== estado.sessao.papel
+    ) {
+      veiculos.descartarPedidos();
+    }
     mudar({ estado });
     pedirListaSeFaltar(evento.tipo === 'LISTA_PEDIDA');
     veiculos.pedirSeFaltar(evento);
