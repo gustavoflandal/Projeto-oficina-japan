@@ -563,6 +563,35 @@ tarefa; o cabeçalho é a instrução.
 
 ### Task 8: Backend do veículo
 
+> **Herança da CAD-1A, escrita em 23/12/2026.** Os passos abaixo foram escritos antes da CAD-1A e não
+> sabem o que ela decidiu. Onde divergirem deste bloco, **vale este bloco**.
+>
+> 1. **A marca da sessão (ADR-0026) vale para todo pedido que grava.** Toda rota de veículo que não
+>    seja `GET` ou `HEAD` já nasce exigindo o cabeçalho da marca, e **recusa por omissão** — sem
+>    cabeçalho é 401 com `SEG_SESSAO_NAO_CONFERE`, não 200. Isto é o que fecha o furo entre oficinas:
+>    aba esquecida não grava veículo na oficina de quem entrou. **Não reimplemente**: a guarda já faz,
+>    e o que você tem de provar é que nenhuma rota nova escapou.
+> 2. **Nada de campo de leitura em kana** (ADR-0022). Mas **a placa com kana fica**: ela tem kana no
+>    meio por lei, e a normalização de largura total também fica — é sobre o teclado ser japonês, não
+>    sobre o cliente ser japonês.
+> 3. **`RG-002` `[INVIOLÁVEL]`: ano e quilometragem são inteiros.** Ponto flutuante em medida é
+>    proibido, e a proibição 6 do `CLAUDE.md` repete para quilometragem.
+> 4. **`RN-03-003` `[INVIOLÁVEL]`: placa é única por oficina, sobre a forma normalizada.** O **Foco de
+>    revisão 5** diz onde isso quebra: dois cadastros simultâneos passam juntos pela conferência em
+>    aplicação, e **só o índice único segura** — e só se ele for sobre a forma normalizada, não sobre a
+>    coluna crua. Prove com gravação concorrente, não com dois pedidos em sequência.
+> 5. **Toda rota declara o papel, e rota nova sem teste de recusa do mecânico é defeito** (ADR-0020).
+>    Arquivar e desarquivar são só do dono. A CAD-1A mediu ~60 rotas de ataque na guarda; não a
+>    reescreva, só não abra buraco.
+> 6. **`[INVIOLÁVEL]`: apagar não existe.** Rota, serviço ou SQL de `delete` em veículo é defeito.
+>    Remover da operação é arquivar.
+> 7. **Teste de integração mora em `apps/backend/test/integracao/`.** Teste em `src/` cai na bateria de
+>    unidade e **passa sem nunca tocar o PostgreSQL** — isto custou uma tarefa inteira na CAD-1A.
+> 8. **`pnpm lint` na raiz.** `pnpm --filter backend lint` roda só o `tsc`; a conferência de formatação
+>    existe apenas na raiz. Dezesseis arquivos ficaram fora de formato na CAD-1A por causa disso.
+> 9. **Arquivado não volta pela porta dos fundos** (Foco de revisão 4): a contagem de veículos do
+>    cliente e o vínculo com cliente arquivado.
+
 **Arquivos:**
 - Criar: `apps/backend/src/cadastro/veiculo.service.ts`, `veiculo.controller.ts`, `veiculo.repositorio.ts`
 - Modificar: `apps/backend/src/cadastro/cliente.module.ts`
@@ -584,6 +613,29 @@ o teste fixa a data para não depender do dia em que roda.
 ---
 
 ### Task 9: Frontend do veículo
+
+> **Herança da CAD-1A, escrita em 23/12/2026.** Vale sobre os passos abaixo.
+>
+> 1. **O balcão primeiro (ADR-0023).** Tela grande, com a barra lateral que já existe em
+>    `apps/frontend/src/app/navegacao.ts` — acrescentar Veículos é **uma linha** nela, e há teste que
+>    reprova entrada apontando para página que não existe. Celular responsivo, **sem otimizar**.
+> 2. **Interface só em português** (ADR-0022). A máquina de i18n fica; dicionário japonês não existe.
+>    **Texto de ajuda da placa pode dizer "kana"** — o teste que proibia essa palavra foi restrito às
+>    chaves de cliente justamente para não travar esta tarefa.
+> 3. **A orquestração não mora no componente.** A CAD-1A tirou a da tela de cliente para
+>    `apps/frontend/src/clientes/controle-do-painel.ts`, um objeto comum com rede, relógio e navegação
+>    injetados, porque **a bateria não tem navegador e teste nenhum chegava à lógica dentro do
+>    componente**. Siga o mesmo desenho; há três testes que reprovam lógica voltando para o componente.
+> 4. **A sessão nova começa limpa, e a marca nunca é trocada** (ADR-0026). O rascunho de veículo
+>    digitado sob uma sessão nunca é gravado sob outra, e a aba esquecida para de mostrar ao voltar o
+>    foco ou em até 15 s. O caminho existe — reúse `estado-do-painel.ts`, não reinvente.
+> 5. **`RG-011`: "vencido" sai em texto, nunca só em cor.** E a janela de 90/60/30 dias é DOC-06, não
+>    esta tarefa.
+> 6. **`RG-008`: nenhuma string de interface fixa no código**, inclusive aviso e mensagem de erro.
+>    Layout novo é onde texto solto aparece: rótulo de coluna, lista vazia, carregando, erro.
+> 7. **Sem botão de apagar.** E a lista que falha mostra "Tentar de novo", não cartão branco vazio.
+> 8. **`pnpm lint` na raiz**, e ensaio no Chrome contra a API e o PostgreSQL reais, como as duas
+>    tarefas anteriores.
 
 **Arquivos:**
 - Criar: `apps/frontend/src/app/veiculos/page.tsx`, `lista-de-veiculos.tsx`, `ficha-do-veiculo.tsx`, `formulario-de-veiculo.tsx`
