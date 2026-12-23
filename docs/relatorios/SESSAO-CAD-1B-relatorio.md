@@ -10,8 +10,6 @@ ficha do cliente. Cobre as tarefas 8 e 9 do plano `docs/planos/2026-12-22-cadast
    abaixo).
 2. **O pull request** para a `main`, que não foi aberto. Na cópia usada para este relatório a branch
    não aparece no remoto do GitHub. O merge é do dono.
-3. **A revisão do commit `7b8c2a1`** (o ADR-0027 no servidor), que não tem relatório próprio de
-   revisão. Ver "Modelos".
 
 ## Precisa do dono: o mecânico e o veículo arquivado
 
@@ -38,7 +36,36 @@ identificador está na resposta da API.
 - **Tarefa 9, rodada 1** (`ba30ae5`): o ADR-0028 e a corrida de papel (Q-M1).
 
 Os demais commits da branch são de plano e documento: `7bde561`, `6cc721a`, `9138da3`, `a52d2e5`,
-`95f3eb0`, `3022ffa`, `469c4c3`, `18e290f` e `bb3a53a`.
+`95f3eb0`, `3022ffa`, `469c4c3`, `18e290f`, `bb3a53a`, `149c464` e `53ecf7a`.
+
+## Processo: um commit escapou da revisão
+
+**O `7b8c2a1`, que implementa o ADR-0027 no servidor, não estava em nenhum pacote de revisão. A
+falha foi do controlador:** despachou o conserto, recebeu DONE e seguiu para a tarefa seguinte sem
+rerrevisar. O livro da sessão chegou a registrar "revisão limpa", o que não valia para esse commit.
+
+**Foi pego pela conferência das faixas de commits que cada revisão cobria, na escrita deste
+relatório, e não por acaso.** A rerrevisão da tarefa 8 parava em `2fd14f1`.
+
+Revisado depois, no Fable 5.2: **CONFORME com o ADR-0027, 0 Grave, 1 Importante (documental),
+7 Menores.** A bateria não foi repetida nessa revisão. O que ela conferiu:
+
+- A máscara está **na própria consulta**: `case when c.arquivado and` não-dono
+  `then json_build_object('id', null, 'nome', null, 'arquivado', true)`. **O nome não sai do banco**,
+  então não há caminho que esqueça de apagá-lo. Há uma única consulta de lista, com uma única
+  projeção; `busca`, `cliente=` e `cliente_arquivado=` só mexem no `where`, então toda combinação
+  mascara **por construção**. É a diferença entre uma regra garantida pelo desenho e uma garantida
+  por disciplina.
+- Um limite desse desenho: quem decide se mascara é um parâmetro que o serviço passa à consulta.
+  Hoje há um só chamador, e o que não for `true` mascara (R-M2).
+- O papel vem de `autorEhDono`, na **mesma transação e conexão** da consulta. Do token vem só a
+  identidade.
+- A ficha continua entregando nome e identificador aos dois papéis: a `RN-02-014` está intacta.
+- Nenhuma asserção foi afrouxada.
+
+O Importante era **documental** e foi pago em `53ecf7a`: o DOC-03 §6 e a `RN-02-014` do DOC-02 agora
+descrevem as duas formas por papel e dizem que a diferença é **da consulta, não da tela**. O ADR-0028
+tinha ganhado documento; o 0027 não.
 
 ## Modelos (ADR-0017)
 
@@ -46,7 +73,7 @@ Os demais commits da branch são de plano e documento: `7bde561`, `6cc721a`, `91
 | --- | --- |
 | Implementação da tarefa 8 e o conserto do I-1 | **Sonnet 5.6** |
 | Implementação da tarefa 9 e o conserto dela | **Sonnet 5.6** |
-| Revisão e rerrevisão das tarefas 8 e 9 | Fable 5.2 |
+| Revisão e rerrevisão das tarefas 8 e 9, e a revisão do `7b8c2a1` | Fable 5.2 |
 | Este relatório | Sonnet 5.6 |
 
 O relatório da tarefa 8 não diz em que modelo foi feito o `7b8c2a1` (ADR-0027).
@@ -62,11 +89,8 @@ provado por defeitos plantados. **Resultado:** as duas revisões disseram que as
 que examinaram estão sólidas, conferidas no código. O achado sobre regra inviolável que a primeira
 trouxe (I-1) era de decisão tomada por leitura, não de erro de execução.
 
-**O limite desse resultado:** a rerrevisão da tarefa 8 vai até `2fd14f1`. O `7b8c2a1`, que mascara
-o cliente arquivado na lista, veio depois e **não tem revisão dedicada**. A revisão da tarefa 9
-declarou que o que a API entrega por papel estava fora do alcance dela; a rerrevisão da tarefa 9
-conferiu de passagem que a máscara não depende do filtro novo. Os testes e os defeitos plantados do
-implementador a cobrem.
+O `7b8c2a1` ficou fora dessas revisões e foi revisado à parte (seção "Processo"). O relatório da
+tarefa não registra o modelo dele nem anota ali o desvio (R-M6).
 
 ## Decisões
 
@@ -88,13 +112,16 @@ registrados em `6cc721a`. O ADR-0021 continua "Aceita (leitura a confirmar)".
   modelo não funciona.
 - `GET /veiculos?cliente=<id>` entra, porque a ficha do cliente precisa dos veículos dele.
 - O parâmetro `cliente_arquivado` (alarga a busca pelo nome) foi separado de `arquivados` (veículo).
-- Na lista, sai também o **identificador** do cliente arquivado, além do nome.
+- Na lista, sai também o **identificador** do cliente arquivado, além do nome. **Não cria barreira
+  nova:** o identificador do veículo, na mesma linha, já dá nome e identificador por
+  `GET /veiculos/:id`, que é o que o ADR-0027 manda. Só deixa limpa a letra da `RN-02-013`.
 - Critério para estender regra `[INVIOLÁVEL]` a caso que ela não previu: estender para negar é
   seguro; para permitir, só o dono autoriza.
 
 ## O que foi achado e consertado
 
-Em ordem de gravidade. As revisões não acharam nada Grave e acharam três Importantes.
+Em ordem de gravidade. As revisões das tarefas não acharam nada Grave e acharam três Importantes. A
+revisão do `7b8c2a1` achou mais um, documental, tratado na seção "Processo".
 
 ### 1. Cliente arquivado chegando ao mecânico pela busca de veículos (I-1)
 
@@ -110,7 +137,8 @@ ficha do cliente, e **a placa continuava ocupada**: nem recadastrar resolvia. Co
 `ba30ae5` pelo filtro do ADR-0028. O veículo desarquivado volta à operação com a mesma placa;
 cadastrar essa placa de novo continua recusado, agora como repetida (`RN-03-003`).
 
-O texto de fechamento da LACUNA-023 diz "a placa volta a servir". Leia-se no sentido acima.
+O fecho da LACUNA-023 dizia "a placa volta a servir", o que contraria a `RN-03-003`. Corrigido em
+`149c464`.
 
 ### 3. Quilometragem apagada em silêncio por texto mal convertido (I-2)
 
@@ -124,7 +152,7 @@ edição manda só o que mudou. `Number()` cru plantado de volta derruba 41 test
 **Q-M1:** se o dono virasse mecânico com um pedido de lista no ar, a resposta antiga podia entrar na
 tela com os nomes. Hoje o pedido é descartado e refeito.
 
-### As três vezes em que a verificação corrigiu o controlador
+### As quatro vezes em que a verificação corrigiu o controlador
 
 Ficam registradas porque mostram a verificação funcionando.
 
@@ -138,18 +166,24 @@ Ficam registradas porque mostram a verificação funcionando.
    placa volta a servir". Pela `RN-03-003` ela continua recusada, porque o veículo voltou a existir
    ativo. A rerrevisão apontou; obedecida ao pé da letra, a instrução geraria um teste contra a
    regra.
+4. **A razão dada para tirar o identificador estava errada.** O controlador disse, no livro e ao
+   dono, que isso fechava um caminho, porque com o identificador um `GET /clientes/:id` daria o nome.
+   A revisão do `7b8c2a1` desmontou: o identificador do veículo, na mesma linha, já leva ao nome. A
+   mudança continua boa; a razão não era aquela.
 
 ### Relatos dos implementadores contra o próprio trabalho
 
 - O desvio de modelo, nas duas tarefas.
 - O backend deixado **vermelho de propósito** (6 falhas na integração) antes do conserto do filtro,
   sinal de que os testes novos medem a regra.
-- O identificador do cliente tirado da lista **além do pedido**: com ele, um `GET /clientes/:id`
-  daria o nome em um pedido.
+- O identificador do cliente tirado da lista **além do pedido**, e declarado como premissa. A
+  justificativa que o acompanhava não se sustenta (item 4 acima).
 - As suposições marcadas como premissa em vez de decididas. Na tarefa 8, parte delas está em
   `[PREMISSA]` no código; **as da tarefa 9 estão só no relatório da tarefa**, sem marcador no código.
 - Os documentos atrasados (LACUNA-023 e DOC-03 §6) apontados e não editados, por fora do escopo;
   acertados em `18e290f`.
+- A LACUNA-022 sem a placa, o fecho da LACUNA-023 e a branch no `CLAUDE.md`, apontados pelo escritor
+  deste relatório; acertados em `149c464`.
 
 ## Matriz
 
@@ -194,8 +228,8 @@ São 13 regras, todas com algum teste. Os limites:
 
 ## Saída real dos comandos
 
-Medida pelo controlador no commit `18e290f` e colada como está. Depois dele só entrou o `bb3a53a`,
-que muda uma linha do DOC-03.
+Medida pelo controlador no commit `18e290f` e colada como está. Depois dele entraram `bb3a53a`,
+`149c464` e `53ecf7a`, que mudam só documentos.
 
 `pronto-cad1b-01-lint-build.txt`
 
@@ -289,6 +323,7 @@ Além da que está destacada no começo:
 | `82.000` é oitenta e dois mil; `82,000` é recusado | Na dúvida, recusa |
 | Data do shaken digitada como texto (`dd/mm/aaaa` ou `aaaa-mm-dd`), sem calendário | Atrito no balcão. **Candidata à SHA-1.** Quem digitar na ordem mês-dia pode errar sem perceber (Q-M8) |
 | "Deixar o veículo sem …" explícito vale para quilometragem, ano e shaken | |
+| A lista tira do mecânico também o identificador do cliente arquivado | O ADR-0027 fala do nome. Não cria barreira nova |
 | `?cliente=<id>` responde ao mecânico também para cliente arquivado | Extensão da `RN-02-014` |
 | Caixa "Procurar também pelo nome de cliente arquivado", só do dono | Não está no DOC-03 §6 (C-M1, proibição 15) |
 | Cliente arquivado não recebe veículo novo nem transferido | O código cita `RN-02-008`, que não diz isso |
@@ -311,8 +346,8 @@ arquitetura nem no DOC-07.
 ## Lacunas
 
 - **LACUNA-023:** aberta na tarefa 8 e **fechada pelo ADR-0028**.
-- **LACUNA-022:** passa a valer também para o veículo, porque a placa (e o nome) viajam em `?busca=`.
-  O texto da lacuna em `lacunas-em-aberto.md` ainda só fala do cliente.
+- **LACUNA-022:** passa a valer também para o veículo, porque a **placa** viaja na linha de consulta
+  (`?busca=`), como o nome. Registrado na lacuna em `149c464`.
 - **LACUNA-001 (APPI):** continua **bloqueando o primeiro dado real**, agora também o do veículo.
 - **LACUNA-014** continua bloqueando produção; **017** (revogação) e **020** continuam abertas.
 
@@ -349,6 +384,18 @@ Ficam para a revisão ampla, que **não foi feita**.
 | Q-M8 | A data do shaken não é confirmada por extenso |
 | Testes | Falta `POST` da mesma placa após desarquivar; dono achando por placa e modelo carro de cliente arquivado; mecânico com `cliente=` e nome do arquivado |
 
+Menores da revisão do `7b8c2a1` (numerados com R para não confundir com os da tarefa 8):
+
+| Item | O que é |
+| --- | --- |
+| R-M1 | Posições de parâmetro da consulta amarradas à ordem do vetor |
+| R-M2 | A decisão de mascarar é parâmetro do chamador, e o papel é lido em instrução separada |
+| R-M3 | Sem teste das combinações de `cliente=` com `busca` e `cliente_arquivado` |
+| R-M4 | O teste do dono rebaixado depende da ordem da lista |
+| R-M5 | O comentário da premissa do identificador não diz que a extensão é inócua |
+| R-M6 | O relatório da tarefa não registra o modelo do `7b8c2a1` |
+| R-M7 | `autorEhDono` mora no serviço de cliente; agora roda em toda lista de veículos |
+
 M-4 (limite do `RG-002`) está na seção própria. M-6, C-M1, C-M2 e C-M3 estão nas premissas e nos
 débitos. C-M4 (falta da saída inteira da bateria) se resolve com a seção de saída acima.
 
@@ -366,5 +413,4 @@ débitos. C-M4 (falta da saída inteira da bateria) se resolve com a seção de 
    dois foi testado na máquina do dono, e recriar apaga o que houver no banco.
 
 Depois: decidir a ressalva do identificador, confirmar as premissas e o ADR-0021, e abrir ou
-aprovar o pull request. O `CLAUDE.md` ("Estado do projeto") ainda diz que a CAD-1B continua em
-`sessao/cad-1`; não foi alterado aqui.
+aprovar o pull request.
