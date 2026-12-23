@@ -975,6 +975,7 @@ describe('Varredura das rotas registradas (foco de revisão 3)', () => {
         'POST /autenticacao/entrar',
         'POST /autenticacao/renovar',
         'GET /autenticacao/sessao',
+        'POST /autenticacao/sair',
       ]),
     );
     const entrada = rotas.find((rota) => rota.trilha === '/autenticacao/entrar');
@@ -985,6 +986,9 @@ describe('Varredura das rotas registradas (foco de revisão 3)', () => {
     // Ler a própria sessão também: é por ela que a tela do mecânico sabe que é de mecânico.
     const sessao = rotas.find((rota) => rota.trilha === '/autenticacao/sessao');
     expect(sessao?.declaracao).toEqual({ tipo: 'AUTENTICADA' });
+    // Sair também: quem está dentro sai, seja dono ou mecânico.
+    const saida = rotas.find((rota) => rota.trilha === '/autenticacao/sair');
+    expect(saida?.declaracao).toEqual({ tipo: 'AUTENTICADA' });
   });
 
   test('a varredura não deixa rota de fora: bate com o que o Express atende', () => {

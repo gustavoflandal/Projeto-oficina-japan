@@ -22,7 +22,7 @@ import {
   SessaoAtual,
   SessaoRenovada,
 } from './autenticacao.service';
-import { lerCookieDeSessao, montarCookieDeSessao } from './cookie-de-sessao';
+import { lerCookieDeSessao, montarCookieDeSaida, montarCookieDeSessao } from './cookie-de-sessao';
 import { Autenticada, Publica, RequisicaoComAcesso } from './declaracoes';
 
 /**
@@ -125,6 +125,32 @@ export class AutenticacaoController {
     }
     resposta.setHeader('Cache-Control', 'no-store');
     return atual;
+  }
+
+  /**
+   * Sair: manda o navegador apagar o cookie de sessão. É o que o balcão precisa quando a máquina
+   * troca de mão — o dono sai, o mecânico entra — sem esperar o teto de 12 horas: quem pegar o
+   * aparelho depois não tem cookie nenhum.
+   *
+   * O LIMITE, para ninguém ler "sair" e entender mais do que isto: a sessão NÃO tem registro no
+   * servidor — não há tabela de sessão, e o token vale pela assinatura (LACUNA-017). Sair apaga o
+   * cookie deste navegador e NÃO invalida o token. Quem o copiou antes continua entrando com ele
+   * até vencer, e pode renová-lo até o teto da sessão. Nenhuma rota de sair resolve isso sem
+   * registro de sessão no banco, que é decisão de arquitetura ainda não tomada.
+   *
+   * @Autenticada() sem papel: dono e mecânico saem. Pedido sem sessão válida recebe 401 da guarda
+   * e nenhum cookie é escrito — não há sessão de que sair. O teto da sessão não é conferido: quem
+   * ainda está dentro tem de conseguir sair. Corpo e consulta não são lidos, e nada é gravado.
+   *
+   * Só POST. O `Secure` do cookie de saída vem da configuração tipada, como o da entrada: com
+   * atributos diferentes o navegador guardaria um segundo cookie em vez de apagar o primeiro.
+   */
+  @Post('sair')
+  @HttpCode(204)
+  @Autenticada()
+  sair(@Res({ passthrough: true }) resposta: Response): void {
+    resposta.setHeader('Set-Cookie', montarCookieDeSaida(this.config.cookieSeguro));
+    resposta.setHeader('Cache-Control', 'no-store');
   }
 
   /** `Secure` vem da configuração tipada (`cookieSeguro`): aqui não se lê ambiente. */

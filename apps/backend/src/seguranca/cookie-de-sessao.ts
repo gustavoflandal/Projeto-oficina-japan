@@ -53,6 +53,27 @@ export function montarCookieDeSessao(
 }
 
 /**
+ * O valor do `Set-Cookie` que manda o navegador APAGAR o cookie de sessão: valor vazio e
+ * `Max-Age=0`, com o mesmo nome, o mesmo `Path`, nenhum `Domain` e o mesmo `Secure` do cookie da
+ * entrada — é por coincidirem que o navegador apaga aquele, em vez de guardar outro ao lado.
+ *
+ * O que isto faz e o que NÃO faz: tira o cookie DESTE navegador. Não invalida o token. A sessão
+ * não tem registro no servidor (LACUNA-017), então quem copiou o token antes continua entrando com
+ * ele até vencer, e pode renová-lo até o teto da sessão.
+ */
+export function montarCookieDeSaida(seguro: boolean): string {
+  const atributos = [
+    `${NOME_DO_COOKIE_DE_SESSAO}=`,
+    'Max-Age=0',
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Strict',
+  ];
+  if (seguro) atributos.push('Secure');
+  return atributos.join('; ');
+}
+
+/**
  * O token do cookie de sessão, lido do cabeçalho `Cookie`, ou null.
  *
  * Nome repetido não vale nenhum: o navegador manda os dois sem dizer de onde cada um veio, e

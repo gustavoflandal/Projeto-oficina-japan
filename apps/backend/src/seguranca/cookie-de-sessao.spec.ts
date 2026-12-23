@@ -1,5 +1,6 @@
 import {
   lerCookieDeSessao,
+  montarCookieDeSaida,
   montarCookieDeSessao,
   NOME_DO_COOKIE_DE_SESSAO,
 } from './cookie-de-sessao';
@@ -53,6 +54,35 @@ describe('Cookie de sessão', () => {
       }
       expect(mensagem).not.toBe('');
       expect(mensagem).not.toContain('vazado');
+    });
+  });
+
+  describe('saída', () => {
+    test('valor vazio e prazo zero, com os mesmos atributos do cookie de sessão', () => {
+      expect(montarCookieDeSaida(false)).toBe(
+        'oficina_sessao=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict',
+      );
+      expect(montarCookieDeSaida(true)).toBe(
+        'oficina_sessao=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict; Secure',
+      );
+    });
+
+    test('tirado o valor e o prazo, é o cookie da entrada: mesmo nome, mesmo Path, nenhum Domain', () => {
+      const semValor = (cookie: string): string[] =>
+        cookie
+          .split('; ')
+          .slice(1)
+          .filter((atributo) => !atributo.startsWith('Max-Age='));
+      for (const seguro of [true, false]) {
+        expect(semValor(montarCookieDeSaida(seguro))).toEqual(
+          semValor(montarCookieDeSessao(TOKEN, 900, seguro)),
+        );
+      }
+      expect(montarCookieDeSaida(true)).not.toMatch(/domain/i);
+    });
+
+    test('o cookie de saída não é lido como sessão', () => {
+      expect(lerCookieDeSessao('oficina_sessao=')).toBeNull();
     });
   });
 

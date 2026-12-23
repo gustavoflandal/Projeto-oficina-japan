@@ -1165,6 +1165,172 @@ describe('Leitura da sessão: o que a tela precisa saber e a entrada não conta 
   });
 });
 
+describe('Sair: expira o cookie de sessão neste navegador — e só isso (CAD-1, Task 7)', () => {
+  const SAIDA = 'oficina_sessao=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict';
+
+  function pedirSaida(cabecalhos: Record<string, string> = {}, em = servidor()) {
+    const pedido = request(em).post('/autenticacao/sair');
+    for (const [nome, valor] of Object.entries(cabecalhos)) void pedido.set(nome, valor);
+    return pedido.send();
+  }
+
+  test('sair responde 204 sem corpo e manda o navegador apagar o cookie, atributo por atributo', async () => {
+    const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
+    const resposta = await pedirSaida({ Cookie: cookieCom(token) });
+    expect(resposta.status).toBe(204);
+    expect(resposta.text).toBe('');
+    // Valor vazio e Max-Age=0, com o MESMO Path do cookie da entrada e nenhum Domain: é o que
+    // faz o navegador apagar aquele cookie, e não criar outro ao lado.
+    expect(cookiesDa(resposta)).toEqual([SAIDA]);
+    expect(resposta.headers['cache-control']).toBe('no-store');
+  });
+
+  test('em produção o cookie de saída leva Secure, como o da entrada: vem da configuração', async () => {
+    const entrada = await request(deProducao.getHttpServer())
+      .post('/autenticacao/entrar')
+      .send({ email: EMAIL_DA_A, senha: SENHA_DA_A });
+    const resposta = await pedirSaida(
+      { Cookie: cookieCom(tokenNoCookie(entrada)) },
+      deProducao.getHttpServer(),
+    );
+    expect(resposta.status).toBe(204);
+    expect(cookiesDa(resposta)).toEqual([`${SAIDA}; Secure`]);
+  });
+
+  test('o navegador que saiu fica SEM cookie, e é por isso — e só por isso — que o pedido seguinte é recusado', async () => {
+    // Um navegador de verdade no que importa aqui: guarda o cookie que recebe e apaga o que
+    // mandam apagar.
+    const navegador = request.agent(servidor());
+    const entrada = await navegador
+      .post('/autenticacao/entrar')
+      .send({ email: EMAIL_DA_A, senha: SENHA_DA_A });
+    const token = tokenNoCookie(entrada);
+    expect((await navegador.post('/ensaio/protegida').send({})).status).toBe(201);
+
+    expect((await navegador.post('/autenticacao/sair').send()).status).toBe(204);
+
+    // Depois de sair: o mesmo navegador não manda cookie nenhum, e a recusa é a de quem não tem.
+    const depois = await navegador.post('/ensaio/protegida').send({});
+    expect(depois.status).toBe(401);
+    expect(depois.body).toEqual({ codigo: 'SEG_NAO_AUTENTICADO', correlacao: expect.any(String) });
+    expect(
+      (depois as unknown as { request: { getHeader(n: string): unknown } }).request.getHeader(
+        'Cookie',
+      ),
+    ).toBeUndefined();
+    expect((await navegador.post('/autenticacao/renovar').send()).status).toBe(401);
+    expect((await navegador.get('/autenticacao/sessao').send()).status).toBe(401);
+
+    // O LIMITE, afirmado para ninguém contar com o contrário: a sessão não tem registro no
+    // servidor, então sair não invalida o token. Quem o copiou antes ainda entra com ele, até
+    // vencer. A recusa acima veio da AUSÊNCIA do cookie, não de o token ter morrido.
+    expect((await chamarRotaProtegida({ token })).status).toBe(201);
+  });
+
+  test('sair não grava nada: nem usuário, nem auditoria', async () => {
+    const antes = {
+      usuarios: await totalDe('plataforma.usuario', OFICINA_A),
+      auditoria: await totalDe('plataforma.auditoria', OFICINA_A),
+    };
+    const resposta = await pedirSaida({ Cookie: cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A)) });
+    expect(resposta.status).toBe(204);
+    expect({
+      usuarios: await totalDe('plataforma.usuario', OFICINA_A),
+      auditoria: await totalDe('plataforma.auditoria', OFICINA_A),
+    }).toEqual(antes);
+  });
+
+  test('o mecânico sai: a rota não exige papel', async () => {
+    const resposta = await pedirSaida({
+      Cookie: cookieCom(await entrar(EMAIL_DO_MECANICO, SENHA_DO_MECANICO)),
+    });
+    expect(resposta.status).toBe(204);
+    expect(cookiesDa(resposta)).toEqual([SAIDA]);
+  });
+
+  test('sem cookie: 401, nunca 500, e nenhum cookie é escrito', async () => {
+    const resposta = await pedirSaida();
+    expect(resposta.status).toBe(401);
+    expect(resposta.body).toEqual({
+      codigo: 'SEG_NAO_AUTENTICADO',
+      correlacao: expect.any(String),
+    });
+    expect(cookiesDa(resposta)).toEqual([]);
+  });
+
+  test.each([
+    ['lixo', () => 'isto-nao-e-token'],
+    ['vazio', () => ''],
+    ['três pedaços sem sentido', () => 'a.b.c'],
+    ['com caractere que não é de token', () => 'a b;c'],
+    [
+      'assinado com outro segredo',
+      () =>
+        jwt.sign(
+          { emp: OFICINA_A, ini: agoraEmSegundos() },
+          'outro-segredo-com-32-caracteres!!!!',
+          {
+            algorithm: 'HS256',
+            subject: usuarioDaA,
+            issuer: 'oficina',
+            expiresIn: 600,
+          },
+        ),
+    ],
+    ['vencido', () => tokenAssinado(usuarioDaA, 1200, -300)],
+    ['de usuário que não existe', () => tokenAssinado(randomUUID(), 60, 300)],
+    ['repetido', () => `x; oficina_sessao=y`],
+  ])('cookie inválido (%s): 401, nunca 500, e a API continua de pé', async (_caso, valor) => {
+    const resposta = await pedirSaida({ Cookie: `oficina_sessao=${valor()}` });
+    expect(resposta.status).toBe(401);
+    expect(resposta.body).toEqual({
+      codigo: 'SEG_NAO_AUTENTICADO',
+      correlacao: expect.any(String),
+    });
+    expect(cookiesDa(resposta)).toEqual([]);
+    // De pé: a entrada seguinte funciona.
+    expect((await pedirEntrada({ email: EMAIL_DA_A, senha: SENHA_DA_A })).status).toBe(200);
+  });
+
+  test('sessão que passou do teto com o token ainda no prazo também sai', async () => {
+    // Renovar seria recusado; sair, não: quem está dentro tem de conseguir sair.
+    const velho = tokenAssinado(usuarioDaA, 600, 300, TETO_DA_SESSAO + 1);
+    const resposta = await pedirSaida({ Cookie: cookieCom(velho) });
+    expect(resposta.status).toBe(204);
+    expect(cookiesDa(resposta)).toEqual([SAIDA]);
+  });
+
+  test('pedido de outro sítio não desloga ninguém: 403, sem cookie de saída', async () => {
+    const resposta = await pedirSaida({
+      Cookie: cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A)),
+      Origin: 'https://sitio-de-terceiro.example',
+    });
+    expect(resposta.status).toBe(403);
+    expect(resposta.body).toEqual({
+      codigo: 'SEG_ORIGEM_RECUSADA',
+      correlacao: expect.any(String),
+    });
+    expect(cookiesDa(resposta)).toEqual([]);
+  });
+
+  test('corpo e consulta não entram: não há como pedir a saída de outro', async () => {
+    const resposta = await request(servidor())
+      .post('/autenticacao/sair')
+      .query({ usuarioId: usuarioDaB })
+      .set('Cookie', cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A)))
+      .send({ usuarioId: usuarioDaB, todos: true });
+    expect(resposta.status).toBe(204);
+  });
+
+  test('por GET a rota não existe: link e imagem de outra página não deslogam', async () => {
+    const resposta = await request(servidor())
+      .get('/autenticacao/sair')
+      .set('Cookie', cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A)));
+    expect(resposta.status).toBe(404);
+    expect(cookiesDa(resposta)).toEqual([]);
+  });
+});
+
 describe('Teto absoluto da sessão: 12 horas contadas da entrada (ADR-0021)', () => {
   const conteudoDe = (token: string) =>
     jwt.decode(token) as { ini: number; iat: number; exp: number };
