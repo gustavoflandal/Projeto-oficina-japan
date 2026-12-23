@@ -28,6 +28,7 @@ colunas de idioma ficam no banco para o dia em que o japonês voltar.
 | DOC-07 | Importação de planilha | 1 | Rascunho |
 | DOC-08 | Assinatura e cobrança | 1 | Rascunho |
 | DOC-09 | Estoque e fornecedores | 2 | Não iniciado |
+| DOC-10 | Marcas, modelos e documentos técnicos | 1 | Rascunho para revisão |
 
 Arquitetura em `docs/05-arquitetura`. Decisões em `docs/03-decisoes`. Lacunas em
 `docs/02-estrategia/lacunas-em-aberto.md`.
