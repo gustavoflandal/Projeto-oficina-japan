@@ -88,6 +88,20 @@ export const CONTRATO_DE_TABELAS: readonly ContratoDeTabela[] = [
     oficina_app: ['SELECT', 'INSERT'],
     oficina_worker: [],
   },
+  // CADASTRO não tem DELETE: apagar cliente e veículo não existe (RN-02-007, RN-03-010
+  // [INVIOLÁVEL]). Remover da operação é arquivar, que é UPDATE.
+  {
+    tabela: 'oficina.cliente',
+    isolamento: 'empresa_id',
+    oficina_app: CADASTRO,
+    oficina_worker: [],
+  },
+  {
+    tabela: 'oficina.veiculo',
+    isolamento: 'empresa_id',
+    oficina_app: CADASTRO,
+    oficina_worker: [],
+  },
 ];
 
 /** Variável de sessão que a política estrita lê. A mesma da unidade de trabalho. */
@@ -117,8 +131,10 @@ const semRlsDeclarada = (tabela: string): boolean => {
 };
 
 /**
- * A forma estrita, como o PostgreSQL a devolve em pg_policies. `current_setting` com um
- * argumento só: sem contexto de oficina a consulta falha em vez de devolver vazio.
+ * A forma estrita, como o PostgreSQL a devolve em pg_policies: `current_setting` com um argumento
+ * só E o cast para uuid. Sem contexto de oficina a consulta falha em vez de devolver vazio, e são
+ * as duas partes juntas que seguram isso — cada uma cobre um estado de conexão. Ver
+ * docs/05-arquitetura/seguranca-e-multiempresa.md, "De onde vem, de fato, a garantia da RG-001".
  */
 function politicaEstrita(coluna: string): string {
   return `(${coluna} = (current_setting('${VARIAVEL_DE_EMPRESA}'::text))::uuid)`;
@@ -260,9 +276,12 @@ export async function tabelasSemColunaDeEmpresa(pool: Pool, schemas?: Schemas): 
  * concessão a mais ou a menos para oficina_app e oficina_worker. Concessão a PUBLIC conta para
  * os dois papéis.
  *
- * [DEBITO: concessão por coluna (GRANT SELECT (coluna)) e concessão em sequência não aparecem
- *  aqui: has_table_privilege só responde pela tabela inteira. A 0001 não deixa concessão padrão
- *  em sequência, mas nada acusa uma concedida à mão — sessão-alvo: antes da CAD-1]
+ * has_table_privilege só responde pela tabela inteira. Concessão por coluna
+ * (GRANT SELECT (coluna)) e concessão em sequência são lidas à parte, direto da lista de acesso
+ * de cada coluna e de cada sequência. O contrato não declara nenhuma das duas: toda uma que
+ * alcance oficina_app ou oficina_worker é acusada, com tabela, coluna, papel e privilégio — mesmo
+ * a que só repete um privilégio que o papel já tem pela tabela, porque ela sobreviveria à
+ * revogação da tabela.
  */
 export async function concessoesForaDoContrato(pool: Pool): Promise<string[]> {
   const { rows } = await pool.query<{ tabela: string; papel: string; privilegios: Privilegio[] }>(
@@ -304,7 +323,62 @@ export async function concessoesForaDoContrato(pool: Pool): Promise<string[]> {
       }
     }
   }
-  return acusacoes;
+  return [...acusacoes, ...(await concessoesPorColunaOuEmSequencia(pool))];
+}
+
+/**
+ * Lê as listas de acesso (pg_attribute.attacl e, para sequência, pg_class.relacl) em vez de
+ * perguntar por has_column_privilege: essa função responde "sim" também quando o privilégio vem
+ * da tabela, e não deixaria separar a concessão por coluna da concessão declarada no contrato.
+ *
+ * Uma entrada alcança o papel quando foi concedida a PUBLIC (beneficiário 0), ao próprio papel ou
+ * a um papel cujo privilégio ele HERDA (pg_has_role com 'usage'). Membresia sem herança
+ * (inherit false), que só vale depois de SET ROLE, não é vista aqui — como não é vista na
+ * consulta de tabela inteira acima, porque has_table_privilege segue a mesma regra.
+ *
+ * Coluna de sistema entra na varredura (não há filtro de attnum): select (ctid) concedido numa
+ * tabela que o papel não lê deixaria contar as linhas dela.
+ */
+async function concessoesPorColunaOuEmSequencia(pool: Pool): Promise<string[]> {
+  const { rows } = await pool.query<{
+    objeto: string;
+    forma: 'por coluna' | 'em sequência';
+    papel: string;
+    privilegio: string;
+    origem: string | null;
+  }>(
+    `with entradas as (
+       select n.nspname || '.' || c.relname || '.' || a.attname as objeto,
+              'por coluna' as forma, e.grantee, e.privilege_type
+         from pg_catalog.pg_class c
+         join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+         join pg_catalog.pg_attribute a
+           on a.attrelid = c.oid and not a.attisdropped
+        cross join lateral aclexplode(a.attacl) e
+        where ${SCHEMA_VARRIDO} and c.relkind in ('r', 'p', 'v', 'm', 'f')
+       union all
+       select n.nspname || '.' || c.relname, 'em sequência', e.grantee, e.privilege_type
+         from pg_catalog.pg_class c
+         join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+        cross join lateral aclexplode(c.relacl) e
+        where ${SCHEMA_VARRIDO} and c.relkind = 'S'
+     )
+     select distinct e.objeto, e.forma, papel, e.privilege_type as privilegio,
+            case when e.grantee = 0 then 'PUBLIC'
+                 when e.grantee::regrole::text <> papel then e.grantee::regrole::text
+            end as origem
+       from entradas e
+      cross join unnest(array['oficina_app', 'oficina_worker']) papel
+      where e.grantee = 0 or pg_catalog.pg_has_role(papel, e.grantee, 'usage')
+      order by 1, 3, 4, 5`,
+    recorte(undefined),
+  );
+  return rows.map(
+    (linha) =>
+      `${linha.objeto}: ${linha.papel} tem ${linha.privilegio} ${linha.forma}` +
+      (linha.origem === null ? '' : `, concedido a ${linha.origem}`) +
+      ', fora do contrato',
+  );
 }
 
 /**

@@ -6,7 +6,6 @@ import { t } from './textos';
 describe('formatarIene (RG-002 e RG-003)', () => {
   test('iene não exibe centavo', () => {
     expect(formatarIene(12000, 'pt')).toBe('¥12.000');
-    expect(formatarIene(12000, 'ja')).toBe('¥12,000');
   });
 
   test('iene rejeita valor não inteiro', () => {
@@ -17,7 +16,6 @@ describe('formatarIene (RG-002 e RG-003)', () => {
     'iene rejeita %s em vez de arredondar',
     (valor) => {
       expect(() => formatarIene(valor, 'pt')).toThrow();
-      expect(() => formatarIene(valor, 'ja')).toThrow();
     },
   );
 
@@ -38,28 +36,26 @@ describe('formatarIene (RG-002 e RG-003)', () => {
   test('a saída nunca tem separador decimal nem dígito depois dele', () => {
     for (const valor of [0, 1, 99, 100, 999, 1000, 12345, 100000, 1234567, 987654321]) {
       expect(formatarIene(valor, 'pt')).toMatch(/^¥\d{1,3}(\.\d{3})*$/);
-      expect(formatarIene(valor, 'ja')).toMatch(/^¥\d{1,3}(,\d{3})*$/);
     }
   });
 
   test('agrupa de três em três a partir de mil', () => {
     expect(formatarIene(0, 'pt')).toBe('¥0');
     expect(formatarIene(100, 'pt')).toBe('¥100');
-    expect(formatarIene(999, 'ja')).toBe('¥999');
+    expect(formatarIene(999, 'pt')).toBe('¥999');
     expect(formatarIene(1000, 'pt')).toBe('¥1.000');
-    expect(formatarIene(1000, 'ja')).toBe('¥1,000');
     expect(formatarIene(1234567, 'pt')).toBe('¥1.234.567');
-    expect(formatarIene(1234567, 'ja')).toBe('¥1,234,567');
   });
 
   test('valor negativo leva o sinal antes do símbolo, e zero nunca sai negativo', () => {
     expect(formatarIene(-1200, 'pt')).toBe('-¥1.200');
-    expect(formatarIene(-1200, 'ja')).toBe('-¥1,200');
     expect(formatarIene(-0, 'pt')).toBe('¥0');
   });
 
   test('idioma desconhecido falha em vez de escolher um separador', () => {
     expect(() => formatarIene(12000, 'en' as never)).toThrow();
+    // ADR-0022: `ja` deixou de ser idioma da interface. O iene continua: é do país.
+    expect(() => formatarIene(12000, 'ja' as never)).toThrow();
   });
 });
 
@@ -87,11 +83,6 @@ describe('formatarDataJst (RG-004)', () => {
     expect(formatarDataJst(new Date('2028-02-28T15:00:00Z'), 'pt')).toBe('29/02/2028');
   });
 
-  test('em japonês a ordem é ano, mês e dia, com o mesmo dia de Tóquio', () => {
-    expect(formatarDataJst(new Date('2027-03-31T15:30:00Z'), 'ja')).toBe('2027/04/01');
-    expect(formatarDataJst(new Date('2027-03-31T14:59:59Z'), 'ja')).toBe('2027/03/31');
-  });
-
   test('data inválida falha em vez de aparecer na tela', () => {
     expect(() => formatarDataJst(new Date('isto não é data'), 'pt')).toThrow();
     expect(() => formatarDataJst('2027-04-01' as unknown as Date, 'pt')).toThrow();
@@ -99,6 +90,8 @@ describe('formatarDataJst (RG-004)', () => {
 
   test('idioma desconhecido falha em vez de escolher uma ordem', () => {
     expect(() => formatarDataJst(new Date('2027-03-31T15:30:00Z'), 'en' as never)).toThrow();
+    // ADR-0022: a ordem japonesa de data saiu com o idioma. O dia continua sendo o de Tóquio.
+    expect(() => formatarDataJst(new Date('2027-03-31T15:30:00Z'), 'ja' as never)).toThrow();
   });
 });
 

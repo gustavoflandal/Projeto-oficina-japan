@@ -17,9 +17,10 @@
  *
  * [DEBITO: a verificação roda só na subida. Um ALTER ROLE, GRANT de papel ou ALTER ... OWNER
  *  feito depois não é percebido até a API reiniciar — sessão-alvo: sessão de implantação, junto
- *  da prontidão (/health/ready), antes da primeira oficina real]
- * [DEBITO: concessão por coluna e em sequência não é vista aqui nem no contrato de tabelas —
- *  sessão-alvo: antes da CAD-1]
+ *  da prontidão (/health/ready), antes da primeira oficina real. A conferência de contrato,
+ *  concessoesForaDoContrato, entra junto nessa sessão: hoje ela roda só na bateria de testes, e
+ *  um GRANT feito à mão no banco em produção — de tabela, de coluna ou de sequência — não é
+ *  percebido nem na subida, que não a executa]
  */
 import type { Pool } from 'pg';
 

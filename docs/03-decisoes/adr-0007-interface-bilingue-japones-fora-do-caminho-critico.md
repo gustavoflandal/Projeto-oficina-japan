@@ -1,6 +1,6 @@
 # ADR-0007 — Interface bilíngue, com o japonês fora do caminho crítico
 
-Estado: Aceita · 20/12/2026
+Estado: **Substituída pelo ADR-0022** · 22/12/2026 · era Aceita · 20/12/2026
 
 ## Contexto
 

@@ -11,6 +11,7 @@
  * Para corrigir: git update-index --chmod=-x <arquivo>
  */
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const RAIZ = join(__dirname, '../../..');
@@ -49,4 +50,60 @@ test('nenhum arquivo do índice do git tem o bit de execução', () => {
   expect(
     executaveisEm(saida).filter((arquivo) => !EXECUTAVEIS_PERMITIDOS.includes(arquivo)),
   ).toEqual([]);
+});
+
+/**
+ * RG-016 [INVIOLÁVEL]: declaração de acesso só nasce em @Autenticada e @Publica.
+ *
+ * A chave do metadado de acesso só pode aparecer em seguranca/declaracoes.ts e em arquivo de
+ * teste. Quem gravar ou ler metadado de acesso por fora — SetMetadata cru, Reflector, defineMetadata
+ * — precisa escrever o nome da constante ou o texto da chave, e aparece aqui, na revisão, em vez
+ * de em produção. É varredura de texto: pega o descuido, não quem monta a chave aos pedaços.
+ */
+const DONO_DA_CHAVE_DE_ACESSO = 'apps/backend/src/seguranca/declaracoes.ts';
+const CHAVE_DE_ACESSO = /META_ACESSO|oficina:acesso/;
+
+function usosDaChaveDeAcesso(arquivos: readonly { caminho: string; texto: string }[]): string[] {
+  return arquivos
+    .filter(({ caminho }) => caminho !== DONO_DA_CHAVE_DE_ACESSO && !caminho.endsWith('.spec.ts'))
+    .flatMap(({ caminho, texto }) =>
+      texto
+        .split('\n')
+        .map((linha, indice) => ({ linha, numero: indice + 1 }))
+        .filter(({ linha }) => CHAVE_DE_ACESSO.test(linha))
+        .map(({ numero }) => `${caminho}:${numero}`),
+    );
+}
+
+test('o leitor de usos da chave de acesso acusa nome e texto, e poupa o dono e os testes', () => {
+  const usos = usosDaChaveDeAcesso([
+    { caminho: DONO_DA_CHAVE_DE_ACESSO, texto: "export const META_ACESSO = 'oficina:acesso';" },
+    { caminho: 'apps/backend/src/x/rota.spec.ts', texto: 'SetMetadata(META_ACESSO, {})' },
+    { caminho: 'apps/backend/src/x/rota.ts', texto: 'a\n@SetMetadata(META_ACESSO, {})\nb' },
+    { caminho: 'apps/backend/src/y/outra.ts', texto: "Reflect.getMetadata('oficina:acesso', f)" },
+    { caminho: 'apps/backend/src/z/limpa.ts', texto: 'const acesso = declaracaoDeAcesso(f);' },
+  ]);
+  expect(usos).toEqual(['apps/backend/src/x/rota.ts:2', 'apps/backend/src/y/outra.ts:1']);
+});
+
+test('a chave do metadado de acesso só aparece em declaracoes.ts e em arquivo de teste', () => {
+  const caminhos = execFileSync('git', ['ls-files', '-z', '--', 'apps/backend/src'], {
+    cwd: RAIZ,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  })
+    .split('\0')
+    .filter((caminho) => caminho.endsWith('.ts'));
+  // Poucos arquivos seria sinal de que a varredura não olhou para o código da API.
+  expect(caminhos.length).toBeGreaterThan(30);
+  expect(caminhos).toContain(DONO_DA_CHAVE_DE_ACESSO);
+  const arquivos = caminhos.map((caminho) => ({
+    caminho,
+    texto: readFileSync(join(RAIZ, caminho), 'utf8'),
+  }));
+  // A varredura enxerga a chave onde ela mora: se não achar nem ali, está cega.
+  expect(arquivos.find((a) => a.caminho === DONO_DA_CHAVE_DE_ACESSO)!.texto).toMatch(
+    CHAVE_DE_ACESSO,
+  );
+  expect(usosDaChaveDeAcesso(arquivos)).toEqual([]);
 });

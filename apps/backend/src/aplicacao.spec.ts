@@ -7,6 +7,8 @@ const completa = {
   OFICINA_PORTA: '3100',
   BANCO_URL: 'postgres://ninguem@127.0.0.1:1/nada',
   SEGREDO_DO_TOKEN: 'x'.repeat(32),
+  OFICINA_ORIGEM_PUBLICA: 'http://localhost:3101',
+  OFICINA_SESSAO_TETO_HORAS: '12',
 };
 
 describe('Subida da API: a configuração vem antes de tudo', () => {

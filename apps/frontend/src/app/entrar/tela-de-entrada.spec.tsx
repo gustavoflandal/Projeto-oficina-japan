@@ -4,11 +4,18 @@ import { dicionarioPt } from '../../i18n/dicionario-pt';
 import { t } from '../../i18n/textos';
 import { SITUACOES_DA_TELA, TelaDeEntrada, type SituacaoDaTela } from './tela-de-entrada';
 
-function desenhar(situacao: SituacaoDaTela, email = '', senha = '', correlacao?: string): string {
+function desenhar(
+  situacao: SituacaoDaTela,
+  email = '',
+  senha = '',
+  correlacao?: string,
+  aviso?: string,
+): string {
   return renderToStaticMarkup(
     <TelaDeEntrada
       situacao={situacao}
       correlacao={correlacao}
+      aviso={aviso}
       email={email}
       senha={senha}
       textos={t}
@@ -150,5 +157,32 @@ describe('tela de entrada', () => {
     const html = desenhar('RECUSADA', 'dono@oficina.example', 'senha-de-ensaio');
     expect(html.split('senha-de-ensaio')).toHaveLength(2);
     expect(html).toMatch(/<input[^>]*type="password"[^>]*value="senha-de-ensaio"/);
+  });
+
+  describe('aviso de quem chegou aqui sem pedir: a sessão terminou no meio do trabalho', () => {
+    const AVISO = dicionarioPt['sessao.encerrada.com-rascunho'];
+
+    test('o aviso aparece em texto, uma vez, antes dos campos, e não como erro', () => {
+      const html = desenhar('PARADA', '', '', undefined, AVISO);
+      expect(textoVisivel(html).split(AVISO)).toHaveLength(2);
+      expect(html.indexOf(AVISO)).toBeLessThan(html.indexOf('<input'));
+      expect(html).toMatch(/<p role="status"[^>]*>/);
+      expect(html).not.toContain('role="alert"');
+    });
+
+    test('o aviso diz o que a tela faz: o digitado fica à vista para copiar, e o formulário vem limpo', () => {
+      expect(AVISO).toMatch(/copiar/);
+      expect(AVISO).toMatch(/limpo/);
+    });
+
+    test('o aviso continua lá quando a senha é recusada', () => {
+      const html = desenhar('RECUSADA', 'dono@oficina.example', '', undefined, AVISO);
+      expect(textoVisivel(html)).toContain(AVISO);
+      expect(textoVisivel(html)).toContain(dicionarioPt['entrar.erro.recusada']);
+    });
+
+    test('sem aviso, nada muda na tela de entrada', () => {
+      expect(desenhar('PARADA')).not.toContain('role="status"');
+    });
   });
 });

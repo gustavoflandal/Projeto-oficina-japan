@@ -7,16 +7,21 @@ Este documento rege a especificação. Em conflito com qualquer outro documento,
 ## 1. O produto
 
 Sistema de gestão para oficinas mecânicas tocadas por brasileiros no Japão, em iene, com
-interface em português e japonês. Visão em `docs/00-visao/visao-do-produto.md`. Design aprovado em
+interface **em português**. Visão em `docs/00-visao/visao-do-produto.md`. Design aprovado em
 `docs/00-visao/design-aprovado-v1.md`.
+
+A interface em japonês **saiu** pelo **ADR-0022**, de 22/12/2026: o dono do projeto apurou com
+possíveis clientes que as oficinas atendem 99% de brasileiros. Fica tudo o que é **do país** e não
+do cliente — placa com kana, normalização de largura total, data em JST, iene sem centavo —, e as
+colunas de idioma ficam no banco para o dia em que o japonês voltar.
 
 ## 2. Mapa da especificação
 
 | Doc | Módulo | Fase | Estado |
 | --- | --- | --- | --- |
 | DOC-01 | Fundação, inquilino, usuário e idioma | 1 | Rascunho |
-| DOC-02 | Clientes | 1 | Rascunho |
-| DOC-03 | Veículos | 1 | Rascunho |
+| DOC-02 | Clientes | 1 | Rascunho para revisão |
+| DOC-03 | Veículos | 1 | Rascunho para revisão |
 | DOC-04 | Catálogo de serviços e peças | 1 | Rascunho |
 | DOC-05 | Ordem de serviço e orçamento | 1 | Rascunho |
 | DOC-06 | Aviso de shaken | 1 | Rascunho |
@@ -56,6 +61,7 @@ Pedido ou prompt que cite outra tecnologia: pare, avise e espere a decisão. Nã
 | RG-013 | A assinatura tem três estados: ativa, inadimplente, cancelada. Não existe estado de teste. | comum |
 | RG-014 | Webhook de cobrança é verificado por assinatura e tratado de forma idempotente. | `[INVIOLÁVEL]` |
 | RG-015 | Nenhuma credencial, chave ou token no repositório. | `[INVIOLÁVEL]` |
+| RG-016 | Toda rota declara se é pública ou autenticada e, quando exige papel dentro da oficina, qual. Rota sem declaração é negada. O papel vem do banco a cada pedido, dentro do contexto de oficina, nunca do token. Consulta que falha é falha, nunca recusa disfarçada. | `[INVIOLÁVEL]` |
 
 ## 5. Marcadores
 

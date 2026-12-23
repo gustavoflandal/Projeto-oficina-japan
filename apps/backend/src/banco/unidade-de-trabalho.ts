@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import type { Pool, PoolClient } from 'pg';
 import { correlacaoAtual } from '../comum/correlacao';
+import { ehRequisito } from '../comum/erro';
 import { POOL_BANCO } from '../infra/infra.module';
 
 export type Autor =
@@ -43,12 +44,16 @@ export interface RegistroDeAuditoria {
 
 /**
  * Variável de sessão que carrega a oficina da transação. As políticas RLS a leem com
- * current_setting('app.empresa_id'), sem o segundo argumento: variável ausente é erro.
+ * current_setting('app.empresa_id')::uuid: sem o segundo argumento E com o cast.
+ *
+ * "Variável ausente é erro" só vale em conexão que nunca recebeu contexto. Em conexão
+ * reaproveitada do pool a variável volta como texto vazio, sem erro, e quem faz a consulta falhar
+ * é o cast. Os dois são necessários; a tabela medida está em
+ * docs/05-arquitetura/seguranca-e-multiempresa.md, "De onde vem, de fato, a garantia da RG-001".
  */
 export const VARIAVEL_DE_EMPRESA = 'app.empresa_id';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const REQUISITO = /^(RG|RN|RF|RNF)-([A-Z]+-)?\d{3}$/;
 
 export class ContextoInvalido extends Error {
   constructor(mensagem: string) {
@@ -99,7 +104,9 @@ export class Transacao {
   }
 
   async auditar(registro: RegistroDeAuditoria): Promise<void> {
-    if (!REQUISITO.test(registro.requisito)) {
+    // O mesmo formato de ErroDeNegocio e da restrição auditoria_requisito_check (migração 0004):
+    // conferido aqui para a recusa ser limpa, e não erro cru do PostgreSQL.
+    if (!ehRequisito(registro.requisito)) {
       throw new ContextoInvalido(`Requisito fora do padrão de ID do DOC-00: ${registro.requisito}`);
     }
     if (registro.antes === undefined && registro.depois === undefined) {

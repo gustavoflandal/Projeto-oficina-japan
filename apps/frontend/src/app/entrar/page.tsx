@@ -1,6 +1,6 @@
 import type { ReactElement } from 'react';
-import { FormularioDeEntrada } from './formulario-de-entrada';
+import { EntradaParaClientes } from './entrada-para-clientes';
 
 export default function PaginaDeEntrada(): ReactElement {
-  return <FormularioDeEntrada />;
+  return <EntradaParaClientes />;
 }

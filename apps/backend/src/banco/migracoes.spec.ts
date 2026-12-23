@@ -1,10 +1,18 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { interpretarNome, lerMigracoes, resumoSha256 } from './migracoes';
 
+/** Toda pasta temporária que este arquivo cria, para remover ao final: nada sobra em /tmp. */
+const pastasTemporarias: string[] = [];
+
+afterAll(() => {
+  for (const pasta of pastasTemporarias) rmSync(pasta, { recursive: true, force: true });
+});
+
 function pastaCom(arquivos: Record<string, string>): string {
   const pasta = mkdtempSync(join(tmpdir(), 'oficina-migracoes-'));
+  pastasTemporarias.push(pasta);
   for (const [nome, conteudo] of Object.entries(arquivos))
     writeFileSync(join(pasta, nome), conteudo);
   return pasta;

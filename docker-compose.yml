@@ -60,6 +60,8 @@ services:
       OFICINA_PORTA: ${OFICINA_PORTA:?defina no .env}
       BANCO_URL: postgres://oficina_app:${OFICINA_APP_SENHA:?defina no .env}@postgres:5432/${POSTGRES_DB:?defina no .env}
       SEGREDO_DO_TOKEN: ${SEGREDO_DO_TOKEN:?defina no .env}
+      OFICINA_ORIGEM_PUBLICA: ${OFICINA_ORIGEM_PUBLICA:?defina no .env}
+      OFICINA_SESSAO_TETO_HORAS: ${OFICINA_SESSAO_TETO_HORAS:?defina no .env}
     ports: ["127.0.0.1:${OFICINA_PORTA:?defina no .env}:${OFICINA_PORTA:?defina no .env}"]
     depends_on:
       migrador:

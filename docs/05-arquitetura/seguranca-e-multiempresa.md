@@ -14,8 +14,115 @@ enxerga linha do inquilino B em nenhuma das tabelas.
 ## Acesso
 
 Autenticação herdada da fundação do portfólio (ADR-0012). Um usuário pertence a um inquilino.
-Permissão interna (dono × mecânico) está em aberto na LACUNA-012; enquanto isso, todo usuário do
-inquilino vê todas as telas.
+Permissão interna (dono × mecânico) decidida pelo ADR-0020, com o papel na coluna
+`plataforma.usuario.papel` e **lido no banco a cada pedido**, dentro da unidade de trabalho, para
+que mudança de papel valha na hora.
+
+## De onde vem, de fato, a garantia da RG-001
+
+Apurado e medido na CAD-1 Task 3, em PostgreSQL 16. O projeto repete que "sem contexto de oficina
+a consulta **falha**, não devolve conjunto vazio". É verdade, mas por **dois** motivos diferentes,
+e quem souber só o primeiro pode tirar a garantia sem perceber:
+
+| Estado da conexão | `current_setting('app.empresa_id')` devolve |
+| --- | --- |
+| Nova, variável nunca definida nela | **erro**: `unrecognized configuration parameter` |
+| Reaproveitada do pool, depois de um `set_config(..., true)` que já foi confirmado | **texto vazio, sem erro** |
+| `''::uuid`, o cast da política | **erro**: `invalid input syntax for type uuid: ""` |
+
+Como `set_config(..., true)` é local à transação, a variável **continua existindo com valor vazio**
+depois do commit. Então, na conexão reaproveitada — que é o caso comum em produção, não a exceção —
+quem faz a consulta falhar **não** é a leitura estrita da variável: é o **cast para `uuid`** dentro
+da política.
+
+Consequências práticas:
+
+1. A política RLS tem de manter o `::uuid`. Comparar como texto (`empresa_id::text = current_setting(...)`)
+   passaria a devolver conjunto vazio em conexão reaproveitada, em silêncio, que é exatamente a
+   falha que a RG-001 existe para impedir.
+2. Código que leia a variável fora de uma política, para conferir contexto, **não pode** confiar em
+   receber erro: pode receber texto vazio. Tem de comparar, como a guarda de acesso faz.
+3. Teste que prove "falha sem contexto" numa conexão nova prova o primeiro motivo, não o segundo. O
+   segundo só aparece em conexão que já serviu uma transação com contexto.
+4. **Manter o `::uuid` é necessário e não é suficiente.** A forma estrita de um argumento e o cast
+   cobrem estados de conexão **diferentes**, e tirar qualquer um dos dois cala a consulta em algum
+   estado:
+
+   | Política | Conexão nova | Conexão reaproveitada |
+   | --- | --- | --- |
+   | `= current_setting(x)::uuid` (a atual) | erro: parâmetro desconhecido | erro: `""` não é uuid |
+   | `empresa_id::text = current_setting(x)` | erro | **0 linhas, sem erro** |
+   | `= current_setting(x, true)::uuid` | **0 linhas, sem erro** (`NULL::uuid` é nulo, e `= NULL` não casa) | erro pelo cast |
+   | `= nullif(current_setting(x), '')::uuid` | **0 linhas, sem erro** | **0 linhas, sem erro** |
+
+   Medido com papel comum e RLS `ENABLE + FORCE`, em `select`, `count`, busca por chave, `update` e
+   `delete`. O `insert` falha em todas, pela cláusula `WITH CHECK`.
+
+5. Só a **consulta da guarda de acesso** se comporta como o item 4 descreveria, porque ali a
+   comparação é feita em TypeScript e não em SQL: a leitura devolve vazio, a comparação com o token
+   não bate, e lança. Pela resposta é indistinguível; a diferença está na causa do erro.
+
+6. `DISCARD ALL` **não** apaga a variável. Conexão devolvida ao pool continua com o valor vazio.
+
+7. A bateria pega as quatro mutações da tabela, por dois caminhos independentes: o contrato de
+   tabelas compara a política com a forma estrita **literal**, e o teste de isolamento afirma que a
+   leitura **falha** numa conexão que acabou de servir outra oficina. Quem mexer na política tem de
+   derrubar os dois para passar.
+
+## O que a política não vê: chave estrangeira e migração
+
+Apurado e medido na CAD-1 Task 5, em PostgreSQL 16.15, com dono comum (sem superusuário, sem
+`BYPASSRLS`) e RLS `ENABLE + FORCE`.
+
+**A conferência de chave estrangeira não passa pela RLS.** Ao gravar a linha filha, o PostgreSQL
+procura a linha mãe como o dono da tabela e **sem** aplicar a política, mesmo com `FORCE`. Com
+chave só em `cliente_id`, a aplicação, no contexto da oficina A, grava veículo da A ligado a
+cliente da B, e nenhuma política é violada: a linha gravada é da A. É a RG-001 furada por dentro.
+Quem impede é a chave que carrega a oficina — `(empresa_id, cliente_id)` contra a restrição única
+`(empresa_id, id)` da tabela mãe. Toda tabela de dado de oficina que for alvo de chave estrangeira
+leva essa restrição única, e toda chave entre tabelas de oficina é composta. O teste de isolamento
+troca a chave composta pela simples numa transação desfeita e mostra a ligação cruzada entrando.
+
+**Migração roda como dono, e o `FORCE` vale para o dono.** O que uma migração pode fazer sobre
+tabela de oficina **já povoada**, sem contexto de oficina:
+
+| Instrução | Dono comum, sem contexto |
+| --- | --- |
+| `ADD CONSTRAINT ... CHECK` | passa: a conferência das linhas não usa a política |
+| `ADD COLUMN ... NOT NULL DEFAULT <constante>`, `SET NOT NULL` | passa |
+| `CREATE [UNIQUE] INDEX` | passa |
+| `UPDATE` de preenchimento | **falha**: `unrecognized configuration parameter "app.empresa_id"` |
+| `ADD FOREIGN KEY` | **falha** do mesmo jeito: a validação é uma consulta, e passa pela política |
+| `ADD FOREIGN KEY ... NOT VALID` seguido de `VALIDATE CONSTRAINT` | o primeiro passa, o segundo **falha** |
+
+`UPDATE` e `ADD FOREIGN KEY` passam com superusuário, que ignora a RLS (medido). Por isso o teste
+de migrações sobre banco povoado aplica a pasta real com dono comum: migrar com superusuário
+esconderia as que falham. Chave estrangeira declarada no próprio `CREATE TABLE` não valida nada, porque a tabela
+nasce vazia — é o caso de `oficina.veiculo`. ### Como validar chave sobre tabela povoada, e o que **não** fazer
+
+**Não valide oficina por oficina dentro de contexto.** Medido: `ADD FOREIGN KEY` no contexto da
+oficina A **passa** e a restrição sai com `convalidated = true` **tendo uma linha da oficina B que a
+viola**. A validação enxerga só o que a política deixa ver, e o PostgreSQL registra como validado o
+que ele conseguiu checar. O resultado é pior que não ter restrição: é uma restrição que o banco
+afirma ter validado e que não vale. Esta frase substitui um remédio errado que esteve escrito aqui.
+
+O que funciona: desligar o `FORCE` das **duas** tabelas, a que referencia e a referenciada, pelo
+tempo da validação, e religar em seguida, na mesma migração. Desligar só na filha **falha**.
+
+**`CHECK` não tem esse defeito, medido na CAD-1 Task 6.** Uma restrição `CHECK` acrescentada por
+dono comum, sem contexto, sobre tabela povoada com `FORCE`: entra e fica validada quando o dado
+está certo, e **falha** quando há linha que a viola, em vez de ficar validada por cima. A validação
+falsa é problema de **chave estrangeira**, cuja checagem é uma consulta à tabela referenciada e
+portanto passa pela política. Quem ler a LACUNA-021 não deve concluir que toda restrição tem o
+problema: a `0005` acrescentou um `CHECK` exatamente assim e se comportou como devia.
+
+**Isto atinge um débito que já está escrito no repositório.** O `[DEBITO]` de
+`apps/backend/migracoes/0002_oficina_e_usuario.sql:145` pede chave composta `(empresa_id, autor_id)`
+em `plataforma.auditoria` para `plataforma.usuario`. A auditoria já nasce povoada e com `FORCE`,
+então aquele `ADD FOREIGN KEY` **falha para o dono comum** com
+`unrecognized configuration parameter "app.empresa_id"`. A bateria pega a tentativa, no bloco de
+migração sobre banco povoado. Quem for pagar aquele débito lê esta seção primeiro: a `0002` não pode
+mais ser editada, porque o migrador recusa migração aplicada cujo conteúdo mudou.
 
 ## Dado pessoal
 

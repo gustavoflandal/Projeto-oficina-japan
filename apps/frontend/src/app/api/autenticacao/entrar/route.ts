@@ -4,6 +4,6 @@ import { repassarEntrada } from '../../../../servidor/repassar-entrada';
 export const dynamic = 'force-dynamic';
 
 export function POST(requisicao: Request): Promise<Response> {
-  const { apiUrl } = carregarConfiguracaoDoServidor(process.env);
-  return repassarEntrada(requisicao, { apiUrl, buscar: fetch });
+  const { apiUrl, origemPublica } = carregarConfiguracaoDoServidor(process.env);
+  return repassarEntrada(requisicao, { apiUrl, origemPublica, buscar: fetch });
 }

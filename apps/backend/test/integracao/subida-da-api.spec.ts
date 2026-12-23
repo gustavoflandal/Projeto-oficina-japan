@@ -12,6 +12,7 @@ import request from 'supertest';
 import { criarAplicacao } from '../../src/aplicacao';
 import type { Configuracao } from '../../src/config/configuracao';
 import { aplicarMigracoes, pastaPadraoDeMigracoes } from '../../src/banco/migrar';
+import { CONTRATO_DE_TABELAS } from '../../src/banco/contrato-de-tabelas';
 import { exigirFusoDeToquio } from '../../src/banco/fuso-da-sessao';
 import { criarPoolVerificado } from '../../src/infra/infra.module';
 import { BancoDeTeste, criarBancoDeTeste } from './apoio/banco-de-teste';
@@ -68,6 +69,8 @@ function ambiente(bancoUrl: string): NodeJS.ProcessEnv {
     OFICINA_PORTA: '3100',
     BANCO_URL: bancoUrl,
     SEGREDO_DO_TOKEN: randomBytes(32).toString('hex'),
+    OFICINA_ORIGEM_PUBLICA: 'http://localhost:3101',
+    OFICINA_SESSAO_TETO_HORAS: '12',
   };
 }
 
@@ -80,7 +83,15 @@ async function subir(bancoUrl: string): Promise<INestApplication> {
 }
 
 function configuracaoCom(bancoUrl: string): Configuracao {
-  return { bancoUrl, porta: 3100, segredoDoToken: 'x'.repeat(32), ambiente: 'local' };
+  return {
+    bancoUrl,
+    porta: 3100,
+    segredoDoToken: 'x'.repeat(32),
+    ambiente: 'local',
+    origemPublica: 'http://localhost:3101',
+    cookieSeguro: false,
+    tetoDaSessaoSegundos: 43200,
+  };
 }
 
 /** A mensagem da recusa. Falha o teste se a API subir. */
@@ -280,6 +291,41 @@ describe('Dono de objeto na subida (RG-001)', () => {
     };
   }
 
+  /**
+   * A recusa cita uma relação de que o papel é dono — a primeira em ordem alfabética — e diz
+   * quantas mais são. Qual é a primeira muda a cada migração que cria tabela, então o nome não é
+   * fixado aqui; o que se afirma é que a relação citada existe, é de schema da aplicação, pertence
+   * de fato ao dono das tabelas, é a primeira delas, e que a contagem bate com o catálogo.
+   */
+  async function exigirPosseDenunciada(mensagem: string): Promise<void> {
+    const citada = /é dono de ([a-z_]+\.[a-z0-9_]+) \(e de mais (\d+)\)/.exec(mensagem);
+    expect(citada, mensagem).not.toBeNull();
+    const { rows } = await migrado.admin.query<{ relacao: string; outras: number }>(
+      `select min(n.nspname::text || '.' || c.relname::text) as relacao,
+              count(*)::int - 1 as outras
+         from pg_class c
+         join pg_namespace n on n.oid = c.relnamespace
+         join pg_roles r on r.oid = c.relowner
+        where r.rolname = $1 and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'`,
+      [migrado.papelDono],
+    );
+    expect({ relacao: citada![1], outras: Number(citada![2]) }).toEqual(rows[0]);
+    // E o dono das tabelas é dono de TODAS as de dado de oficina do contrato, que é o que torna a
+    // recusa necessária: com ele a API desligaria o FORCE de qualquer uma.
+    const { rows: deOficina } = await migrado.admin.query(
+      `select c.oid::regclass::text as tabela
+         from pg_class c join pg_roles r on r.oid = c.relowner
+        where r.rolname = $1 and c.relkind = 'r' and c.relforcerowsecurity
+        order by 1`,
+      [migrado.papelDono],
+    );
+    expect(deOficina.map((linha) => linha.tabela)).toEqual(
+      CONTRATO_DE_TABELAS.filter((t) => typeof t.isolamento === 'string')
+        .map((t) => t.tabela)
+        .sort(),
+    );
+  }
+
   test('o dono comum das tabelas não tem superusuário nem BYPASSRLS: só a posse o denuncia', async () => {
     const { rows } = await migrado.admin.query(
       'select rolsuper, rolbypassrls from pg_roles where rolname = $1',
@@ -293,7 +339,7 @@ describe('Dono de objeto na subida (RG-001)', () => {
     const mensagem = await recusa(papel.url);
     expect(mensagem).toContain(`"${papel.nome}"`);
     expect(mensagem).toContain(`é dono do banco "${BANCO_COM_DONO_COMUM}"`);
-    expect(mensagem).toContain('é dono de plataforma.');
+    await exigirPosseDenunciada(mensagem);
     expect(mensagem).toContain('BANCO_URL_MIGRACAO');
     expect(mensagem).not.toContain('rolsuper');
     expect(mensagem).not.toContain('rolbypassrls');
@@ -307,7 +353,7 @@ describe('Dono de objeto na subida (RG-001)', () => {
     );
     const mensagem = await recusa(papel.url);
     expect(mensagem).toContain(`"${papel.nome}" → "${migrado.papelDono}"`);
-    expect(mensagem).toContain('é dono de plataforma.');
+    await exigirPosseDenunciada(mensagem);
     expect(mensagem).not.toContain(papel.senha);
   });
 

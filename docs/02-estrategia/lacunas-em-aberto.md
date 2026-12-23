@@ -1,6 +1,6 @@
 # Lacunas em aberto
 
-Estado: Vivo · 20/12/2026
+Estado: Vivo · 22/12/2026
 
 Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não se apaga.
 
@@ -16,14 +16,19 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 | LACUNA-008 | Conta Paddle aberta e aprovada para vendedor brasileiro, e disponibilidade de sandbox | Sessão de assinatura. Sem sandbox não se constrói nem testa o checkout | Aberta |
 | LACUNA-009 | Oficina-piloto nomeada e comprometida | Ordem das telas e validação contra operação real | Aberta |
 | LACUNA-010 | Nome do produto e identidade visual dentro do portfólio | Marca, domínio, checkout | Aberta |
-| LACUNA-011 | Modelagem do nome do cliente: kanji, kana e alfabeto latino; campo de leitura (furigana) | Modelo de dados do cadastro de cliente | Aberta |
-| LACUNA-012 | Estrutura de permissão dentro da oficina (dono × mecânico) na v1 | Autenticação e telas | Aberta |
+| LACUNA-011 | Modelagem do nome do cliente: kanji, kana e alfabeto latino; campo de leitura (furigana) | Modelo de dados do cadastro de cliente | **Fechada pelo ADR-0018**, que o **ADR-0022** substituiu em 22/12/2026: o campo de leitura saiu e a pergunta deixou de existir |
+| LACUNA-012 | Estrutura de permissão dentro da oficina (dono × mecânico) na v1 | Autenticação e telas | **Fechada pelo ADR-0020** em 22/12/2026 |
 | LACUNA-013 | Backup, retenção e procedimento de restauração | Entrada em produção | Aberta |
 | LACUNA-014 | A rota de entrada (`POST /autenticacao/entrar`) não tem limite de tentativas, bloqueio temporário nem proteção contra negação de serviço. A tabela de credencial do chassi, que guarda falhas e bloqueio, não foi copiada. Ver o detalhe abaixo | **Entrada em produção** | Aberta |
-| LACUNA-015 | O DOC-00 não tem ID de requisito para autenticação. Os erros e a auditoria da FND-2 citam `RG-001` de forma provisória. A auditoria é só de inclusão: linha gravada com o ID provisório não pode ser corrigida depois, então o ID definitivo precisa existir antes de o cadastro de usuário rodar com dado real (`[DEBITO]` em `cadastro-de-usuario.ts`) | Matriz requisito → arquivo → teste da autenticação; **primeiro cadastro de usuário real** | Aberta |
+| LACUNA-015 | **Estreitada em 22/12/2026, não fechada.** A RG-016 deu ID à autorização por rota; a **entrada no sistema e o cadastro de usuário** continuam sem requisito próprio, e é o DOC-01 que os especifica — hoje um esqueleto. O `cadastro-de-usuario.ts` segue gravando `RG-001` na auditoria, que é só de inclusão. Originalmente: Os erros e a auditoria da FND-2 citam `RG-001` de forma provisória. A auditoria é só de inclusão: linha gravada com o ID provisório não pode ser corrigida depois, então o ID definitivo precisa existir antes de o cadastro de usuário rodar com dado real (`[DEBITO]` em `cadastro-de-usuario.ts`) | Matriz requisito → arquivo → teste da autenticação; **primeiro cadastro de usuário real** | Aberta |
 | LACUNA-016 | Convite de usuário confirmado por email. Sem ele, a recusa de cadastro de email repetido ainda diz a um usuário autenticado que o email já é de alguém | Rota ou tela de cadastro de usuário | Aberta |
-| LACUNA-017 | Renovação e revogação do token de acesso. Hoje o token vale 15 minutos, não se renova e não pode ser revogado; a guarda não consulta o banco | Primeira tela, e o bloqueio de oficina inadimplente valer na hora (ASS-1) | Aberta |
-| LACUNA-018 | Onde a sessão do navegador mora. Hoje o token fica só na memória da aba, porque a API entrega o token no corpo e não há renovação nem revogação. Guardá-lo fora do alcance de script pede cookie `HttpOnly` emitido pelo servidor. Ver o detalhe abaixo | Primeira tela depois da entrada | Aberta |
+| LACUNA-017 | **Revogação** do token de acesso. A **renovação saiu** desta lacuna: existe desde o ADR-0021, com teto de 12 horas. Revogar continua impossível — medido na CAD-1 ao decidir o ADR-0025: **não há registro de sessão no servidor**, então sair limpa o cookie e não invalida token já copiado. A guarda **passou a consultar o banco** na CAD-1 Task 3, então o caminho de que a revogação precisa já existe | O bloqueio de oficina inadimplente valer na hora (ASS-1) | **Estreitada** em 22/12/2026, aberta quanto à revogação |
+| ~~LACUNA-018~~ **Fechada pelo ADR-0021** em 22/12/2026, **só quanto a onde a sessão mora**. O item de política de conteúdo saiu para a LACUNA-020 | Onde a sessão do navegador mora. Hoje o token fica só na memória da aba, porque a API entrega o token no corpo e não há renovação nem revogação. Guardá-lo fora do alcance de script pede cookie `HttpOnly` emitido pelo servidor. Ver o detalhe abaixo | Primeira tela depois da entrada | **Fechada** quanto a onde a sessão mora; o resto virou LACUNA-020 |
+
+| LACUNA-021 | Como acrescentar chave estrangeira composta a tabela já povoada e com `FORCE ROW LEVEL SECURITY`. Medido na CAD-1: `ADD FOREIGN KEY` falha para o dono comum, e validar oficina por oficina dentro de contexto produz restrição **falsamente** dada por validada. O caminho que funciona desliga o `FORCE` das duas tabelas pelo tempo da validação. Atinge o `[DEBITO]` da `0002:145`, que a `0002` não pode mais editar | Pagar o débito da chave composta da auditoria, que depende da LACUNA-001 | Aberta |
+| LACUNA-022 | Nome de cliente viaja em `?busca=` na chamada do servidor do frontend para a API. Cadeia de registro de acesso costuma gravar a linha de consulta inteira, então o nome do cliente da oficina pode acabar em log que ninguém decidiu guardar. Medido na CAD-1 Task 7 | Decidir o registro de acesso, junto com a LACUNA-001 (APPI) | Aberta |
+| LACUNA-020 | Política de conteúdo (`Content-Security-Policy` para script) no frontend. Hoje a página só é proibida de ser embutida. Era um item do detalhe da LACUNA-018 e **não foi decidido** quando ela fechou: separado em 22/12/2026 para não ficar dado por resolvido | Defesa em profundidade contra script injetado. Não bloqueia a construção; importa antes de dado real, porque o cookie `HttpOnly` protege o token e não protege o que um script faça em nome da sessão aberta | Aberta |
+| LACUNA-019 | Se o telefone basta como contato do cliente da oficina, ou se o aviso de shaken vai precisar de outro canal gravado no cadastro (LINE, email) | Cadastro de cliente completo e aviso de shaken (DOC-06) | Aberta |
 
 ## Detalhe das lacunas
 
@@ -105,6 +110,10 @@ O que essa escolha custa e o que deixa exposto:
 
 - Recarregar a página ou fechar a aba encerra a sessão. Somado ao token de 15 minutos sem
   renovação (LACUNA-017), o balcão entra de novo várias vezes por dia.
+
+> **Desatualizado a partir de 22/12/2026.** A renovação passou a existir (ADR-0021), com teto
+> de 12 horas, aviso antes do teto e rota de sair (ADR-0025). O que continua verdadeiro aqui é
+> a **revogação**, que segue na LACUNA-017, estreitada. O texto acima fica como foi apurado.
 - Script injetado na página consegue usar o token enquanto a aba está aberta. A memória não
   protege contra isso; só evita deixar o token gravado no aparelho.
 - Quem pega o celular com a aba aberta está dentro até o token vencer. Não há botão de sair,
@@ -116,8 +125,8 @@ Precisa de decisão do dono do projeto, junto com a LACUNA-017, sobre pelo menos
   servidor do frontend, que hoje já repassa a entrada;
 - se a página passa a falar com a API só pelo servidor do frontend ou direto, o que pede regra de
   origem cruzada na API, que hoje não existe;
-- política de conteúdo (`Content-Security-Policy` para script) no frontend, que hoje só proíbe a
-  página de ser embutida.
+- ~~política de conteúdo (`Content-Security-Policy` para script) no frontend~~ **movida para a
+  LACUNA-020**: não foi decidida com o ADR-0021.
 - o que o repasse da entrada aceita. Hoje `POST /api/autenticacao/entrar` atende pedido de
   **qualquer origem** — não confere `Origin` nem `Sec-Fetch-Site` — e com **qualquer tipo de
   conteúdo**, que ele reescreve para `application/json` antes de mandar à API. Enquanto a resposta
@@ -127,3 +136,30 @@ Precisa de decisão do dono do projeto, junto com a LACUNA-017, sobre pelo menos
   e de tipo de conteúdo entra junto com a decisão do cookie. `[DEBITO]` marcado em
   `apps/frontend/src/servidor/repassar-entrada.ts` (apurado em 21/12/2026, revisão ampla da
   fundação).
+
+
+## LACUNA-022 — O nome do cliente na linha de consulta
+
+A busca de clientes viaja como `GET /clientes?busca=<termo>` entre o servidor do frontend e a API.
+O termo é, na vida real, o nome de um cliente da oficina.
+
+Linha de consulta é a parte do endereço que quase toda camada grava sem perguntar: servidor de
+aplicação, proxy reverso, balanceador, provedor de hospedagem. O corpo de um `POST`, não.
+
+Isto não é furo de isolamento — a RLS continua inteira, e a chamada é de processo a processo dentro
+da hospedagem. É **dado pessoal em lugar que ninguém decidiu**, e a decisão de onde o log vive e
+quanto tempo dura ainda não existe: é a LACUNA-001 (APPI).
+
+Opções, para quando a LACUNA-001 fechar:
+
+- **Deixar como está** e decidir no registro de acesso que a linha de consulta não é gravada. Mais
+  barato, e põe a regra num lugar só.
+- **Trocar a busca para `POST`** com o termo no corpo. Resolve na origem, custa a semântica de
+  leitura: a rota deixa de ser idempotente e some de qualquer cache.
+- **Mandar o termo em cabeçalho.** Resolve e mantém o método, mas é incomum o bastante para
+  surpreender quem vier depois.
+
+Minha inclinação é a primeira, porque a regra do log precisa existir de todo jeito — mas o dono do
+projeto decide junto com a APPI, não antes.
+
+Apurado em 22/12/2026, na Task 7 da CAD-1.

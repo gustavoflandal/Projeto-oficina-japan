@@ -64,37 +64,161 @@ describe('Varredura do banco migrado', () => {
     expect(await tabelasComAlteradoEmSemGatilho(dono)).toEqual([]);
   });
 
-  test('as quatro tabelas desta migração existem e são as de dado de oficina do contrato', () => {
+  /**
+   * As tabelas de dado de oficina, uma a uma e por extenso, com a coluna que as isola. A lista é
+   * literal de propósito: tabela nova obriga a mexer aqui, e quem mexe confere que ela entrou
+   * debaixo da RG-001. O contrato e o banco são comparados com ela, cada um por si.
+   */
+  const DE_DADO_DE_OFICINA: readonly (readonly [tabela: string, coluna: string])[] = [
+    ['oficina.cliente', 'empresa_id'],
+    ['oficina.veiculo', 'empresa_id'],
+    ['plataforma.assinatura', 'empresa_id'],
+    ['plataforma.auditoria', 'empresa_id'],
+    ['plataforma.empresa', 'id'],
+    ['plataforma.usuario', 'empresa_id'],
+  ];
+
+  test('as seis tabelas de dado de oficina são as do contrato, com a coluna de isolamento de cada uma', () => {
     const comRls = CONTRATO_DE_TABELAS.filter((t) => typeof t.isolamento === 'string');
-    expect(comRls.map((t) => t.tabela).sort()).toEqual([
-      'plataforma.assinatura',
-      'plataforma.auditoria',
-      'plataforma.empresa',
-      'plataforma.usuario',
-    ]);
+    expect(comRls.map((t) => [t.tabela, t.isolamento]).sort()).toEqual(DE_DADO_DE_OFICINA);
+  });
+
+  test('e são as do banco: nenhuma tabela com RLS fora da lista, nenhuma da lista sem RLS', async () => {
+    const { rows } = await dono.query<{ tabela: string }>(
+      `select n.nspname || '.' || c.relname as tabela
+         from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+          and c.relkind in ('r', 'p') and c.relrowsecurity and c.relforcerowsecurity
+        order by 1`,
+    );
+    expect(rows.map((linha) => linha.tabela)).toEqual(DE_DADO_DE_OFICINA.map(([tabela]) => tabela));
   });
 
   test('as políticas das tabelas reais são, literalmente, a forma estrita', async () => {
+    // Todo schema, sem filtro: política em tabela que não está na lista também aparece aqui.
     const { rows } = await dono.query(
-      `select schemaname || '.' || tablename as tabela, cmd, roles::text as papeis, qual, with_check
-         from pg_policies where schemaname = 'plataforma' order by 1`,
+      `select schemaname || '.' || tablename as tabela, policyname as politica, permissive,
+              cmd, roles::text as papeis, qual, with_check
+         from pg_policies order by 1, 2`,
     );
     const estrita = (coluna: string) =>
       `(${coluna} = (current_setting('app.empresa_id'::text))::uuid)`;
     expect(rows).toEqual(
-      [
-        ['plataforma.assinatura', 'empresa_id'],
-        ['plataforma.auditoria', 'empresa_id'],
-        ['plataforma.empresa', 'id'],
-        ['plataforma.usuario', 'empresa_id'],
-      ].map(([tabela, coluna]) => ({
+      DE_DADO_DE_OFICINA.map(([tabela, coluna]) => ({
         tabela,
+        politica: 'isolamento_por_empresa',
+        permissive: 'PERMISSIVE',
         cmd: 'ALL',
         papeis: '{public}',
-        qual: estrita(coluna!),
-        with_check: estrita(coluna!),
+        qual: estrita(coluna),
+        with_check: estrita(coluna),
       })),
     );
+  });
+});
+
+/**
+ * CAD-1, migração 0004. Cliente e veículo são as primeiras tabelas de dado de oficina além da
+ * fundação. Apagar não existe nesta sessão, para nenhum papel (RN-02-007, RN-03-010
+ * [INVIOLÁVEL]): a aplicação lê, inclui e altera — arquivar é alterar.
+ */
+describe.each(['oficina.cliente', 'oficina.veiculo'])('Migração 0004: %s', (tabela) => {
+  const [esquema, nome] = tabela.split('.') as [string, string];
+
+  test('o contrato declara isolamento por empresa_id e só leitura, inclusão e alteração', () => {
+    expect(CONTRATO_DE_TABELAS.filter((t) => t.tabela === tabela)).toEqual([
+      {
+        tabela,
+        isolamento: 'empresa_id',
+        oficina_app: ['SELECT', 'INSERT', 'UPDATE'],
+        oficina_worker: [],
+      },
+    ]);
+  });
+
+  test('ninguém além de oficina_app recebeu concessão, e ela não inclui DELETE nem TRUNCATE', async () => {
+    // Todo beneficiário, e não só os dois papéis da aplicação: concessão a PUBLIC ou a terceiro
+    // apareceria aqui. O dono aparece porque é dono; o que importa é quem mais.
+    const { rows } = await dono.query<{ beneficiario: string; privilegio: string }>(
+      `select grantee::text as beneficiario, privilege_type::text as privilegio
+         from information_schema.role_table_grants
+        where table_schema = $1 and table_name = $2 and grantee <> $3
+        order by 1, 2`,
+      [esquema, nome, banco.papelDono],
+    );
+    expect(rows).toEqual([
+      { beneficiario: 'oficina_app', privilegio: 'INSERT' },
+      { beneficiario: 'oficina_app', privilegio: 'SELECT' },
+      { beneficiario: 'oficina_app', privilegio: 'UPDATE' },
+    ]);
+  });
+
+  test.each(['oficina_app', 'oficina_worker'])('%s não tem DELETE nem TRUNCATE', async (papel) => {
+    const { rows } = await dono.query(
+      `select has_table_privilege($1, $2, 'DELETE') as apaga,
+              has_table_privilege($1, $2, 'TRUNCATE') as trunca`,
+      [papel, tabela],
+    );
+    expect(rows).toEqual([{ apaga: false, trunca: false }]);
+  });
+
+  test('a coluna da oficina é uuid, não nula, e referencia a oficina', async () => {
+    const { rows } = await dono.query(
+      `select format_type(a.atttypid, a.atttypmod) as tipo, a.attnotnull as obrigatoria,
+              (select array_agg(confrelid::regclass::text order by 1)
+                 from pg_constraint
+                where conrelid = a.attrelid and contype = 'f' and conkey = array[a.attnum]) as referencia
+         from pg_attribute a
+        where a.attrelid = $1::regclass and a.attname = 'empresa_id'`,
+      [tabela],
+    );
+    expect(rows).toEqual([{ tipo: 'uuid', obrigatoria: true, referencia: ['plataforma.empresa'] }]);
+  });
+
+  /**
+   * A tabela nasce vazia, e é vazia que ela está no primeiro dia de produção. Sem linha para
+   * testar, um plano que só avaliasse a política linha a linha devolveria zero linhas sem erro —
+   * o silêncio que a RG-001 proíbe. Consulta como texto, sem nome (proibição 13 do DOC-00 §7).
+   */
+  test('ainda vazia, sem contexto a leitura FALHA — em conexão nova e em conexão reaproveitada', async () => {
+    // A premissa, vista por quem ignora a RLS: não há linha nenhuma.
+    const { rows } = await banco.admin.query(`select count(*)::int as linhas from ${tabela}`);
+    expect(rows).toEqual([{ linhas: 0 }]);
+    const pool = banco.comoAplicacao(1);
+    try {
+      await expect(pool.query(`select * from ${tabela}`)).rejects.toThrow(
+        /unrecognized configuration parameter "app\.empresa_id"/,
+      );
+      // A mesma conexão serve uma oficina e continua aberta, como no pool: a variável fica, com
+      // valor vazio. As consultas seguintes vão por ela — pool.query descartaria a conexão no
+      // primeiro erro, e a consulta seguinte cairia de novo numa conexão nova.
+      const conexao = await pool.connect();
+      try {
+        await conexao.query('begin');
+        await conexao.query(`select set_config('app.empresa_id', $1, true)`, [
+          '0a000000-0000-4000-8000-00000000000a',
+        ]);
+        expect((await conexao.query(`select * from ${tabela}`)).rows).toEqual([]);
+        await conexao.query('commit');
+        expect((await conexao.query(`select current_setting('app.empresa_id') as v`)).rows).toEqual(
+          [{ v: '' }],
+        );
+        for (const consulta of [
+          `select * from ${tabela}`,
+          `select count(*) from ${tabela}`,
+          `select 1 from ${tabela} where id = gen_random_uuid()`,
+          `update ${tabela} set observacao = observacao`,
+        ]) {
+          await expect(conexao.query(consulta), consulta).rejects.toThrow(
+            /invalid input syntax for type uuid: ""/,
+          );
+        }
+      } finally {
+        conexao.release();
+      }
+    } finally {
+      await pool.end();
+    }
   });
 });
 
@@ -358,6 +482,113 @@ describe('Concessões conferidas contra o contrato', () => {
       `);
     }
     expect(await concessoesForaDoContrato(dono)).toEqual([]);
+  });
+});
+
+/**
+ * Concessão por coluna e em sequência não muda política nenhuma nem aparece em
+ * has_table_privilege: `grant select (coluna) ... to public` abriria dado de oficina sem que a
+ * varredura de tabela inteira visse. O contrato não declara nenhuma; toda uma é acusada.
+ */
+describe('Concessão por coluna e em sequência: mutações que o contrato tem de acusar', () => {
+  const SEQUENCIA = 'plataforma.auditoria_id_seq';
+
+  async function acusacoesCom(conceder: string, revogar: string): Promise<string[]> {
+    await dono.query(conceder);
+    try {
+      return await concessoesForaDoContrato(dono);
+    } finally {
+      await dono.query(revogar);
+    }
+  }
+
+  afterEach(async () => {
+    // A revogação de cada caso deixou o banco como o contrato o descreve.
+    expect(await concessoesForaDoContrato(dono)).toEqual([]);
+  });
+
+  test('update (papel) a PUBLIC é acusado para os dois papéis, com tabela, coluna e privilégio', async () => {
+    const achadas = await acusacoesCom(
+      'grant update (papel) on plataforma.usuario to public',
+      'revoke update (papel) on plataforma.usuario from public',
+    );
+    expect(achadas).toEqual([
+      'plataforma.usuario.papel: oficina_app tem UPDATE por coluna, concedido a PUBLIC, fora do contrato',
+      'plataforma.usuario.papel: oficina_worker tem UPDATE por coluna, concedido a PUBLIC, fora do contrato',
+    ]);
+  });
+
+  test('select (coluna) a PUBLIC em tabela que a aplicação nem lê é acusado', async () => {
+    const achadas = await acusacoesCom(
+      'grant select (email) on plataforma.usuario_login to public',
+      'revoke select (email) on plataforma.usuario_login from public',
+    );
+    expect(achadas).toEqual([
+      'plataforma.usuario_login.email: oficina_app tem SELECT por coluna, concedido a PUBLIC, fora do contrato',
+      'plataforma.usuario_login.email: oficina_worker tem SELECT por coluna, concedido a PUBLIC, fora do contrato',
+    ]);
+  });
+
+  test('coluna de sistema também é coluna: select (ctid) a PUBLIC deixaria contar as linhas', async () => {
+    const achadas = await acusacoesCom(
+      'grant select (ctid) on plataforma.usuario_login to public',
+      'revoke select (ctid) on plataforma.usuario_login from public',
+    );
+    expect(achadas).toEqual([
+      'plataforma.usuario_login.ctid: oficina_app tem SELECT por coluna, concedido a PUBLIC, fora do contrato',
+      'plataforma.usuario_login.ctid: oficina_worker tem SELECT por coluna, concedido a PUBLIC, fora do contrato',
+    ]);
+  });
+
+  test('concessão por coluna direta a um papel é acusada só para ele', async () => {
+    const achadas = await acusacoesCom(
+      'grant select (senha_hash), references (id) on plataforma.usuario to oficina_worker',
+      'revoke select (senha_hash), references (id) on plataforma.usuario from oficina_worker',
+    );
+    expect(achadas).toEqual([
+      'plataforma.usuario.id: oficina_worker tem REFERENCES por coluna, fora do contrato',
+      'plataforma.usuario.senha_hash: oficina_worker tem SELECT por coluna, fora do contrato',
+    ]);
+  });
+
+  test('concessão por coluna que repete a da tabela também é acusada: sobreviveria à revogação da tabela', async () => {
+    const achadas = await acusacoesCom(
+      'grant update (papel) on plataforma.usuario to oficina_app',
+      'revoke update (papel) on plataforma.usuario from oficina_app',
+    );
+    expect(achadas).toEqual([
+      'plataforma.usuario.papel: oficina_app tem UPDATE por coluna, fora do contrato',
+    ]);
+  });
+
+  test('a premissa do caso de sequência: a sequência existe e ninguém a alcança', async () => {
+    const { rows } = await dono.query(
+      `select relkind::text from pg_class where oid = $1::regclass`,
+      [SEQUENCIA],
+    );
+    expect(rows).toEqual([{ relkind: 'S' }]);
+  });
+
+  test('concessão em sequência a um papel é acusada', async () => {
+    const achadas = await acusacoesCom(
+      `grant usage, select on sequence ${SEQUENCIA} to oficina_app`,
+      `revoke usage, select on sequence ${SEQUENCIA} from oficina_app`,
+    );
+    expect(achadas).toEqual([
+      `${SEQUENCIA}: oficina_app tem SELECT em sequência, fora do contrato`,
+      `${SEQUENCIA}: oficina_app tem USAGE em sequência, fora do contrato`,
+    ]);
+  });
+
+  test('concessão em sequência a PUBLIC é acusada para os dois papéis', async () => {
+    const achadas = await acusacoesCom(
+      `grant update on sequence ${SEQUENCIA} to public`,
+      `revoke update on sequence ${SEQUENCIA} from public`,
+    );
+    expect(achadas).toEqual([
+      `${SEQUENCIA}: oficina_app tem UPDATE em sequência, concedido a PUBLIC, fora do contrato`,
+      `${SEQUENCIA}: oficina_worker tem UPDATE em sequência, concedido a PUBLIC, fora do contrato`,
+    ]);
   });
 });
 

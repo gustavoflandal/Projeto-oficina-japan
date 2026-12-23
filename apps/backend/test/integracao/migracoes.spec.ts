@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client, Pool } from 'pg';
@@ -12,6 +12,7 @@ import {
   PAPEIS_DE_CONEXAO,
   pastaPadraoDeMigracoes,
 } from '../../src/banco/migrar';
+import { concessoesForaDoContrato } from '../../src/banco/contrato-de-tabelas';
 import { verificadorScram } from '../../src/banco/verificador-scram';
 import { ErroDeConfiguracao } from '../../src/config/configuracao';
 import { BancoDeTeste, criarBancoDeTeste } from './apoio/banco-de-teste';
@@ -54,10 +55,38 @@ function poolComo(papel: string): Pool {
   return new Pool({ connectionString: banco.url, options: `-c role=${papel}`, max: 1 });
 }
 
-function pastaComAsMigracoesE(extras: Record<string, string>): string {
+/** Toda pasta temporária que este arquivo cria, para remover ao final: nada sobra em /tmp. */
+const pastasTemporarias: string[] = [];
+
+function pastaTemporaria(): string {
   const pasta = mkdtempSync(join(tmpdir(), 'oficina-migracoes-'));
+  pastasTemporarias.push(pasta);
+  return pasta;
+}
+
+function pastaComAsMigracoesE(extras: Record<string, string>): string {
+  const pasta = pastaTemporaria();
   cpSync(pastaPadraoDeMigracoes(), pasta, { recursive: true });
   for (const [nome, sql] of Object.entries(extras)) writeFileSync(join(pasta, nome), sql);
+  return pasta;
+}
+
+/**
+ * As migrações reais até a versão dada, e só elas: o banco como estava antes da 0003, e depois
+ * dela. A pasta inteira não serve para quem afirma a lista do que foi aplicado — migração que
+ * vier depois mudaria a lista.
+ */
+function pastaAte(ultima: '0002' | '0003' | '0004'): string {
+  const pasta = pastaTemporaria();
+  const arquivos = [
+    '0001_fundacao.sql',
+    '0002_oficina_e_usuario.sql',
+    '0003_papel_do_usuario.sql',
+    '0004_cliente_e_veiculo.sql',
+  ].filter((arquivo) => arquivo.slice(0, 4) <= ultima);
+  for (const arquivo of arquivos) {
+    cpSync(join(pastaPadraoDeMigracoes(), arquivo), join(pasta, arquivo));
+  }
   return pasta;
 }
 
@@ -76,6 +105,10 @@ afterAll(async () => {
   // Se a preparação falhou, não há o que desfazer; o erro que importa é o dela.
   if (pool !== undefined) await pool.end();
   if (banco !== undefined) await banco.derrubar();
+});
+
+afterAll(() => {
+  for (const pasta of pastasTemporarias) rmSync(pasta, { recursive: true, force: true });
 });
 
 describe('Migrador (foco de revisão 4)', () => {
@@ -550,6 +583,590 @@ describe('Migração 0001: schemas e privilégios', () => {
       [SCHEMAS],
     );
     expect(rows[0]).toEqual({ conecta: false, usa: false });
+  });
+});
+
+describe('Migração 0003: papel do usuário (ADR-0020)', () => {
+  const OFICINA = '0a000000-0000-4000-8000-000000000003';
+  const POLITICA = `select policyname, permissive, roles::text, cmd, qual, with_check
+                      from pg_policies where schemaname = 'plataforma' and tablename = 'usuario'`;
+  const RLS = `select relrowsecurity, relforcerowsecurity from pg_class
+                where oid = 'plataforma.usuario'::regclass`;
+
+  // Três retratos das concessões de plataforma.usuario, e nenhum cobre o que os outros cobrem.
+  // 1. Tabela inteira, para TODO beneficiário — inclusive papel que não é da aplicação.
+  const CONCESSOES_DE_TABELA = `select grantee::text, privilege_type::text
+                                  from information_schema.role_table_grants
+                                 where table_schema = 'plataforma' and table_name = 'usuario'
+                                 order by 1, 2`;
+  // 2. Lista de acesso de cada coluna, crua, para todo beneficiário. Inclui coluna de sistema.
+  const CONCESSOES_DE_COLUNA = `select attname::text as coluna, attacl::text as acesso
+                                  from pg_attribute
+                                 where attrelid = 'plataforma.usuario'::regclass
+                                   and attacl is not null and not attisdropped
+                                 order by 1`;
+  // 3. O que o contrato acusa para os papéis da aplicação, recortado a esta tabela. O banco deste
+  //    teste para na 0003: tabela declarada no contrato por migração posterior não existe aqui, e
+  //    a acusação disso não é assunto deste caso.
+  async function acusacoesDoContratoSobreUsuario(): Promise<string[]> {
+    return (await concessoesForaDoContrato(antigo)).filter((acusacao) =>
+      /^plataforma\.usuario[.:]/.test(acusacao),
+    );
+  }
+  async function retratoDoAcesso(): Promise<Record<string, unknown>> {
+    return {
+      politica: (await antigo.query(POLITICA)).rows,
+      rls: (await antigo.query(RLS)).rows,
+      concessoesDeTabela: (await antigo.query(CONCESSOES_DE_TABELA)).rows,
+      concessoesDeColuna: (await antigo.query(CONCESSOES_DE_COLUNA)).rows,
+      contrato: await acusacoesDoContratoSobreUsuario(),
+    };
+  }
+
+  let bancoAntigo: BancoDeTeste;
+  let antigo: Pool;
+
+  beforeAll(async () => {
+    bancoAntigo = await criarBancoDeTeste('oficina_teste_migracao_0003');
+    antigo = new Pool({ connectionString: bancoAntigo.url });
+  });
+
+  afterAll(async () => {
+    if (antigo !== undefined) await antigo.end();
+    if (bancoAntigo !== undefined) await bancoAntigo.derrubar();
+  });
+
+  test('o usuário que já existia vira dono, a coluna fica sem padrão e a RLS fica como estava', async () => {
+    expect(await aplicarMigracoes(antigo, { pasta: pastaAte('0002') })).toEqual([
+      '0001_fundacao.sql',
+      '0002_oficina_e_usuario.sql',
+    ]);
+    await antigo.query(
+      `insert into plataforma.empresa
+         (id, nome, imposto_pontos_base, imposto_modo, imposto_arredondamento, idioma_padrao,
+          shaken_janelas_dias)
+       values ($1, 'Oficina antiga', 1000, 'SOTOZEI', 'TRUNCAR', 'pt-BR', '{90,60,30}')`,
+      [OFICINA],
+    );
+    await antigo.query(
+      `insert into plataforma.usuario (empresa_id, email, senha_hash)
+       values ($1, 'antigo@oficina.jp', '$argon2id$resumo-de-ensaio')`,
+      [OFICINA],
+    );
+    const antes = await retratoDoAcesso();
+    expect(antes.politica).toHaveLength(1);
+    expect(antes.rls).toEqual([{ relrowsecurity: true, relforcerowsecurity: true }]);
+    expect(antes.concessoesDeTabela).toEqual(
+      expect.arrayContaining([{ grantee: 'oficina_app', privilege_type: 'SELECT' }]),
+    );
+    expect(antes.concessoesDeColuna).toEqual([]);
+    expect(antes.contrato).toEqual([]);
+
+    expect(await aplicarMigracoes(antigo, { pasta: pastaAte('0003') })).toEqual([
+      '0003_papel_do_usuario.sql',
+    ]);
+
+    const { rows: usuarios } = await antigo.query('select email, papel from plataforma.usuario');
+    expect(usuarios).toEqual([{ email: 'antigo@oficina.jp', papel: 'dono' }]);
+    const { rows: coluna } = await antigo.query(
+      `select column_default, is_nullable from information_schema.columns
+        where table_schema = 'plataforma' and table_name = 'usuario' and column_name = 'papel'`,
+    );
+    expect(coluna).toEqual([{ column_default: null, is_nullable: 'NO' }]);
+    expect(await retratoDoAcesso()).toEqual(antes);
+  });
+
+  test('depois da 0003, usuário novo sem papel declarado é recusado pelo banco', async () => {
+    await expect(
+      antigo.query(
+        `insert into plataforma.usuario (empresa_id, email, senha_hash)
+         values ($1, 'novo@oficina.jp', '$argon2id$resumo-de-ensaio')`,
+        [OFICINA],
+      ),
+    ).rejects.toThrow(/null value in column "papel"/);
+  });
+});
+
+/**
+ * Em produção toda migração depois da primeira roda sobre banco com linha gravada. Os casos acima
+ * aplicam sobre banco vazio; este prende a propriedade do migrador sobre banco POVOADO, com
+ * migrações de ensaio — não com a pasta real, para não depender de quais arquivos ela tem.
+ *
+ * O que este caso NÃO faz: não exercita migração real nenhuma. Uma migração real que só funcione
+ * em banco vazio não é acusada aqui.
+ */
+describe('Migrador sobre banco que já tem linha gravada', () => {
+  const TABELAS = `create schema ensaio;
+     create table ensaio.peca (id int primary key, nome text not null);
+     create table ensaio.vazia (id int primary key);`;
+  // O caminho que funciona com linha gravada, partido em duas migrações: a segunda só passa se a
+  // primeira já rodou, e a primeira só preenche alguma coisa se as linhas estavam lá.
+  const COLUNA_PREENCHIDA = `alter table ensaio.peca add column codigo text;
+     update ensaio.peca set codigo = 'P-' || id;`;
+  const COLUNA_OBRIGATORIA = 'alter table ensaio.peca alter column codigo set not null;';
+  // O caminho que só funciona em tabela vazia, nas duas tabelas: a diferença é só a linha.
+  const SO_EM_TABELA_VAZIA = (tabela: string): string =>
+    `alter table ensaio.${tabela} add column lote text not null;`;
+
+  let bancoPovoado: BancoDeTeste;
+  let povoado: Pool;
+  function pastaDeEnsaio(arquivos: Record<string, string>): string {
+    const pasta = pastaTemporaria();
+    for (const [nome, sql] of Object.entries(arquivos)) writeFileSync(join(pasta, nome), sql);
+    return pasta;
+  }
+
+  async function colunasDe(tabela: string): Promise<Record<string, string>> {
+    const { rows } = await povoado.query<{ column_name: string; is_nullable: string }>(
+      `select column_name::text, is_nullable::text from information_schema.columns
+        where table_schema = 'ensaio' and table_name = $1`,
+      [tabela],
+    );
+    return Object.fromEntries(rows.map((linha) => [linha.column_name, linha.is_nullable]));
+  }
+
+  async function versoesRegistradas(): Promise<string[]> {
+    const { rows } = await povoado.query<{ versao: string }>(
+      'select versao from plataforma.migracao order by 1',
+    );
+    return rows.map((linha) => linha.versao);
+  }
+
+  beforeAll(async () => {
+    bancoPovoado = await criarBancoDeTeste('oficina_teste_migrador_povoado');
+    povoado = new Pool({ connectionString: bancoPovoado.url });
+    expect(
+      await aplicarMigracoes(povoado, { pasta: pastaDeEnsaio({ '0001_tabelas.sql': TABELAS }) }),
+    ).toEqual(['0001_tabelas.sql']);
+    // O dado que a oficina gravou entre uma implantação e a seguinte.
+    await povoado.query(`insert into ensaio.peca (id, nome) values (1, 'filtro'), (2, 'correia')`);
+  });
+
+  afterAll(async () => {
+    if (povoado !== undefined) await povoado.end();
+    if (bancoPovoado !== undefined) await bancoPovoado.derrubar();
+  });
+
+  test('migrações pendentes são aplicadas em ordem sobre as linhas que já existem, e as linhas ficam', async () => {
+    const pasta = pastaDeEnsaio({
+      '0001_tabelas.sql': TABELAS,
+      '0002_coluna_preenchida.sql': COLUNA_PREENCHIDA,
+      '0003_coluna_obrigatoria.sql': COLUNA_OBRIGATORIA,
+    });
+    expect(await aplicarMigracoes(povoado, { pasta })).toEqual([
+      '0002_coluna_preenchida.sql',
+      '0003_coluna_obrigatoria.sql',
+    ]);
+    const { rows } = await povoado.query('select id, nome, codigo from ensaio.peca order by id');
+    expect(rows).toEqual([
+      { id: 1, nome: 'filtro', codigo: 'P-1' },
+      { id: 2, nome: 'correia', codigo: 'P-2' },
+    ]);
+    expect((await colunasDe('peca')).codigo).toBe('NO');
+    expect(await versoesRegistradas()).toEqual(['0001', '0002', '0003']);
+  });
+
+  test('migração que só funciona em tabela vazia falha na povoada, é desfeita e não fica registrada', async () => {
+    const antes = await versoesRegistradas();
+    const pasta = pastaDeEnsaio({ '0004_so_em_vazia.sql': SO_EM_TABELA_VAZIA('peca') });
+    await expect(aplicarMigracoes(povoado, { pasta })).rejects.toThrow(
+      /0004_so_em_vazia: column "lote" of relation "peca" contains null values/,
+    );
+    expect(await colunasDe('peca')).not.toHaveProperty('lote');
+    expect(await versoesRegistradas()).toEqual(antes);
+    const { rows } = await povoado.query('select count(*)::int as linhas from ensaio.peca');
+    expect(rows).toEqual([{ linhas: 2 }]);
+  });
+
+  test('o controle: a mesma instrução passa na tabela vazia — o que decide é a linha gravada', async () => {
+    const pasta = pastaDeEnsaio({ '0005_na_vazia.sql': SO_EM_TABELA_VAZIA('vazia') });
+    expect(await aplicarMigracoes(povoado, { pasta })).toEqual(['0005_na_vazia.sql']);
+    expect((await colunasDe('vazia')).lote).toBe('NO');
+  });
+});
+
+/**
+ * As migrações REAIS sobre banco povoado. O bloco acima prende o migrador; este prende as
+ * migrações: toda a que vier depois da 0002 roda, em produção, sobre oficina, usuário e
+ * auditoria já gravados — e toda a que vier depois da 0004, sobre cliente e veículo também. Uma
+ * que só funcione em banco vazio tem de cair aqui.
+ *
+ * Aplica a pasta real inteira, de propósito, e por isso afirma só duas coisas: que não falha e
+ * que as linhas semeadas continuam lá. Nada de lista de arquivos nem de retrato do contrato —
+ * essas mudam a cada migração nova, e este caso tem de continuar valendo para a próxima.
+ *
+ * Quem aplica é um dono COMUM, sem superusuário e sem BYPASSRLS, como em produção gerenciada
+ * (ADR-0013). Superusuário ignora a RLS; o dono não, porque as tabelas têm FORCE. Uma migração
+ * que leia ou preencha linha de tabela de oficina sem contexto passa com superusuário e falha em
+ * produção — aqui ela falha também. Quem semeia e confere é o superusuário, por fora da RLS.
+ *
+ * A semeadura é por etapa, com as colunas que existiam quando o dado foi gravado: as tabelas da
+ * 0002 depois da 0002, as da 0004 depois da 0004. Tabela criada por migração posterior entra
+ * aqui, numa etapa nova, na sessão que a criar.
+ */
+describe('Migrações reais sobre banco que já tem oficina, usuário, auditoria, cliente e veículo', () => {
+  const OFICINA = '0b000000-0000-4000-8000-000000000001';
+  const USUARIO = '0b000000-0000-4000-8000-000000000002';
+  const CLIENTE = '0b000000-0000-4000-8000-000000000003';
+  const VEICULO = '0b000000-0000-4000-8000-000000000004';
+  const BANCO = 'oficina_teste_migracoes_povoado';
+  const DONO_COMUM = `${PREFIXO_DE_PAPEL_DESCARTAVEL}dono_migracoes_povoado`;
+
+  let bancoComDado: BancoDeTeste;
+  /** Superusuário: semeia e confere, por fora da RLS. Nunca aplica migração. */
+  let comDado: Pool;
+  /** O dono comum do banco: é com ele, e só com ele, que as migrações são aplicadas. */
+  let comoDonoComum: Pool;
+
+  async function linhasSemeadas(): Promise<Record<string, number>> {
+    const { rows } = await comDado.query<{ tabela: string; linhas: number }>(
+      `select 'plataforma.empresa' as tabela, count(*)::int as linhas
+         from plataforma.empresa where id = $1
+       union all
+       select 'plataforma.usuario', count(*)::int from plataforma.usuario where id = $2
+       union all
+       select 'plataforma.usuario_login', count(*)::int
+         from plataforma.usuario_login where usuario_id = $2
+       union all
+       select 'plataforma.assinatura', count(*)::int
+         from plataforma.assinatura where empresa_id = $1
+       union all
+       select 'plataforma.auditoria', count(*)::int
+         from plataforma.auditoria where entidade_id = $2`,
+      [OFICINA, USUARIO],
+    );
+    return Object.fromEntries(rows.map((linha) => [linha.tabela, linha.linhas]));
+  }
+
+  /** As tabelas da 0004 só existem depois dela: contadas à parte. */
+  async function linhasSemeadasDaOficina(): Promise<Record<string, number>> {
+    const { rows } = await comDado.query<{ tabela: string; linhas: number }>(
+      `select 'oficina.cliente' as tabela, count(*)::int as linhas
+         from oficina.cliente where id = $1
+       union all
+       select 'oficina.veiculo', count(*)::int from oficina.veiculo where id = $2`,
+      [CLIENTE, VEICULO],
+    );
+    return Object.fromEntries(rows.map((linha) => [linha.tabela, linha.linhas]));
+  }
+
+  beforeAll(async () => {
+    bancoComDado = await criarBancoDeTeste(BANCO);
+    comDado = new Pool({ connectionString: bancoComDado.url });
+    await comDado.query(`drop role if exists ${DONO_COMUM}`);
+    await comDado.query(
+      `create role ${DONO_COMUM} nologin nosuperuser nobypassrls nocreatedb nocreaterole`,
+    );
+    await comDado.query(`alter database ${BANCO} owner to ${DONO_COMUM}`);
+    comoDonoComum = new Pool({
+      connectionString: bancoComDado.url,
+      options: `-c role=${DONO_COMUM}`,
+    });
+  });
+
+  afterAll(async () => {
+    if (comoDonoComum !== undefined) await comoDonoComum.end();
+    if (comDado !== undefined) await comDado.end();
+    if (bancoComDado !== undefined) await bancoComDado.derrubar();
+    // Depois do banco: o papel era dono dele. O bloco "Resíduo no cluster" confere que saiu.
+    await pool.query(`drop role if exists ${DONO_COMUM}`);
+  });
+
+  test('a premissa: quem aplica as migrações não é superusuário nem tem BYPASSRLS', async () => {
+    const { rows } = await comoDonoComum.query(
+      `select current_user::text as papel, rolsuper, rolbypassrls
+         from pg_roles where rolname = current_user`,
+    );
+    expect(rows).toEqual([{ papel: DONO_COMUM, rolsuper: false, rolbypassrls: false }]);
+  });
+
+  test('toda migração depois da 0002 aplica sobre as linhas já gravadas, e elas continuam lá', async () => {
+    await aplicarMigracoes(comoDonoComum, { pasta: pastaAte('0002') });
+    // Semeadura com as colunas da 0002, que é o que existia quando o dado foi gravado.
+    await comDado.query(
+      `insert into plataforma.empresa
+         (id, nome, imposto_pontos_base, imposto_modo, imposto_arredondamento, idioma_padrao,
+          shaken_janelas_dias)
+       values ($1, 'Oficina em produção', 1000, 'SOTOZEI', 'TRUNCAR', 'pt-BR', '{90,60,30}')`,
+      [OFICINA],
+    );
+    await comDado.query(
+      `insert into plataforma.usuario (id, empresa_id, email, senha_hash)
+       values ($2, $1, 'dono@oficina-em-producao.jp', '$argon2id$resumo-de-ensaio')`,
+      [OFICINA, USUARIO],
+    );
+    await comDado.query(
+      `insert into plataforma.assinatura (empresa_id, situacao, referencia_externa)
+       values ($1, 'ATIVA', 'sub_em_producao')`,
+      [OFICINA],
+    );
+    await comDado.query(
+      `insert into plataforma.auditoria
+         (empresa_id, autor_sistema, origem, requisito, entidade, entidade_id, acao, depois,
+          correlacao)
+       values ($1, 'teste', 'TAREFA', 'RG-001', 'plataforma.usuario', $2, 'CRIAR', '{}', 'corr')`,
+      [OFICINA, USUARIO],
+    );
+    const antes = await linhasSemeadas();
+    expect(antes).toEqual({
+      'plataforma.empresa': 1,
+      'plataforma.usuario': 1,
+      'plataforma.usuario_login': 1,
+      'plataforma.assinatura': 1,
+      'plataforma.auditoria': 1,
+    });
+    // O dono comum tem as tabelas povoadas e FORCE: sem contexto, nem ele lê.
+    await expect(comoDonoComum.query('select count(*) from plataforma.auditoria')).rejects.toThrow(
+      /unrecognized configuration parameter "app\.empresa_id"/,
+    );
+
+    // Até a 0004, que cria cliente e veículo sobre o que a 0002 e a 0003 deixaram gravado.
+    await aplicarMigracoes(comoDonoComum, { pasta: pastaAte('0004') });
+    expect(await linhasSemeadas()).toEqual(antes);
+    // Semeadura com as colunas da 0004 — inclusive a leitura, que a 0006 retira (ADR-0022).
+    await comDado.query(
+      `insert into oficina.cliente (id, empresa_id, nome, nome_normalizado, telefone,
+                                    telefone_normalizado, leitura, leitura_normalizada)
+       values ($2, $1, 'Gustavo Silva', 'GUSTAVOSILVA', '090-1234-5678', '09012345678',
+               'グスタボ・シルバ', 'グスタボシルバ')`,
+      [OFICINA, CLIENTE],
+    );
+    await comDado.query(
+      `insert into oficina.veiculo (id, empresa_id, cliente_id, placa, placa_normalizada, modelo,
+                                    ano, quilometragem, vencimento_shaken)
+       values ($3, $1, $2, '品川 300 あ 12-34', '品川300あ1234', 'Toyota Corolla', 2019, 82000,
+               '2027-03-31')`,
+      [OFICINA, CLIENTE, VEICULO],
+    );
+    const daOficinaAntes = await linhasSemeadasDaOficina();
+    expect(daOficinaAntes).toEqual({ 'oficina.cliente': 1, 'oficina.veiculo': 1 });
+
+    // A pasta real, inteira. O que foi aplicado não é afirmado: só que aplicar não falha.
+    await aplicarMigracoes(comoDonoComum, opcoes);
+
+    expect(await linhasSemeadas()).toEqual(antes);
+    expect(await linhasSemeadasDaOficina()).toEqual(daOficinaAntes);
+    // E o banco ficou em dia: aplicar de novo não tem o que fazer.
+    expect(await aplicarMigracoes(comoDonoComum, opcoes)).toEqual([]);
+  });
+
+  /**
+   * Migração 0006 (ADR-0022): a leitura em kana sai do cadastro. O teste acima a aplicou, como
+   * dono comum e sem contexto de oficina, sobre um cliente que TINHA leitura gravada: retirar
+   * coluna não lê linha, então a política não entra no caminho. O cliente fica; a leitura dele se
+   * perde, e é isso que a decisão aceita.
+   */
+  test('a 0006 retirou a leitura do cliente já gravado: as colunas, o índice e as restrições saem, e o resto da linha fica', async () => {
+    const colunas = await comDado.query<{ coluna: string }>(
+      `select attname::text as coluna from pg_attribute
+        where attrelid = 'oficina.cliente'::regclass and attnum > 0 and not attisdropped
+        order by attnum`,
+    );
+    expect(colunas.rows.map((linha) => linha.coluna)).toEqual([
+      'id',
+      'empresa_id',
+      'nome',
+      'nome_normalizado',
+      'telefone',
+      'telefone_normalizado',
+      'observacao',
+      'arquivado',
+      'criado_em',
+      'alterado_em',
+    ]);
+    const sobras = await comDado.query(
+      `select conname::text as nome from pg_constraint
+        where conrelid = 'oficina.cliente'::regclass and conname like '%leitura%'
+       union all
+       select indexrelid::regclass::text from pg_index
+        where indrelid = 'oficina.cliente'::regclass and indexrelid::regclass::text like '%leitura%'`,
+    );
+    expect(sobras.rows).toEqual([]);
+    const gravado = await comDado.query('select * from oficina.cliente where id = $1', [CLIENTE]);
+    expect(gravado.rows).toEqual([
+      expect.objectContaining({
+        id: CLIENTE,
+        empresa_id: OFICINA,
+        nome: 'Gustavo Silva',
+        nome_normalizado: 'GUSTAVOSILVA',
+        telefone: '090-1234-5678',
+        telefone_normalizado: '09012345678',
+        arquivado: false,
+      }),
+    ]);
+    expect(Object.keys(gravado.rows[0] as object)).not.toContain('leitura');
+    // O veículo, que referencia o cliente pela chave composta, continua ligado.
+    const veiculo = await comDado.query('select cliente_id from oficina.veiculo where id = $1', [
+      VEICULO,
+    ]);
+    expect(veiculo.rows).toEqual([{ cliente_id: CLIENTE }]);
+  });
+
+  /** ADR-0022: o que é do país fica, e as colunas de idioma ficam no banco, sem uso. */
+  test('a 0006 não tocou no que fica: idioma, placa com a forma normalizada, shaken e os pisos', async () => {
+    const { rows } = await comDado.query<{ coluna: string }>(
+      `select c.relname || '.' || a.attname as coluna
+         from pg_attribute a join pg_class c on c.oid = a.attrelid
+        where (a.attrelid, a.attname::text) in (
+                ('plataforma.empresa'::regclass, 'idioma_padrao'),
+                ('plataforma.usuario'::regclass, 'idioma'),
+                ('oficina.veiculo'::regclass, 'placa'),
+                ('oficina.veiculo'::regclass, 'placa_normalizada'),
+                ('oficina.veiculo'::regclass, 'vencimento_shaken'))
+          and not a.attisdropped
+        order by 1`,
+    );
+    expect(rows.map((linha) => linha.coluna)).toEqual([
+      'empresa.idioma_padrao',
+      'usuario.idioma',
+      'veiculo.placa',
+      'veiculo.placa_normalizada',
+      'veiculo.vencimento_shaken',
+    ]);
+    const pisos = await comDado.query<{ nome: string }>(
+      `select conname::text as nome from pg_constraint
+        where conrelid = 'oficina.cliente'::regclass and contype = 'c' order by 1`,
+    );
+    expect(pisos.rows.map((linha) => linha.nome)).toEqual([
+      'cliente_nome_normalizado_preenchido',
+      'cliente_nome_preenchido',
+      'cliente_telefone_com_forma_normalizada',
+      'cliente_telefone_normalizado_preenchido',
+    ]);
+    const placa = await comDado.query(
+      'select placa, placa_normalizada from oficina.veiculo where id = $1',
+      [VEICULO],
+    );
+    expect(placa.rows).toEqual([
+      { placa: '品川 300 あ 12-34', placa_normalizada: '品川300あ1234' },
+    ]);
+  });
+
+  /**
+   * Migração 0005: piso do telefone normalizado, posto sobre tabela JÁ povoada e com FORCE. O teste
+   * acima já a aplicou, como dono comum, sobre um cliente com telefone: a conferência das linhas
+   * existentes não passa pela política de RLS.
+   */
+  test('a 0005 pôs o piso do telefone sobre o cliente já gravado, e ele continua lá', async () => {
+    const { rows } = await comDado.query(
+      `select conname, convalidated from pg_constraint
+        where conrelid = 'oficina.cliente'::regclass
+          and conname = 'cliente_telefone_normalizado_preenchido'`,
+    );
+    expect(rows).toEqual([
+      { conname: 'cliente_telefone_normalizado_preenchido', convalidated: true },
+    ]);
+    const gravado = await comDado.query(
+      'select telefone, telefone_normalizado from oficina.cliente where id = $1',
+      [CLIENTE],
+    );
+    expect(gravado.rows).toEqual([
+      { telefone: '090-1234-5678', telefone_normalizado: '09012345678' },
+    ]);
+    await expect(
+      comDado.query(
+        `insert into oficina.cliente (empresa_id, nome, nome_normalizado, telefone,
+                                      telefone_normalizado)
+         values ($1, 'Torto', 'TORTO', 'ー', '')`,
+        [OFICINA],
+      ),
+    ).rejects.toMatchObject({
+      code: '23514',
+      constraint: 'cliente_telefone_normalizado_preenchido',
+    });
+  });
+
+  test('a restrição do ID de requisito foi trocada sobre a auditoria já gravada: a linha antiga fica e a regra de módulo entra', async () => {
+    const { rows } = await comDado.query(
+      `insert into plataforma.auditoria
+         (empresa_id, autor_sistema, origem, requisito, entidade, entidade_id, acao, depois,
+          correlacao)
+       values ($1, 'teste', 'TAREFA', 'RN-02-009', 'oficina.cliente', $2, 'ARQUIVAR', '{}', 'corr')
+       returning requisito`,
+      [OFICINA, CLIENTE],
+    );
+    expect(rows).toEqual([{ requisito: 'RN-02-009' }]);
+    const antigas = await comDado.query(
+      `select requisito from plataforma.auditoria where entidade_id = $1`,
+      [USUARIO],
+    );
+    expect(antigas.rows).toEqual([{ requisito: 'RG-001' }]);
+  });
+});
+
+/**
+ * Migração 0005 sobre banco que tem telefone gravado com forma normalizada vazia — o que a 0004
+ * deixava entrar. A migração FALHA, e não passa por cima: a validação da restrição lê as linhas
+ * por fora da política de RLS, então o dono comum, sem contexto, enxerga a linha que viola. O
+ * contrário — restrição dada por validada sem ter visto a linha — é o defeito medido na CAD-1 com
+ * a chave estrangeira (LACUNA-021); aqui é conferido que não acontece com CHECK.
+ */
+describe('Migração 0005 sobre telefone gravado com forma normalizada vazia', () => {
+  const OFICINA = '0c000000-0000-4000-8000-000000000001';
+  const BANCO = 'oficina_teste_migracoes_piso_do_telefone';
+  const DONO_COMUM = `${PREFIXO_DE_PAPEL_DESCARTAVEL}dono_migracoes_piso`;
+  let bancoDoPiso: BancoDeTeste;
+  let porFora: Pool;
+  let comoDonoComum: Pool;
+
+  beforeAll(async () => {
+    bancoDoPiso = await criarBancoDeTeste(BANCO);
+    porFora = new Pool({ connectionString: bancoDoPiso.url });
+    await porFora.query(`drop role if exists ${DONO_COMUM}`);
+    await porFora.query(
+      `create role ${DONO_COMUM} nologin nosuperuser nobypassrls nocreatedb nocreaterole`,
+    );
+    await porFora.query(`alter database ${BANCO} owner to ${DONO_COMUM}`);
+    comoDonoComum = new Pool({
+      connectionString: bancoDoPiso.url,
+      options: `-c role=${DONO_COMUM}`,
+    });
+  });
+
+  afterAll(async () => {
+    if (comoDonoComum !== undefined) await comoDonoComum.end();
+    if (porFora !== undefined) await porFora.end();
+    if (bancoDoPiso !== undefined) await bancoDoPiso.derrubar();
+    await pool.query(`drop role if exists ${DONO_COMUM}`);
+  });
+
+  test('a linha que viola derruba a migração; corrigida a linha, a migração entra', async () => {
+    const opcoesDoPiso = { pasta: pastaPadraoDeMigracoes() };
+    await aplicarMigracoes(comoDonoComum, { pasta: pastaAte('0004') });
+    await porFora.query(
+      `insert into plataforma.empresa
+         (id, nome, taxa_hora_iene, imposto_pontos_base, imposto_modo, imposto_arredondamento,
+          idioma_padrao, shaken_janelas_dias)
+       values ($1, 'Oficina com telefone torto', 8800, 1000, 'SOTOZEI', 'TRUNCAR', 'pt-BR',
+               '{90,60,30}')`,
+      [OFICINA],
+    );
+    const { rows } = await porFora.query<{ id: string }>(
+      `insert into oficina.cliente (empresa_id, nome, nome_normalizado, telefone,
+                                    telefone_normalizado)
+       values ($1, 'Torto', 'TORTO', 'ー', '') returning id`,
+      [OFICINA],
+    );
+    await expect(aplicarMigracoes(comoDonoComum, opcoesDoPiso)).rejects.toThrow(
+      /cliente_telefone_normalizado_preenchido/,
+    );
+    // Nada ficou pela metade: a restrição não existe, e a 0005 não consta como aplicada.
+    const semPiso = await porFora.query(
+      `select 1 from pg_constraint where conname = 'cliente_telefone_normalizado_preenchido'`,
+    );
+    expect(semPiso.rowCount).toBe(0);
+    // O conserto é do dado, e depois dele a mesma migração entra.
+    await porFora.query(
+      `update oficina.cliente set telefone = null, telefone_normalizado = null where id = $1`,
+      [rows[0]!.id],
+    );
+    await aplicarMigracoes(comoDonoComum, opcoesDoPiso);
+    const comPiso = await porFora.query(
+      `select convalidated from pg_constraint
+        where conname = 'cliente_telefone_normalizado_preenchido'`,
+    );
+    expect(comPiso.rows).toEqual([{ convalidated: true }]);
+    expect(await aplicarMigracoes(comoDonoComum, opcoesDoPiso)).toEqual([]);
   });
 });
 

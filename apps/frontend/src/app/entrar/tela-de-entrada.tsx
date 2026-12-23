@@ -5,7 +5,7 @@
  * botão. Todo texto vem do dicionário (RG-008). A recusa é uma situação só — a tela não tem como
  * saber, nem como mostrar, se o que falhou foi o email ou a senha.
  */
-import type { FormEvent, ReactElement } from 'react';
+import type { FormEvent, ReactElement, ReactNode } from 'react';
 import type { ChaveDeTexto } from '../../i18n/dicionario-pt';
 
 export const SITUACOES_DA_TELA = [
@@ -33,6 +33,16 @@ export interface PropriedadesDaTelaDeEntrada {
    *  nem pessoa, e existe para ser dita ao suporte. O DOC-00 não diz isso com todas as letras]
    */
   readonly correlacao?: string | undefined;
+  /**
+   * Uma frase acima do formulário, para quem chegou aqui sem ter pedido: a sessão terminou no meio
+   * do trabalho (ADR-0021). Texto já traduzido; a tela só mostra.
+   */
+  readonly aviso?: string | undefined;
+  /**
+   * O que vai abaixo do formulário, dentro do mesmo cartão: o que estava digitado quando a sessão
+   * caiu, para copiar (`clientes/rascunho-guardado.tsx`).
+   */
+  readonly abaixo?: ReactNode;
   readonly email: string;
   readonly senha: string;
   readonly textos: (chave: ChaveDeTexto) => string;
@@ -48,6 +58,8 @@ const CAMPO =
 export function TelaDeEntrada({
   situacao,
   correlacao,
+  aviso,
+  abaixo,
   email,
   senha,
   textos,
@@ -67,6 +79,14 @@ export function TelaDeEntrada({
           </p>
         ) : (
           <form className="mt-6" noValidate onSubmit={aoEnviar}>
+            {aviso === undefined ? null : (
+              <p
+                role="status"
+                className="mb-5 rounded-lg border-l-4 border-ambar bg-ambar/15 px-4 py-3 text-base text-tinta"
+              >
+                {aviso}
+              </p>
+            )}
             <label htmlFor="email" className="block text-base font-medium text-tinta">
               {textos('entrar.email')}
             </label>
@@ -119,6 +139,7 @@ export function TelaDeEntrada({
             </button>
           </form>
         )}
+        {situacao === 'ENTROU' ? null : abaixo}
       </div>
     </main>
   );
