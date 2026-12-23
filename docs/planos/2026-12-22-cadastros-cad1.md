@@ -481,6 +481,16 @@ documentos.
 
 ### Task 7: Frontend do cliente
 
+> **Reescrita em 22/12/2026 por duas decisões do dono do projeto.** O **ADR-0022** tirou o campo de
+> leitura do cadastro e a interface em japonês. O **ADR-0023** mandou construir **o balcão primeiro**,
+> com a barra lateral do `telas-e-navegacao.md`, e deixar o celular responsivo sem otimizar. As telas
+> da primeira entrega nasceram estreitas e precisam de retrabalho de layout.
+
+**Cuidado com o `lint`:** `pnpm --filter frontend lint` roda **só o `tsc`**. A conferência de
+formatação existe **apenas na raiz**, em `pnpm lint`, que é `pnpm -r run lint` mais
+`prettier --check`. Nesta sessão vários "lint limpo" foram reportados depois de rodar só o do
+pacote, e 16 arquivos ficaram fora de formato. **Rode `pnpm lint` na raiz.**
+
 **Arquivos:**
 - Criar: `apps/frontend/src/app/clientes/page.tsx`, `lista-de-clientes.tsx`, `ficha-do-cliente.tsx`, `formulario-de-cliente.tsx`
 - Modificar: `apps/frontend/src/i18n/textos.ts`
