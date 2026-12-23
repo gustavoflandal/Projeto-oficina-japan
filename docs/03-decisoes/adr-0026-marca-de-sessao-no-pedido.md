@@ -38,6 +38,37 @@ A aba recusada cai no caminho já decidido na CAD-1: a entrada no lugar da tela,
 digitado **à vista como texto**, para copiar. Para a aba esquecida parar de mostrar lista, ficha e
 papel **antes** de alguém tocar nela, ela confere a marca ao voltar o foco e a cada passo do relógio.
 
+## O que a implementação teve de fixar
+
+Quatro pontos que a decisão acima deixava em aberto, fixados na CAD-1 e escritos aqui para não
+ficarem só no relatório da tarefa:
+
+1. **"Pedido que grava" é todo método que não é `GET` nem `HEAD`, em rota autenticada**, sem lista de
+   exceção. Isso cobre `POST /autenticacao/renovar`, `POST /autenticacao/sair` e
+   `POST /clientes/parecidos`, que não gravam dado de oficina. A regra pelo método, e não por lista,
+   faz rota nova nascer coberta — e tira da aba esquecida a capacidade de renovar ou de deslogar a
+   sessão de quem entrou. A entrada é pública e fica de fora: não há sessão cuja marca conferir.
+2. **A abertura da tela inverteu:** era renovar e depois ler; passou a **ler e depois renovar**,
+   porque a aba só aprende a marca lendo, e renovar agora a exige.
+3. **A recusa é 401, com código próprio `SEG_SESSAO_NAO_CONFERE`**, tanto para cabeçalho ausente
+   quanto para marca velha. 401 de propósito: toda tela já trata 401 mostrando a entrada **sem perder
+   o digitado**. Com outro número, um caminho que ninguém lembrasse de ensinar mostraria um erro e
+   deixaria a aba aberta.
+4. **A marca é conferida depois de o token valer e antes de ler o papel.** A aba esquecida recebe a
+   recusa da marca, e não um "sem permissão" que a faria reler a sessão. A resolução de papel não foi
+   tocada (RG-016 `[INVIOLÁVEL]`).
+
+A marca é **HMAC-SHA256** de usuário, oficina e início da sessão, com o segredo do token. Derivada,
+sem tabela, e não revela identificador (RG-010).
+
+## O que esta decisão não cobre
+
+**As leituras não levam a marca.** Se alguém procurar na aba esquecida antes do passo do relógio, ela
+mostra por até 15 segundos a lista de quem entrou. **Não grava nada** — o inviolável é sobre gravar.
+
+Estender a marca às leituras dobraria o contrato para fechar um vazamento de vista que a conferência
+a cada 15 segundos já fecha sozinha. Fica declarado, não consertado.
+
 ## Alternativas consideradas
 
 - **Marca emitida pelo servidor do frontend** (um segundo cookie sorteado por ele, conferido por ele).
