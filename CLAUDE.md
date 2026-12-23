@@ -18,7 +18,16 @@ Em uma sessão, carregue só o DOC-00, o documento do módulo e o último relat�
 ## Estado do projeto
 
 Especificação em rascunho, stack confirmada em 21/12/2026 (ADR-0015). Fundação (FND-1 e FND-2)
-mesclada na `main` pelo PR #2. Sessão CAD-1 em andamento na branch `sessao/cad-1`.
+mesclada na `main` pelo PR #2.
+
+**CAD-1A encerrada** em 23/12/2026 na branch `sessao/cad-1`: forma normalizada, papel do usuário,
+guarda lendo o papel no banco, sessão em cookie com saída, migrações `0003`–`0006`, backend e telas
+de cliente. Relatório em `docs/relatorios/SESSAO-CAD-1A-relatorio.md`. **A CAD-1B** — backend e telas
+de veículo, as tarefas 8 e 9 — continua na mesma branch.
+
+**Três ADRs esperam o dono do projeto: 0024, 0025 e 0026**, todos sobre a sessão. O ADR-0026 importa
+mais que os outros: o furo entre oficinas da revisão (aba esquecida gravando na oficina de quem
+entrou) **está fechado pelo código dele**. Se ele for recusado, o achado reabre.
 
 ## Stack congelada (ADR-0015)
 
