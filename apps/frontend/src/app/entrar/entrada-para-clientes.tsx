@@ -6,7 +6,8 @@
  * aos clientes (DOC-02 §6).
  *
  * Carga inteira da página, e não troca de rota: a tela de clientes abre a sessão do zero —
- * renova, lê o idioma e o papel — do mesmo jeito que numa aba recarregada. Um caminho só.
+ * lê o idioma, o papel e a marca da sessão, e renova — do mesmo jeito que numa aba recarregada. Um
+ * caminho só.
  */
 import type { ReactElement } from 'react';
 import { TELA_DE_CLIENTES } from '../navegacao';

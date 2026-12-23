@@ -27,8 +27,10 @@ import { ErroDeNegocio } from '../comum/erro';
 import { CONFIGURACAO, Configuracao } from '../config/configuracao';
 import { gerarResumoDaSenha, senhaConfere } from './senha';
 import { ehPapel, type Papel } from './declaracoes';
+import { marcaDaSessao } from './marca-de-sessao';
 import {
   emitirTokenDeAcesso,
+  lerSessaoDoToken,
   renovarTokenDeAcesso,
   restanteDaSessao,
   VALIDADE_DO_ACESSO_SEGUNDOS,
@@ -66,6 +68,11 @@ export interface SessaoAtual {
   readonly papel: Papel;
   /** Segundos até o teto absoluto da sessão (ADR-0021). Depois dele, só entrando de novo. */
   readonly terminaEmSegundos: number;
+  /**
+   * A marca desta sessão (ADR-0026): a página a guarda e a devolve em cabeçalho a cada pedido que
+   * grava. Não é credencial, não autoriza nada, e não revela usuário nem oficina (RG-010).
+   */
+  readonly marca: string;
 }
 
 /**
@@ -140,8 +147,8 @@ export class AutenticacaoService implements OnModuleInit {
   }
 
   /**
-   * O idioma, o papel e quanto falta para o teto, lidos agora — o papel e o idioma no banco, o
-   * teto no token. Null se o token não vale ou o usuário não está mais na oficina. Quem chama já
+   * O idioma, o papel, quanto falta para o teto e a marca da sessão (ADR-0026), lidos agora — o
+   * papel e o idioma no banco, o teto e a marca no token. Null se o token não vale ou o usuário não está mais na oficina. Quem chama já
    * passou pela guarda.
    */
   async sessaoAtual(acesso: Acesso, token: string): Promise<SessaoAtual | null> {
@@ -151,10 +158,25 @@ export class AutenticacaoService implements OnModuleInit {
       this.config.tetoDaSessaoSegundos,
     );
     if (terminaEmSegundos === null) return null;
+    const doToken = lerSessaoDoToken(token, this.config.segredoDoToken);
+    if (doToken === null) return null;
+    // O token é o do cookie que a guarda leu, e o acesso que ela resolveu saiu dele. Diferença
+    // aqui é defeito de quem chamou: a marca de um token não descreve a sessão de outro.
+    if (
+      doToken.acesso.empresaId !== acesso.empresaId ||
+      doToken.acesso.usuarioId !== acesso.usuarioId
+    ) {
+      throw new Error('O token lido não é o do acesso resolvido ao ler a sessão');
+    }
     const perfil = await this.leitura.doUsuario(acesso.empresaId, acesso.usuarioId);
     if (perfil === null) return null;
     // A guarda já recusou valor que não é papel. Chegar aqui com um é defeito, não recusa.
     if (!ehPapel(perfil.papel)) throw new Error('Papel gravado fora da lista ao ler a sessão');
-    return { idioma: perfil.idioma, papel: perfil.papel, terminaEmSegundos };
+    return {
+      idioma: perfil.idioma,
+      papel: perfil.papel,
+      terminaEmSegundos,
+      marca: marcaDaSessao(doToken, this.config.segredoDoToken),
+    };
   }
 }

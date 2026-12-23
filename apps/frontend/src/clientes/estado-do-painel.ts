@@ -20,6 +20,12 @@
  * 4. SAIR DE PROPÓSITO leva tudo, inclusive o rascunho (`SAIU`), e resposta de pedido que chega
  *    com a sessão fechada é descartada.
  *
+ * 5. A MARCA DA SESSÃO ABERTA NUNCA É TROCADA (ADR-0026). A sessão que a aba relê tem de ser a
+ *    mesma em que ela abriu; `SESSAO_ABERTA` com outra marca, numa aba que já tem sessão, NÃO é
+ *    adotada: é a sessão desta aba que acabou — alguém entrou por fora dela —, e vale o item 1. É
+ *    por isso que um rascunho nunca fica, dentro de um formulário, debaixo de uma sessão que não é
+ *    a em que foi digitado: ou a marca é a mesma, ou o estado recomeça do zero (item 2).
+ *
  * O rascunho vive só na memória da aba — nunca em armazenamento do navegador, que guardaria nome e
  * telefone de cliente no aparelho do balcão.
  */
@@ -132,6 +138,11 @@ const RESPOSTAS: ReadonlySet<Evento['tipo']> = new Set([
   'FICHA_CHEGOU',
 ]);
 
+/** O rascunho fica como está, para a tela mostrá-lo junto da entrada: item 1 do cabeçalho. */
+function encerrada(estado: EstadoDoPainel): EstadoDoPainel {
+  return { ...estado, fase: 'ENCERRADA', sessao: null, lista: null, ocupada: false };
+}
+
 export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel {
   // Resposta que chega depois de a sessão cair, ou de o usuário sair, não ressuscita lista, ficha
   // nem prazo: é dado da sessão que acabou.
@@ -142,6 +153,10 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
       // aberta e foi relida — o papel mudou — mantém o que está na tela.
       if (estado.fase !== 'ABERTA') {
         return { ...ESTADO_INICIAL, fase: 'ABERTA', sessao: evento.sessao };
+      }
+      // Item 5 do cabeçalho: outra marca é outra sessão. Não se adota: a desta aba acabou.
+      if (estado.sessao === null || estado.sessao.marca !== evento.sessao.marca) {
+        return encerrada(estado);
       }
       // Quem deixou de ser dono — outro usuário entrou, ou o papel mudou — perde a marca, e a
       // lista que veio com arquivados sai da tela (RN-02-013).
@@ -160,8 +175,7 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
     case 'ABRINDO_DE_NOVO':
       return estado.fase === 'INDISPONIVEL' ? { ...estado, fase: 'ABRINDO' } : estado;
     case 'SESSAO_ENCERRADA':
-      // O rascunho fica como está, para a tela mostrá-lo junto da entrada: item 1 do cabeçalho.
-      return { ...estado, fase: 'ENCERRADA', sessao: null, lista: null, ocupada: false };
+      return encerrada(estado);
     case 'SAIU':
       // Sair de propósito leva tudo: sessão, lista, ficha, busca e rascunho. Diferente da sessão
       // que caiu, aqui o rascunho não fica à vista — quem saiu escolheu sair.

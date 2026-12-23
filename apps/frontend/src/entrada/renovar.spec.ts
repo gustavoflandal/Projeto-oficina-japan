@@ -2,6 +2,8 @@ import { describe, expect, test } from 'vitest';
 import { CAMINHO_DA_RENOVACAO, renovarSessao, type ResultadoDaRenovacao } from './renovar';
 
 const AGORA = Date.parse('2027-04-01T00:00:00Z');
+/** A marca da sessão em que a aba abriu (ADR-0026). */
+const MARCA = 'M'.repeat(43);
 
 function json(status: number, corpo: unknown): Response {
   return new Response(JSON.stringify(corpo), {
@@ -11,18 +13,21 @@ function json(status: number, corpo: unknown): Response {
 }
 
 const renovarCom = (resposta: () => Response | Promise<Response>): Promise<ResultadoDaRenovacao> =>
-  renovarSessao({ buscar: async () => resposta(), agora: () => AGORA });
+  renovarSessao({ buscar: async () => resposta(), agora: () => AGORA }, MARCA);
 
 describe('renovar a sessão', () => {
   test('pede à própria origem, por POST, sem corpo, com credencial e sem cache', async () => {
     const chamadas: Array<{ url: unknown; init: RequestInit | undefined }> = [];
-    await renovarSessao({
-      buscar: async (url, init) => {
-        chamadas.push({ url, init });
-        return json(401, {});
+    await renovarSessao(
+      {
+        buscar: async (url, init) => {
+          chamadas.push({ url, init });
+          return json(401, {});
+        },
+        agora: () => AGORA,
       },
-      agora: () => AGORA,
-    });
+      MARCA,
+    );
     expect(chamadas).toHaveLength(1);
     expect(chamadas[0]?.url).toBe(CAMINHO_DA_RENOVACAO);
     expect(CAMINHO_DA_RENOVACAO).toBe('/api/autenticacao/renovar');
@@ -32,6 +37,35 @@ describe('renovar a sessão', () => {
     expect(chamadas[0]?.init?.credentials).toBe('same-origin');
     expect(chamadas[0]?.init?.cache).toBe('no-store');
     expect(new Headers(chamadas[0]?.init?.headers).has('authorization')).toBe(false);
+    // ADR-0026: renovar grava cookie, então vai com a marca da sessão da aba — e só ela.
+    expect([...new Headers(chamadas[0]?.init?.headers).entries()]).toEqual([
+      ['x-oficina-sessao', MARCA],
+    ]);
+  });
+
+  test('sem marca com forma de marca não chega à rede: é defeito de quem chamou', async () => {
+    for (const marca of ['', 'undefined', 'M'.repeat(42), `${MARCA}=`]) {
+      let pedidos = 0;
+      await expect(
+        renovarSessao(
+          {
+            buscar: async () => {
+              pedidos += 1;
+              return json(200, { expiraEmSegundos: 900 });
+            },
+            agora: () => AGORA,
+          },
+          marca,
+        ),
+      ).rejects.toThrow();
+      expect(pedidos, marca).toBe(0);
+    }
+  });
+
+  test('a aba esquecida não renova a sessão de quem entrou: a recusa da marca é sessão encerrada', async () => {
+    expect(await renovarCom(() => json(401, { codigo: 'SEG_SESSAO_NAO_CONFERE' }))).toStrictEqual({
+      situacao: 'ENCERRADA',
+    });
   });
 
   test('renovação aceita devolve só o instante novo de vencimento', async () => {
@@ -43,13 +77,16 @@ describe('renovar a sessão', () => {
 
   test('o relógio é lido antes do pedido: na dúvida, o prazo vence um pouco antes', async () => {
     let relogio = AGORA;
-    const resultado = await renovarSessao({
-      buscar: async () => {
-        relogio += 4_000;
-        return json(200, { expiraEmSegundos: 900 });
+    const resultado = await renovarSessao(
+      {
+        buscar: async () => {
+          relogio += 4_000;
+          return json(200, { expiraEmSegundos: 900 });
+        },
+        agora: () => relogio,
       },
-      agora: () => relogio,
-    });
+      MARCA,
+    );
     expect(resultado).toStrictEqual({ situacao: 'RENOVADA', expiraEm: AGORA + 900_000 });
   });
 

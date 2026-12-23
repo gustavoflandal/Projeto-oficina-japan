@@ -10,7 +10,8 @@
  * ADR-0023: a tela é desenhada para o balcão, dentro da moldura com a barra lateral.
  *
  * Quando a sessão cai, a entrada aparece AQUI, no lugar da tela, sem sair da página, com o que
- * estava digitado logo abaixo, como texto, para copiar. Sessão nova começa limpa.
+ * estava digitado logo abaixo, como texto, para copiar. Sessão nova começa limpa. É o mesmo caminho
+ * quando a sessão do navegador é trocada por fora desta aba (ADR-0026).
  */
 import { useEffect, useState, useSyncExternalStore, type ReactElement } from 'react';
 import { criarControleDoPainel } from '../../clientes/controle-do-painel';
@@ -50,14 +51,17 @@ export function PainelDeClientes(): ReactElement {
   }, [controle]);
 
   // O relógio da sessão. A aba que volta do fundo confere na hora: o temporizador pode ter
-  // dormido junto.
+  // dormido junto. E a janela que ganha o foco também (ADR-0026): com duas janelas lado a lado a
+  // aba nunca deixa de estar visível, e é ao voltar para ela que a sessão pode já ser de outro.
   useEffect(() => {
     const passo = (): void => controle.passo();
     const relogio = window.setInterval(passo, PASSO_DO_RELOGIO_MS);
     document.addEventListener('visibilitychange', passo);
+    window.addEventListener('focus', passo);
     return () => {
       window.clearInterval(relogio);
       document.removeEventListener('visibilitychange', passo);
+      window.removeEventListener('focus', passo);
     };
   }, [controle]);
 

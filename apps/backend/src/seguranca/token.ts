@@ -110,6 +110,19 @@ export function lerTokenDeAcesso(token: string, segredo: string): Acesso | null 
 }
 
 /**
+ * O acesso e o início da sessão a que o token pertence, ou null — nas mesmas condições de
+ * `lerTokenDeAcesso`, e também sem lançar. É de onde a marca da sessão é derivada (ADR-0026): os
+ * dois saem de UMA leitura do mesmo token, para que a marca conferida e o contexto de oficina do
+ * pedido nunca venham de tokens diferentes.
+ */
+export function lerSessaoDoToken(
+  token: string,
+  segredo: string,
+): { readonly acesso: Acesso; readonly iniciadaEm: number } | null {
+  return lerToken(token, segredo, agoraEmSegundos());
+}
+
+/**
  * Troca um token ainda válido por outro, para o mesmo usuário na mesma oficina e com o MESMO
  * início de sessão. Devolve null se o token não vale ou se a sessão chegou ao teto.
  *

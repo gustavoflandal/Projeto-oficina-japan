@@ -19,8 +19,11 @@ const doDono: SessaoDaTela = {
   terminaEm: T0 + 43_200_000,
   idioma: 'pt',
   papel: 'dono',
+  marca: 'A'.repeat(43),
 };
 const doMecanico: SessaoDaTela = { ...doDono, papel: 'mecanico' };
+/** Outra pessoa, que entrou por fora da aba: outra sessão, outra marca (ADR-0026). */
+const deQuemEntrou: SessaoDaTela = { ...doDono, papel: 'mecanico', marca: 'B'.repeat(43) };
 
 const cliente: Cliente = {
   id: '0c000000-0000-4000-8000-00000000000c',
@@ -405,5 +408,59 @@ describe('falha de um pedido vira o que a tela mostra', () => {
     );
     expect(ehRecusaDePermissao({ situacao: 'INDISPONIVEL' })).toBe(false);
     expect(ehRecusaDePermissao({ situacao: 'SESSAO_ENCERRADA' })).toBe(false);
+  });
+});
+
+describe('a marca da sessão aberta nunca é trocada (ADR-0026)', () => {
+  test('sessão relida com OUTRA marca não é adotada: a desta aba acabou, e o rascunho fica guardado para copiar', () => {
+    const antes = cadastroPelaMetade();
+    const depois = reduzir(antes, { tipo: 'SESSAO_ABERTA', sessao: deQuemEntrou });
+    expect(depois.fase).toBe('ENCERRADA');
+    expect(depois.sessao).toBeNull();
+    expect(depois.lista).toBeNull();
+    expect(depois.ocupada).toBe(false);
+    expect(depois.rascunho).toEqual(antes.rascunho);
+    expect(depois.visao).toEqual(antes.visao);
+    expect(temRascunho(depois)).toBe(true);
+    // É exatamente o que a sessão que cai faz.
+    expect(depois).toEqual(reduzir(antes, { tipo: 'SESSAO_ENCERRADA' }));
+  });
+
+  test('vale com qualquer papel de quem entrou, inclusive o mesmo: o que decide é a marca', () => {
+    for (const papel of ['dono', 'mecanico'] as const) {
+      const depois = reduzir(aberto(), {
+        tipo: 'SESSAO_ABERTA',
+        sessao: { ...deQuemEntrou, papel },
+      });
+      expect(depois.fase, papel).toBe('ENCERRADA');
+      expect(depois.sessao, papel).toBeNull();
+    }
+  });
+
+  test('a MESMA marca com outro papel é releitura: a tela fica, e o papel é atualizado', () => {
+    const antes = cadastroPelaMetade();
+    const depois = reduzir(antes, { tipo: 'SESSAO_ABERTA', sessao: doMecanico });
+    expect(depois.fase).toBe('ABERTA');
+    expect(depois.sessao).toEqual(doMecanico);
+    expect(depois.rascunho).toEqual(antes.rascunho);
+  });
+
+  test('em NENHUMA sequência um formulário com rascunho fica debaixo de uma sessão de outra marca', () => {
+    // Todo caminho que troca a sessão: por cima, depois de cair, depois de sair.
+    const trocas: Evento[][] = [
+      [{ tipo: 'SESSAO_ABERTA', sessao: deQuemEntrou }],
+      [{ tipo: 'SESSAO_ENCERRADA' }, { tipo: 'SESSAO_ABERTA', sessao: deQuemEntrou }],
+      [{ tipo: 'SAIU' }, { tipo: 'SESSAO_ABERTA', sessao: deQuemEntrou }],
+      [
+        { tipo: 'SESSAO_ABERTA', sessao: deQuemEntrou },
+        { tipo: 'SESSAO_ABERTA', sessao: deQuemEntrou },
+      ],
+    ];
+    for (const troca of trocas) {
+      const depois = aplicar(troca, cadastroPelaMetade());
+      const comFormularioPreenchido = depois.fase === 'ABERTA' && temRascunho(depois);
+      expect(comFormularioPreenchido, JSON.stringify(troca)).toBe(false);
+      if (depois.sessao !== null) expect(depois.rascunho).toEqual(RASCUNHO_VAZIO);
+    }
   });
 });

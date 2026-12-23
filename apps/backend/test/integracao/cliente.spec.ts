@@ -34,6 +34,7 @@ import type { Papel } from '../../src/seguranca/declaracoes';
 import { emitirTokenDeAcesso } from '../../src/seguranca/token';
 import { BancoMigrado, criarBancoMigrado } from './apoio/banco-migrado';
 import { derrubarPapeisDescartaveis, nomeDePapelDescartavel } from './apoio/papeis-de-teste';
+import { cabecalhoDaMarca } from './apoio/marca-de-sessao';
 import { HASH_DE_TESTE, semearOficina } from './apoio/semeadura';
 
 const NOME_DO_BANCO = 'oficina_teste_cliente';
@@ -73,6 +74,10 @@ async function usuarioSemeado(empresaId: string, papel: Papel): Promise<string> 
 const sessaoDe = (empresaId: string, usuarioId: string): string =>
   `oficina_sessao=${emitirTokenDeAcesso({ empresaId, usuarioId }, SEGREDO_DO_TOKEN)}`;
 
+/** O cabeçalho da marca da sessão (ADR-0026) para um pedido com este cookie. */
+const marcaDe = (sessao: string): Record<string, string> =>
+  cabecalhoDaMarca(sessao, SEGREDO_DO_TOKEN);
+
 async function oficinaNova(): Promise<Oficina> {
   const id = randomUUID();
   await semearOficina(admin, { id, nome: `Oficina ${id.slice(0, 8)}` });
@@ -91,6 +96,8 @@ function chamar(
 ) {
   const pedido = request(aplicacao.getHttpServer())[verbo](trilha);
   if (sessao !== undefined) void pedido.set('Cookie', sessao);
+  // ADR-0026: o pedido que grava leva a marca da sessão do próprio cookie, como a página manda.
+  if (sessao !== undefined && verbo !== 'get') void pedido.set(marcaDe(sessao));
   if (opcoes.consulta !== undefined) void pedido.query(opcoes.consulta);
   if (opcoes.corpo !== undefined) return pedido.send(opcoes.corpo as object);
   return pedido;
@@ -1698,6 +1705,7 @@ describe('Aviso de duplicata pelo corpo do pedido', () => {
     const resposta = await request(aplicacao.getHttpServer())
       .post('/clientes/parecidos?nome=Gustavo%20Silva&telefone=09012345678')
       .set('Cookie', oficina.dono)
+      .set(marcaDe(oficina.dono))
       .send({});
     expect(resposta.status).toBe(200);
     expect(resposta.body).toEqual({ clientes: [], cortada: false });
@@ -1745,6 +1753,7 @@ describe('Aviso de duplicata pelo corpo do pedido', () => {
     const resposta = await request(aplicacao.getHttpServer())
       .post('/clientes/parecidos')
       .set('Cookie', oficina.dono)
+      .set(marcaDe(oficina.dono))
       .set('Content-Type', tipo)
       .send(cru);
     expect(resposta.status).toBe(415);
@@ -2315,6 +2324,7 @@ describe('Corpo do pedido', () => {
       const resposta = await request(aplicacao.getHttpServer())
         [verbo](trilha)
         .set('Cookie', oficina.dono)
+        .set(marcaDe(oficina.dono))
         .set('Content-Type', 'application/json')
         .send(cru);
       expect(resposta.status, verbo).toBe(400);
@@ -2332,7 +2342,10 @@ describe('Corpo do pedido', () => {
       ['post', '/clientes'],
       ['patch', `/clientes/${cliente.id}`],
     ] as const) {
-      const pedido = request(aplicacao.getHttpServer())[verbo](trilha).set('Cookie', oficina.dono);
+      const pedido = request(aplicacao.getHttpServer())
+        [verbo](trilha)
+        .set('Cookie', oficina.dono)
+        .set(marcaDe(oficina.dono));
       if (tipo !== undefined) void pedido.set('Content-Type', tipo);
       else void pedido.unset('Content-Type');
       const resposta = await pedido.send(cru);

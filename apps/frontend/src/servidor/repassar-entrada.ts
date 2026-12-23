@@ -30,11 +30,19 @@
  *  quem pediu não segue adiante. O freio de tentativas por origem terá de ser feito aqui, ou este
  *  repasse terá de levar o endereço à API de um jeito que ela possa confiar — sessão-alvo: a de
  *  endurecimento da autenticação, antes da ASS-1]
+ * A MARCA DA SESSÃO (ADR-0026). Toda rota que leva o cookie à API leva junto, tal qual, a marca que
+ * a página mandou no cabeçalho — a renovação, a saída e as de dado. Este servidor NÃO a confere e
+ * não a emite: é só repasse, como o ADR-0021 o fez. Quem confere é a API, contra o cookie do mesmo
+ * pedido, e ela recusa o pedido que grava sem marca. Rota daqui que esquecesse de repassar faria
+ * toda gravação por ela ser recusada — visível, ao contrário da origem —, e `app/api/rotas.spec.ts`
+ * prova o repasse rota a rota. A entrada não leva marca: não tem sessão.
+ *
  * As rotas de dado (CAD-1, Task 7) moram em `repassar-dados.ts` e usam as conferências daqui, que
  * por isso são exportadas; a saída mora em `repassar-saida.ts`. A prova de que NENHUMA rota escapa é `app/api/rotas.spec.ts`: ele acha
  * as rotas no disco e reprova a que não tiver prova de conferência e de repasse da origem.
  */
 import { CABECALHO_DE_CORRELACAO, lerCorrelacao } from '../entrada/correlacao';
+import { CABECALHO_DA_MARCA_DE_SESSAO, ehMarcaDeSessao } from '../sessao/marca-da-sessao';
 
 export interface DependenciasDoRepasse {
   readonly apiUrl: string;
@@ -102,6 +110,16 @@ export function cookieDeSessaoDoPedido(requisicao: Request): string | null {
   const valor = valores[0];
   if (valores.length !== 1 || valor === undefined || !FORMA_DE_TOKEN.test(valor)) return null;
   return `${COOKIE_DE_SESSAO}=${valor}`;
+}
+
+/**
+ * A marca da sessão que a página mandou (ADR-0026), como cabeçalho pronto para seguir à API: um,
+ * ou nenhum. Só segue o que tem forma de marca — nada de valor livre da página em cabeçalho para a
+ * API. Sem marca, nada segue, e NÃO se inventa uma: a API recusa o pedido que grava sem ela.
+ */
+export function marcaDeSessaoDoPedido(requisicao: Request): Record<string, string> {
+  const marca = requisicao.headers.get(CABECALHO_DA_MARCA_DE_SESSAO);
+  return ehMarcaDeSessao(marca) ? { [CABECALHO_DA_MARCA_DE_SESSAO]: marca } : {};
 }
 
 /**
@@ -219,7 +237,7 @@ export async function repassarEntrada(
 }
 
 /**
- * Renovação: só o cookie de sessão segue para a API. O corpo do pedido não é lido — a renovação
+ * Renovação: só o cookie de sessão e a marca da sessão (ADR-0026) seguem para a API. O corpo do pedido não é lido — a renovação
  * não tem corpo — e pedido sem um cookie de sessão é 401 aqui mesmo, sem chamar a API.
  */
 export async function repassarRenovacao(
@@ -230,8 +248,9 @@ export async function repassarRenovacao(
     if (deOutroSitio(requisicao, dependencias.origemPublica)) return recusa(403);
     const cookie = cookieDeSessaoDoPedido(requisicao);
     if (cookie === null) return recusa(401);
+    // Com a marca da sessão que a página mandou: renovar grava cookie, e a API a exige.
     return await chamarApi(requisicao, dependencias, '/autenticacao/renovar', {
-      cabecalhos: { cookie },
+      cabecalhos: { cookie, ...marcaDeSessaoDoPedido(requisicao) },
     });
   } catch {
     return recusa(502);

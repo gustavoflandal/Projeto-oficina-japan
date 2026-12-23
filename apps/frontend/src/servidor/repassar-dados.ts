@@ -14,7 +14,8 @@
  * O que a conferência de origem NÃO é: autenticação. Quem monta o pedido fora do navegador
  * escreve o `Origin` que quiser; quem segura é a sessão, que a API confere.
  *
- * Só o cookie de sessão segue para a API, e pedido sem ele é 401 aqui mesmo. Da resposta voltam a
+ * Só o cookie de sessão e a marca da sessão (ADR-0026) seguem para a API, e pedido sem cookie é
+ * 401 aqui mesmo. Da resposta voltam a
  * situação, o corpo e a correlação. Nenhum cookie volta por aqui: quem escreve sessão é a entrada
  * e a renovação, e resposta de dado que trouxesse `Set-Cookie` não teria por que trazer.
  *
@@ -33,6 +34,7 @@ import {
   cookieDeSessaoDoPedido,
   deOutroSitio,
   ehJson,
+  marcaDeSessaoDoPedido,
   lerCorpoAteOTeto,
   recusa,
   SEM_CACHE,
@@ -105,7 +107,13 @@ export async function repassarDados(
     if ('recusado' in pedido) return recusa(pedido.recusado);
 
     // Já conferida: é a origem pública. Vai junto, sempre, para a API conferir de novo.
-    const paraApi: Record<string, string> = { cookie, origin: origem };
+    // E a marca da sessão que a página mandou (ADR-0026), tal qual: a API a confere contra este
+    // mesmo cookie, e recusa o pedido que grava sem ela.
+    const paraApi: Record<string, string> = {
+      cookie,
+      origin: origem,
+      ...marcaDeSessaoDoPedido(requisicao),
+    };
     if (pedido.corpo !== undefined) paraApi['content-type'] = 'application/json';
     const daApi = await buscar(`${apiUrl}${pedido.caminho}`, {
       method: pedido.metodo,

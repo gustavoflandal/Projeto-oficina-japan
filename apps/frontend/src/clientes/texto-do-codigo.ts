@@ -20,6 +20,8 @@ const CHAVES = {
   // Guarda de acesso (RG-016) e cadastro de usuário.
   SEG_SEM_PERMISSAO: 'erro.sem-permissao',
   SEG_NAO_AUTENTICADO: 'erro.sessao-encerrada',
+  // ADR-0026: a sessão do navegador não é mais a da aba. Para quem lê, a sessão terminou.
+  SEG_SESSAO_NAO_CONFERE: 'erro.sessao-encerrada',
   SEG_PAPEL_INVALIDO: 'erro.papel-invalido',
   SEG_ORIGEM_RECUSADA: 'erro.origem-recusada',
   SEG_CREDENCIAIS_INVALIDAS: 'entrar.erro.recusada',

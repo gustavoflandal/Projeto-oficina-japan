@@ -52,6 +52,7 @@ import {
 } from '../../src/seguranca/declaracoes';
 import { emitirTokenDeAcesso } from '../../src/seguranca/token';
 import { BancoMigrado, criarBancoMigrado } from './apoio/banco-migrado';
+import { cabecalhoDaMarca } from './apoio/marca-de-sessao';
 import { derrubarPapeisDescartaveis, nomeDePapelDescartavel } from './apoio/papeis-de-teste';
 import { HASH_DE_TESTE, semearOficina } from './apoio/semeadura';
 
@@ -197,7 +198,13 @@ type Rota = 'so-do-dono' | 'de-todos' | 'do-mecanico' | 'sem-declaracao';
 
 function chamar(rota: Rota, token?: string) {
   const pedido = request(aplicacao.getHttpServer()).post(`/ensaio/${rota}`);
-  if (token !== undefined) void pedido.set('Cookie', `oficina_sessao=${token}`);
+  if (token !== undefined) {
+    // As rotas de ensaio são POST: desde o ADR-0026 o pedido que grava leva a marca da sessão do
+    // próprio token. Sem ela a guarda recusaria antes de ler o papel, e nada aqui seria medido.
+    void pedido
+      .set('Cookie', `oficina_sessao=${token}`)
+      .set(cabecalhoDaMarca(token, SEGREDO_DO_TOKEN));
+  }
   return pedido.send({});
 }
 

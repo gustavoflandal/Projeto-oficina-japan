@@ -78,6 +78,10 @@ export class AutenticacaoController {
    * usuário no banco agora — e nenhum papel. Dono e mecânico renovam a própria sessão.
    *
    * Corpo e consulta não são lidos: o que se renova é o token do cookie, o mesmo que a guarda leu.
+   *
+   * É POST, então a guarda exige a marca da sessão (ADR-0026): a aba que ficou com a sessão de
+   * antes não renova o cookie de quem entrou depois. O token renovado guarda o início da sessão, e
+   * por isso a marca não muda com a renovação.
    */
   @Post('renovar')
   @HttpCode(200)
@@ -107,6 +111,10 @@ export class AutenticacaoController {
    * @Autenticada() sem papel: cada um lê a própria sessão. Só leitura: não troca cookie, e não lê
    * corpo nem consulta. O papel sai do banco agora, nunca do token (RG-016 [INVIOLÁVEL]), e não
    * autoriza nada: a guarda continua cobrando rota a rota.
+   *
+   * É também daqui que a página recebe a marca da sessão (ADR-0026), que ela devolve em cabeçalho
+   * a cada pedido que grava. Por ser GET, esta rota não exige a marca: é por ela que a aba aprende
+   * a sua, e é por ela que a aba esquecida descobre que a sessão do navegador já é outra.
    */
   @Get('sessao')
   @Autenticada()
@@ -141,6 +149,9 @@ export class AutenticacaoController {
    * @Autenticada() sem papel: dono e mecânico saem. Pedido sem sessão válida recebe 401 da guarda
    * e nenhum cookie é escrito — não há sessão de que sair. O teto da sessão não é conferido: quem
    * ainda está dentro tem de conseguir sair. Corpo e consulta não são lidos, e nada é gravado.
+   *
+   * É POST, então a guarda exige a marca da sessão (ADR-0026): uma aba só encerra a sessão que é
+   * a dela. A aba que ficou com a sessão de antes não desloga quem entrou depois.
    *
    * Só POST. O `Secure` do cookie de saída vem da configuração tipada, como o da entrada: com
    * atributos diferentes o navegador guardaria um segundo cookie em vez de apagar o primeiro.

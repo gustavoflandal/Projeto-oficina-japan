@@ -6,9 +6,15 @@
  * Nada vai no endereço: nome e telefone em endereço ficam em registro de proxy (DOC-02 §6,
  * LACUNA-001), e o identificador interno não aparece para o usuário (RG-010).
  *
+ * Todo pedido leva a MARCA da sessão em que a aba abriu (ADR-0026, `sessao/marca-da-sessao.ts`).
+ * Ela é parte das dependências, obrigatória: não há como chamar daqui sem dizer de que sessão a
+ * aba é. A API recusa com 401 o pedido que grava com marca que não é a do cookie — e 401, aqui, é
+ * sessão encerrada: o que foi digitado NÃO foi gravado, e a tela o mostra junto da entrada.
+ *
  * RN-02-007 [INVIOLÁVEL]: não existe função de remover cliente, e não se acrescenta uma.
  */
 import { CABECALHO_DE_CORRELACAO, lerCorrelacao } from '../entrada/correlacao';
+import { cabecalhoDaMarca } from '../sessao/marca-da-sessao';
 
 export const CAMINHOS_DE_CLIENTE = {
   listar: '/api/clientes/listar',
@@ -58,7 +64,10 @@ export interface PedidoDeLista {
 }
 
 export type Falha =
-  /** Só o 401: a sessão acabou. A tela pede entrada sem perder o que foi digitado. */
+  /**
+   * Só o 401: a sessão acabou — venceu, ou a do navegador já não é a desta aba (ADR-0026). A tela
+   * pede entrada sem perder da vista o que foi digitado.
+   */
   | { readonly situacao: 'SESSAO_ENCERRADA' }
   /** A API recusou, com um código que a tela traduz (`texto-do-codigo.ts`). */
   | { readonly situacao: 'RECUSADO'; readonly codigo: string; readonly campo?: CampoDoCliente }
@@ -72,6 +81,8 @@ export type ResultadoDaFicha = { readonly situacao: 'OK'; readonly ficha: FichaD
 
 export interface DependenciasDeCliente {
   readonly buscar: typeof fetch;
+  /** A marca da sessão em que a aba abriu. Vai em todo pedido, sem valor padrão. */
+  readonly marca: string;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -130,13 +141,15 @@ function indisponivel(resposta: Response | null): Falha {
 async function pedir(
   caminho: string,
   corpo: unknown,
-  { buscar }: DependenciasDeCliente,
+  { buscar, marca }: DependenciasDeCliente,
 ): Promise<{ readonly aceito: unknown; readonly resposta: Response } | Falha> {
+  // Fora do `try`: marca sem forma de marca é defeito de quem chamou, não falta de rede.
+  const comMarca = cabecalhoDaMarca(marca);
   let resposta: Response;
   try {
     resposta = await buscar(caminho, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...comMarca },
       body: JSON.stringify(corpo),
       cache: 'no-store',
       // Mesma origem, dito e não suposto: é assim que o cookie de sessão vai junto.

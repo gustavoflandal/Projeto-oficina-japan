@@ -3,7 +3,8 @@
  *
  * Conferido como rota de dado (ADR-0021): `Origin` obrigatório e igual à origem pública, e
  * `Sec-Fetch-Site`, quando vem, `same-origin` — outra página não desloga ninguém. Só o cookie de
- * sessão segue, com a origem, para a API conferir de novo. O corpo não é lido: sair não tem corpo.
+ * sessão e a marca da sessão (ADR-0026) seguem, com a origem, para a API conferir de novo. O corpo
+ * não é lido: sair não tem corpo.
  *
  * Da resposta 204 volta UM cabeçalho da API: o `Set-Cookie` de saída, e só na forma combinada —
  * este nome, valor vazio, `Max-Age=0`, `Path=/`, `HttpOnly`, `SameSite=Strict`, nenhum `Domain`. O
@@ -20,6 +21,7 @@ import {
   COOKIE_DE_SESSAO,
   cookieDeSessaoDoPedido,
   deOutroSitio,
+  marcaDeSessaoDoPedido,
   recusa,
   SEM_CACHE,
   TEMPO_LIMITE_MS,
@@ -60,7 +62,8 @@ export async function repassarSaida(
     if (cookie === null) return recusa(401);
     const daApi = await buscar(`${apiUrl}/autenticacao/sair`, {
       method: 'POST',
-      headers: { cookie, origin: origem },
+      // Com a marca da sessão que a página mandou (ADR-0026): a aba só sai da sessão que é dela.
+      headers: { cookie, origin: origem, ...marcaDeSessaoDoPedido(requisicao) },
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(TEMPO_LIMITE_MS),

@@ -9,10 +9,13 @@ import {
   editarCliente,
   listarClientes,
   type Cliente,
+  type DependenciasDeCliente,
   type FichaDoCliente,
 } from './clientes';
 
 const ID = '0c000000-0000-4000-8000-00000000000c';
+/** A marca da sessão em que a aba abriu (ADR-0026). */
+const MARCA = 'M'.repeat(43);
 const CORRELACAO = '0f6f1c2a-9e4b-4c1d-8a77-5d2e9b3c1a10';
 
 const cliente: Cliente = {
@@ -42,7 +45,7 @@ function espiar(resposta: () => Response | Promise<Response>) {
     chamadas.push({ url, init });
     return resposta();
   };
-  return { chamadas, dependencias: { buscar } };
+  return { chamadas, dependencias: { buscar, marca: MARCA } };
 }
 
 const com = (resposta: () => Response | Promise<Response>) => espiar(resposta).dependencias;
@@ -178,18 +181,18 @@ describe('o que a página entende da resposta', () => {
   test.each([
     [
       'criar',
-      (d: { buscar: typeof fetch }) => criarCliente({ nome: 'a', telefone: '', observacao: '' }, d),
+      (d: DependenciasDeCliente) => criarCliente({ nome: 'a', telefone: '', observacao: '' }, d),
       201,
     ],
-    ['abrir', (d: { buscar: typeof fetch }) => abrirCliente(ID, d), 200],
+    ['abrir', (d: DependenciasDeCliente) => abrirCliente(ID, d), 200],
     [
       'editar',
-      (d: { buscar: typeof fetch }) =>
+      (d: DependenciasDeCliente) =>
         editarCliente(ID, { nome: 'a', telefone: '', observacao: '' }, d),
       200,
     ],
-    ['arquivar', (d: { buscar: typeof fetch }) => arquivarCliente(ID, d), 200],
-    ['desarquivar', (d: { buscar: typeof fetch }) => desarquivarCliente(ID, d), 200],
+    ['arquivar', (d: DependenciasDeCliente) => arquivarCliente(ID, d), 200],
+    ['desarquivar', (d: DependenciasDeCliente) => desarquivarCliente(ID, d), 200],
   ] as const)('%s aceito devolve a ficha', async (_nome, chamar, status) => {
     expect(await chamar(com(() => json(status, ficha)))).toStrictEqual({ situacao: 'OK', ficha });
     // Ficha sem observação não é ficha.
@@ -284,7 +287,57 @@ describe('o que a página entende da resposta', () => {
       buscar: async () => {
         throw new TypeError('Failed to fetch');
       },
+      marca: MARCA,
     });
     expect(resultado).toStrictEqual({ situacao: 'INDISPONIVEL' });
+  });
+});
+
+describe('a marca da sessão vai em todo pedido (ADR-0026)', () => {
+  const TODAS = [
+    ['listar', (d: DependenciasDeCliente) => listarClientes({ busca: '', arquivados: false }, d)],
+    ['parecidos', (d: DependenciasDeCliente) => clientesParecidos({ nome: 'a', telefone: '' }, d)],
+    [
+      'criar',
+      (d: DependenciasDeCliente) => criarCliente({ nome: 'a', telefone: '', observacao: '' }, d),
+    ],
+    ['abrir', (d: DependenciasDeCliente) => abrirCliente(ID, d)],
+    [
+      'editar',
+      (d: DependenciasDeCliente) =>
+        editarCliente(ID, { nome: 'a', telefone: '', observacao: '' }, d),
+    ],
+    ['arquivar', (d: DependenciasDeCliente) => arquivarCliente(ID, d)],
+    ['desarquivar', (d: DependenciasDeCliente) => desarquivarCliente(ID, d)],
+  ] as const;
+
+  test('a tabela cobre todas as operações da página', () => {
+    expect(TODAS.map(([nome]) => nome).sort()).toEqual(Object.keys(CAMINHOS_DE_CLIENTE).sort());
+  });
+
+  test.each(TODAS)('%s leva a marca da aba no cabeçalho, tal qual', async (_nome, chamar) => {
+    const { chamadas, dependencias } = espiar(() => json(401, {}));
+    await chamar(dependencias);
+    expect(chamadas).toHaveLength(1);
+    expect(new Headers(chamadas[0]!.init?.headers).get('x-oficina-sessao')).toBe(MARCA);
+  });
+
+  test.each(TODAS)(
+    '%s sem marca com forma de marca não chega à rede: é defeito, não pedido',
+    async (_nome, chamar) => {
+      for (const marca of ['', 'undefined', 'M'.repeat(42), `${MARCA} `]) {
+        const { chamadas, dependencias } = espiar(() => json(200, ficha));
+        await expect(chamar({ ...dependencias, marca })).rejects.toThrow();
+        expect(chamadas).toEqual([]);
+      }
+    },
+  );
+
+  test('a recusa da marca é 401 com código: para a tela é sessão encerrada, como todo 401', async () => {
+    const resultado = await criarCliente(
+      { nome: 'a', telefone: '', observacao: '' },
+      com(() => json(401, { codigo: 'SEG_SESSAO_NAO_CONFERE', correlacao: CORRELACAO })),
+    );
+    expect(resultado).toStrictEqual({ situacao: 'SESSAO_ENCERRADA' });
   });
 });

@@ -28,6 +28,7 @@ import { carregarConfiguracao, segredosDa } from '../../src/config/configuracao'
 import { POOL_BANCO } from '../../src/infra/infra.module';
 import { AutenticacaoService } from '../../src/seguranca/autenticacao.service';
 import { CadastroDeUsuario } from '../../src/seguranca/cadastro-de-usuario';
+import { lerCookieDeSessao } from '../../src/seguranca/cookie-de-sessao';
 import { Autenticada, Contexto, Publica } from '../../src/seguranca/declaracoes';
 import { gerarResumoDaSenha, senhaConfere } from '../../src/seguranca/senha';
 import {
@@ -36,6 +37,7 @@ import {
   VALIDADE_DO_ACESSO_SEGUNDOS,
 } from '../../src/seguranca/token';
 import { BancoMigrado, criarBancoMigrado } from './apoio/banco-migrado';
+import { cabecalhoDaMarca, CABECALHO_DA_MARCA_DE_SESSAO } from './apoio/marca-de-sessao';
 import { derrubarPapeisDescartaveis, nomeDePapelDescartavel } from './apoio/papeis-de-teste';
 import { semearOficina } from './apoio/semeadura';
 
@@ -132,9 +134,20 @@ function capturarSaida(): void {
 
 const servidor = () => aplicacao.getHttpServer();
 
+/**
+ * A marca da sessão (ADR-0026) que acompanha um pedido com este cabeçalho `Cookie`: a da sessão
+ * que a API leria nele, ou nenhuma se ela não leria sessão. É o que a página manda em todo pedido
+ * que grava; o que afirma a marca em si está em `marca-de-sessao.spec.ts`.
+ */
+function marcaPara(cookie: unknown): Record<string, string> {
+  const token = typeof cookie === 'string' ? lerCookieDeSessao(cookie) : null;
+  return token === null ? {} : cabecalhoDaMarca(token, SEGREDO_DO_TOKEN);
+}
+
 function pedirRenovacao(cabecalhos: Record<string, string> = {}, em = servidor()) {
   const pedido = request(em).post('/autenticacao/renovar');
   for (const [nome, valor] of Object.entries(cabecalhos)) void pedido.set(nome, valor);
+  void pedido.set(marcaPara(cabecalhos.Cookie));
   return pedido.send();
 }
 
@@ -169,7 +182,15 @@ async function pedidoCru(
   const { port } = servidorHttp.address() as AddressInfo;
   return new Promise((resolver, rejeitar) => {
     const pedido = http.request(
-      { host: '127.0.0.1', port, path: caminho, method: 'POST', headers: cabecalhos, agent: false },
+      {
+        host: '127.0.0.1',
+        port,
+        path: caminho,
+        method: 'POST',
+        // Todo pedido cru daqui é POST: leva a marca da sessão que o cookie dele carrega.
+        headers: { ...marcaPara(cabecalhos.cookie ?? cabecalhos.Cookie), ...cabecalhos },
+        agent: false,
+      },
       (resposta) => {
         let lido = '';
         resposta.setEncoding('utf8');
@@ -246,7 +267,9 @@ async function entrar(email: string, senha: string): Promise<string> {
 /** O token segue como o navegador o manda: no cookie de sessão. */
 function chamarRotaProtegida(opcoes: { token?: string; corpo?: object; consulta?: object }) {
   const pedido = request(servidor()).post('/ensaio/protegida');
-  if (opcoes.token !== undefined) void pedido.set('Cookie', cookieCom(opcoes.token));
+  if (opcoes.token !== undefined) {
+    void pedido.set('Cookie', cookieCom(opcoes.token)).set(marcaPara(cookieCom(opcoes.token)));
+  }
   if (opcoes.consulta !== undefined) void pedido.query(opcoes.consulta);
   return pedido.send(opcoes.corpo ?? {});
 }
@@ -765,6 +788,7 @@ describe('Sessão em cookie (LACUNA-018)', () => {
     const resposta = await request(servidor())
       .post('/ensaio/protegida')
       .set('Cookie', `tema=escuro; ${cookieCom(token)}; outro=1`)
+      .set(marcaPara(cookieCom(token)))
       .send({});
     expect(resposta.status).toBe(201);
     expect(resposta.body).toEqual({
@@ -799,6 +823,7 @@ describe('Sessão em cookie (LACUNA-018)', () => {
     const comOsDois = await request(servidor())
       .post('/ensaio/protegida')
       .set('Cookie', cookieCom(daA))
+      .set(marcaPara(cookieCom(daA)))
       .set('Authorization', `Bearer ${daB}`)
       .send({});
     expect(comOsDois.status).toBe(201);
@@ -1052,10 +1077,12 @@ describe('Renovação da sessão (LACUNA-017, só a renovação)', () => {
   });
 
   test('corpo e consulta não entram na renovação: não há como pedir a sessão de outro', async () => {
+    const cookie = cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A));
     const resposta = await request(servidor())
       .post('/autenticacao/renovar')
       .query({ empresaId: OFICINA_B, usuarioId: usuarioDaB })
-      .set('Cookie', cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A)))
+      .set('Cookie', cookie)
+      .set(marcaPara(cookie))
       .send({ empresaId: OFICINA_B, usuarioId: usuarioDaB, expiraEmSegundos: 999_999 });
     expect(resposta.status).toBe(200);
     expect(resposta.body).toEqual({ expiraEmSegundos: VALIDADE_DO_ACESSO_SEGUNDOS });
@@ -1073,7 +1100,7 @@ describe('Leitura da sessão: o que a tela precisa saber e a entrada não conta 
     return pedido.send();
   }
 
-  test('o dono recebe o idioma, o papel e quanto falta para o teto — e mais nada', async () => {
+  test('o dono recebe o idioma, o papel, quanto falta para o teto e a marca da sessão — e mais nada', async () => {
     await comRelogioParado(async () => {
       const token = await entrar(EMAIL_DA_A, SENHA_DA_A);
       const resposta = await pedirSessao({ Cookie: cookieCom(token) });
@@ -1082,6 +1109,8 @@ describe('Leitura da sessão: o que a tela precisa saber e a entrada não conta 
         idioma: 'ja',
         papel: 'dono',
         terminaEmSegundos: TETO_DA_SESSAO,
+        // ADR-0026: 32 bytes em base64url. O que ela faz está em `marca-de-sessao.spec.ts`.
+        marca: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
       });
       // Ler não troca o cookie: quem troca é a renovação.
       expect(cookiesDa(resposta)).toEqual([]);
@@ -1171,6 +1200,7 @@ describe('Sair: expira o cookie de sessão neste navegador — e só isso (CAD-1
   function pedirSaida(cabecalhos: Record<string, string> = {}, em = servidor()) {
     const pedido = request(em).post('/autenticacao/sair');
     for (const [nome, valor] of Object.entries(cabecalhos)) void pedido.set(nome, valor);
+    void pedido.set(marcaPara(cabecalhos.Cookie));
     return pedido.send();
   }
 
@@ -1205,20 +1235,33 @@ describe('Sair: expira o cookie de sessão neste navegador — e só isso (CAD-1
       .post('/autenticacao/entrar')
       .send({ email: EMAIL_DA_A, senha: SENHA_DA_A });
     const token = tokenNoCookie(entrada);
-    expect((await navegador.post('/ensaio/protegida').send({})).status).toBe(201);
+    // A marca da sessão (ADR-0026), pelo caminho da página: ela a lê da sessão e a devolve em todo
+    // pedido que grava. Vai também nos pedidos de depois de sair, para a recusa de lá ser a da
+    // falta de cookie, e não a da falta de marca.
+    const lida = await navegador.get('/autenticacao/sessao').send();
+    const marca = { [CABECALHO_DA_MARCA_DE_SESSAO]: (lida.body as { marca: string }).marca };
+    // O cookie é lido no pedido HTTP do Node (`request.req`). O `getHeader` do cliente de teste
+    // não enxerga o cookie que o agente põe: diria "sem cookie" para todo pedido, e a afirmação
+    // de depois de sair passaria sem medir nada. Por isso o controle: ANTES de sair, o cookie vai.
+    const cookieNoPedido = (resposta: RespostaHttp): unknown =>
+      (
+        resposta as unknown as { request: { req: { getHeader(n: string): unknown } } }
+      ).request.req.getHeader('cookie');
+    const antes = await navegador.post('/ensaio/protegida').set(marca).send({});
+    expect(antes.status).toBe(201);
+    expect(cookieNoPedido(antes)).toBe(cookieCom(token));
 
-    expect((await navegador.post('/autenticacao/sair').send()).status).toBe(204);
+    expect((await navegador.post('/autenticacao/sair').set(marca).send()).status).toBe(204);
 
     // Depois de sair: o mesmo navegador não manda cookie nenhum, e a recusa é a de quem não tem.
-    const depois = await navegador.post('/ensaio/protegida').send({});
+    const depois = await navegador.post('/ensaio/protegida').set(marca).send({});
     expect(depois.status).toBe(401);
     expect(depois.body).toEqual({ codigo: 'SEG_NAO_AUTENTICADO', correlacao: expect.any(String) });
-    expect(
-      (depois as unknown as { request: { getHeader(n: string): unknown } }).request.getHeader(
-        'Cookie',
-      ),
-    ).toBeUndefined();
-    expect((await navegador.post('/autenticacao/renovar').send()).status).toBe(401);
+    // O que sai é o nome com valor VAZIO: o pote do cliente de teste não apaga o cookie com
+    // `Max-Age=0`, só fica com o valor vazio que a saída mandou. Navegador de verdade apaga, e isso
+    // está medido no Chrome (ensaio de sair). Para a recusa dá no mesmo: nenhum token saiu.
+    expect(cookieNoPedido(depois)).toBe('oficina_sessao=');
+    expect((await navegador.post('/autenticacao/renovar').set(marca).send()).status).toBe(401);
     expect((await navegador.get('/autenticacao/sessao').send()).status).toBe(401);
 
     // O LIMITE, afirmado para ninguém contar com o contrário: a sessão não tem registro no
@@ -1314,10 +1357,12 @@ describe('Sair: expira o cookie de sessão neste navegador — e só isso (CAD-1
   });
 
   test('corpo e consulta não entram: não há como pedir a saída de outro', async () => {
+    const cookie = cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A));
     const resposta = await request(servidor())
       .post('/autenticacao/sair')
       .query({ usuarioId: usuarioDaB })
-      .set('Cookie', cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A)))
+      .set('Cookie', cookie)
+      .set(marcaPara(cookie))
       .send({ usuarioId: usuarioDaB, todos: true });
     expect(resposta.status).toBe(204);
   });
@@ -1807,9 +1852,11 @@ describe('Guarda de acesso', () => {
   });
 
   test('cabeçalho que tente trocar a oficina também é ignorado', async () => {
+    const cookie = cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A));
     const resposta = await request(servidor())
       .post('/ensaio/protegida')
-      .set('Cookie', cookieCom(await entrar(EMAIL_DA_A, SENHA_DA_A)))
+      .set('Cookie', cookie)
+      .set(marcaPara(cookie))
       .set('x-empresa-id', OFICINA_B)
       .set('x-empresa', OFICINA_B);
     expect((resposta.body as { oficinas: string[] }).oficinas).toEqual(['Oficina A']);

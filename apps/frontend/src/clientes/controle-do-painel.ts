@@ -20,15 +20,30 @@
  *   Todo pedido guarda a `geracao` em que saiu (`nestaSessao`), e a resposta só entra se a geração
  *   ainda for a mesma. A geração muda toda vez que a sessão deixa de estar aberta.
  *
- * Sessão (ADR-0021): a aba abre do zero — renova e lê idioma, papel e fim da sessão; sem sessão,
- * vai para a entrada. Falha do caminho na renovação não desloga ninguém. Quando a sessão cai, o
+ * A ABA ESQUECIDA (ADR-0026) — a sessão do navegador trocada por fora da aba. Alguém sai e outra
+ *   pessoa entra em OUTRA aba; esta não lê o cookie, que é `HttpOnly`, e não fica sabendo. O
+ *   navegador mandaria o cookie novo com o que foi digitado aqui: o cadastro de uma oficina gravado
+ *   na outra. A aba guarda a MARCA da sessão em que abriu (`sessao.marca`), e:
+ *   (a) TODO pedido daqui leva a marca (`daAba`). Quem decide é a API, no próprio pedido que
+ *       grava: marca que não é a do cookie é 401, que aqui é sessão encerrada — a entrada no lugar
+ *       da tela, com o digitado à vista como texto. NÃO há "conferir e depois gravar": entre os
+ *       dois caberia a troca, e a conferência abaixo nunca libera nem segura gravação nenhuma;
+ *   (b) a cada passo do relógio, e ao voltar o foco (o componente chama `passo`), a aba LÊ a
+ *       sessão e compara a marca (`conferir`). É só para parar de MOSTRAR lista, ficha e papel
+ *       antes de alguém tocar nela;
+ *   (c) a marca de uma sessão aberta nunca é trocada: reler a sessão (recusa por permissão) com
+ *       outra marca não a adota, e não renova a sessão do outro (`abrirSessao` com a marca da aba,
+ *       e o item 5 de `estado-do-painel.ts`).
+ *
+ * Sessão (ADR-0021): a aba abre do zero — lê idioma, papel, fim e marca da sessão, e renova; sem
+ * sessão, vai para a entrada. Falha do caminho na renovação não desloga ninguém. Quando a sessão cai, o
  * estado guarda o rascunho para a tela mostrá-lo junto da entrada, e a sessão nova começa limpa.
  *
  * Sair tira o cookie deste navegador e não invalida o token: a sessão não tem registro no servidor
- * (LACUNA-017). Outras abas não são avisadas.
+ * (LACUNA-017). Outras abas não são avisadas na hora: descobrem ao conferir (item b acima).
  */
 import { renovarSessao } from '../entrada/renovar';
-import { abrirSessao, type DependenciasDaSessao } from '../sessao/ler-sessao';
+import { abrirSessao, lerSessao, type DependenciasDaSessao } from '../sessao/ler-sessao';
 import { sairEConferir } from '../sessao/sair';
 import { estadoDaSessao, precisaRenovar } from '../sessao/vigia-da-sessao';
 import {
@@ -41,6 +56,7 @@ import {
   listarClientes,
   type CampoDoCliente,
   type Cliente,
+  type DependenciasDeCliente,
   type Falha,
   type ResultadoDaFicha,
 } from './clientes';
@@ -83,7 +99,11 @@ export interface ControleDoPainel {
   /** Abre a sessão. Chamar de novo com a abertura no ar não faz nada. */
   iniciar(): void;
   tentarAbrirDeNovo(): void;
-  /** Um passo do relógio da sessão: avisa do teto, renova o token, percebe quando acabou. */
+  /**
+   * Um passo do relógio da sessão: avisa do teto, renova o token, percebe quando acabou — e
+   * confere se a sessão do navegador ainda é a desta aba (ADR-0026). O componente o chama no
+   * temporizador e toda vez que a aba volta a ser vista ou ganha o foco.
+   */
   passo(): void;
   /** A entrada foi aceita depois de a sessão cair: é sessão nova. */
   entrouDeNovo(): void;
@@ -119,6 +139,8 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
   let saindoAgora = false;
   /** A abertura da sessão está no ar. */
   let abrindo = false;
+  /** Uma conferência da marca está no ar (ADR-0026): não se empilha outra. */
+  let conferindo = false;
   /**
    * Muda toda vez que a sessão deixa de estar aberta. Resposta de pedido feito numa sessão não
    * entra na tela da seguinte, ainda que a seguinte já esteja aberta quando ela chega.
@@ -148,11 +170,50 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
     return () => doPedido === geracao;
   }
 
+  /**
+   * Com o que um pedido de dado desta aba sai: a rede e a MARCA da sessão em que a aba abriu
+   * (ADR-0026). Nulo sem sessão aberta: aba sem sessão não pede nada. A marca é lida do estado na
+   * hora do pedido, e o estado nunca a troca numa sessão aberta.
+   */
+  function daAba(): DependenciasDeCliente | null {
+    const { fase, sessao } = visao.estado;
+    if (fase !== 'ABERTA' || sessao === null) return null;
+    return { buscar: dependencias.buscar, marca: sessao.marca };
+  }
+
+  /**
+   * ADR-0026, item (b) do cabeçalho: lê a sessão do navegador e compara com a da aba. Marca
+   * diferente — outra pessoa entrou por fora — ou sessão nenhuma: a desta aba acabou, e a tela
+   * para de mostrar o que é dela. Leitura que não respondeu não derruba ninguém.
+   *
+   * Ler não renova cookie, então não entra na corrida 1. E NÃO é guarda de gravação: nenhuma
+   * gravação espera por isto nem é liberada por isto. Quem recusa a gravação é a API.
+   */
+  function conferir(): void {
+    const { estado } = visao;
+    if (estado.fase !== 'ABERTA' || estado.sessao === null) return;
+    // Com a saída pedida, quem lê a sessão e decide é a própria saída.
+    if (conferindo || saindoAgora) return;
+    const { marca } = estado.sessao;
+    const aindaVale = nestaSessao();
+    conferindo = true;
+    void lerSessao(dependencias)
+      .then((lida) => {
+        if (!aindaVale() || saindoAgora) return;
+        const outra = lida.situacao === 'LIDA' && lida.marca !== marca;
+        if (outra || lida.situacao === 'ENCERRADA') despachar({ tipo: 'SESSAO_ENCERRADA' });
+      })
+      .finally(() => {
+        conferindo = false;
+      });
+  }
+
   /** A lista é pedida quando a tela está nela, com sessão, sem lista em memória e sem falha. */
   function pedirListaSeFaltar(pedidaAgora: boolean): void {
     const { estado } = visao;
+    const aba = daAba();
     const falta =
-      estado.fase === 'ABERTA' &&
+      aba !== null &&
       estado.visao.tipo === 'LISTA' &&
       estado.lista === null &&
       estado.falha === null;
@@ -165,7 +226,7 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
     const pedido = pedidoDaLista;
     listaNoAr = chave;
     const aindaVale = nestaSessao();
-    void listarClientes({ busca: buscaAplicada, arquivados: incluirArquivados }, dependencias).then(
+    void listarClientes({ busca: buscaAplicada, arquivados: incluirArquivados }, aba).then(
       (resultado) => {
         // Resposta de um pedido que já foi trocado por outro não é a lista da tela.
         if (pedido !== pedidoDaLista) return;
@@ -195,12 +256,20 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
     // parar de oferecer o que o usuário não pode mais fazer. Reler RENOVA o cookie: não começa
     // com a saída pedida, e a saída espera por ela (corrida 1).
     if (!ehRecusaDePermissao(falha) || saindoAgora || renovando !== null) return;
-    renovando = abrirSessao(dependencias)
+    const { sessao } = visao.estado;
+    if (visao.estado.fase !== 'ABERTA' || sessao === null) return;
+    // Relê COM a marca da aba (ADR-0026): se a sessão do navegador for outra, a releitura não a
+    // adota nem a renova — a desta aba acabou. E a resposta só entra na sessão em que foi pedida.
+    const aindaVale = nestaSessao();
+    renovando = abrirSessao(dependencias, sessao.marca)
       .then((aberta) => {
+        if (!aindaVale()) return;
         if (aberta.situacao === 'ABERTA') {
           despachar({ tipo: 'SESSAO_ABERTA', sessao: aberta.sessao });
         }
-        if (aberta.situacao === 'ENCERRADA') despachar({ tipo: 'SESSAO_ENCERRADA' });
+        if (aberta.situacao === 'ENCERRADA' || aberta.situacao === 'TROCADA') {
+          despachar({ tipo: 'SESSAO_ENCERRADA' });
+        }
       })
       .finally(() => {
         renovando = null;
@@ -220,7 +289,8 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
   function iniciar(): void {
     if (abrindo || visao.estado.fase !== 'ABRINDO') return;
     abrindo = true;
-    void abrirSessao(dependencias)
+    // Aba que não tem sessão: aceita a que o navegador tiver, e guarda a marca dela.
+    void abrirSessao(dependencias, null)
       .then((aberta) => {
         if (aberta.situacao === 'ABERTA') {
           mudar({ agora: dependencias.agora() });
@@ -261,11 +331,14 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
         despachar({ tipo: 'SESSAO_ENCERRADA' });
         return;
       }
+      // ADR-0026: a sessão do navegador ainda é a desta aba? Antes dos retornos abaixo, para
+      // acontecer em TODO passo, haja ou não o que renovar.
+      conferir();
       // Corrida 1: com a saída pedida, ou com uma renovação no ar, nenhuma renovação começa.
       if (saindoAgora || renovando !== null) return;
       if (!precisaRenovar(estado.sessao, instante)) return;
       const aindaVale = nestaSessao();
-      renovando = renovarSessao(dependencias)
+      renovando = renovarSessao(dependencias, estado.sessao.marca)
         .then((renovada) => {
           if (!aindaVale()) return;
           if (renovada.situacao === 'RENOVADA') {
@@ -282,7 +355,8 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
 
     entrouDeNovo() {
       mudar({ reabrindo: true });
-      void abrirSessao(dependencias)
+      // Sessão nova nesta aba, com a marca dela. A anterior já tinha acabado.
+      void abrirSessao(dependencias, null)
         .then((aberta) => {
           if (aberta.situacao !== 'ABERTA') return;
           mudar({ agora: dependencias.agora() });
@@ -294,14 +368,22 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
     /**
      * Sair. Para de renovar, espera a renovação no ar, sai e confere. Só com a saída conferida o
      * estado é limpo e a página vai para a entrada; senão, a tela diz que NÃO saiu.
+     *
+     * A aba só sai da sessão que é a DELA (ADR-0026). Se a do navegador já é outra, a API recusa
+     * a saída, ninguém é deslogado, e a sessão desta aba acabou: a entrada aparece no lugar da
+     * tela. Sem rascunho à vista — quem tocou em Sair escolheu largar o que digitava (ADR-0025) —
+     * e sem ir para a página de entrada dizendo que saiu: neste navegador há uma sessão, de outro.
      */
     sair() {
       if (saindoAgora) return;
+      const { sessao } = visao.estado;
+      if (visao.estado.fase !== 'ABERTA' || sessao === null) return;
+      const { marca } = sessao;
       saindoAgora = true;
       mudar({ saindo: true });
       // `renovando` nunca rejeita: as funções de sessão devolvem situação, não lançam.
       void (renovando ?? Promise.resolve())
-        .then(() => sairEConferir(dependencias))
+        .then(() => sairEConferir(dependencias, marca))
         .then((resultado) => {
           if (resultado === 'SAIU') {
             despachar({ tipo: 'SAIU' });
@@ -311,6 +393,11 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
           }
           saindoAgora = false;
           mudar({ saindo: false });
+          if (resultado === 'TROCADA') {
+            // Leva tudo, como a saída, mas fica na página: a entrada aparece no lugar da tela.
+            despachar({ tipo: 'SAIU' });
+            return;
+          }
           despachar({ tipo: 'FALHOU', falha: { chave: 'erro.sair' } });
         });
     },
@@ -342,8 +429,10 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
     },
 
     abrirFicha(cliente) {
+      const aba = daAba();
+      if (aba === null) return;
       const aindaVale = nestaSessao();
-      void abrirCliente(cliente.id, dependencias).then((resultado) => {
+      void abrirCliente(cliente.id, aba).then((resultado) => {
         if (!aindaVale()) return;
         if (resultado.situacao === 'OK') {
           despachar({ tipo: 'FICHA_ABERTA', ficha: resultado.ficha });
@@ -374,8 +463,10 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
         despachar({ tipo: 'PARECIDOS_CHEGARAM', clientes: [], cortada: false });
         return;
       }
+      const aba = daAba();
+      if (aba === null) return;
       const aindaVale = nestaSessao();
-      void clientesParecidos({ nome, telefone }, dependencias).then((resultado) => {
+      void clientesParecidos({ nome, telefone }, aba).then((resultado) => {
         if (pedido !== pedidoDeParecidos || !aindaVale()) return;
         if (resultado.situacao === 'OK') {
           despachar({
@@ -394,23 +485,28 @@ export function criarControleDoPainel(dependencias: DependenciasDoControle): Con
       const { ocupada, visao: tela, rascunho } = visao.estado;
       if (ocupada) return;
       if (tela.tipo !== 'CADASTRO' && tela.tipo !== 'EDICAO') return;
+      // A gravação sai com a marca da sessão em que a aba abriu, e é a API que decide (ADR-0026).
+      const aba = daAba();
+      if (aba === null) return;
       const receber = receberFicha();
       despachar({ tipo: 'OCUPOU' });
       const gravacao =
         tela.tipo === 'CADASTRO'
-          ? criarCliente(rascunho, dependencias)
-          : editarCliente(tela.ficha.id, rascunho, dependencias);
+          ? criarCliente(rascunho, aba)
+          : editarCliente(tela.ficha.id, rascunho, aba);
       void gravacao.then(receber);
     },
 
     mudarArquivado(arquivar) {
       const { ocupada, visao: tela } = visao.estado;
       if (ocupada || tela.tipo !== 'FICHA') return;
+      const aba = daAba();
+      if (aba === null) return;
       const receber = receberFicha();
       despachar({ tipo: 'OCUPOU' });
       const gravacao = arquivar
-        ? arquivarCliente(tela.ficha.id, dependencias)
-        : desarquivarCliente(tela.ficha.id, dependencias);
+        ? arquivarCliente(tela.ficha.id, aba)
+        : desarquivarCliente(tela.ficha.id, aba);
       void gravacao.then(receber);
     },
 

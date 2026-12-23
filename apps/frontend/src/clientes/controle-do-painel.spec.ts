@@ -41,17 +41,26 @@ const json = (status: number, corpo: unknown): Response =>
   new Response(JSON.stringify(corpo), { status, headers: { 'content-type': 'application/json' } });
 const vazia = (status: number): Response => new Response(null, { status });
 
+/** A marca da sessão em que a aba dos ensaios abre, e a de quem entra depois (ADR-0026). */
+const MARCA_DA_ABA = 'A'.repeat(43);
+const MARCA_DE_QUEM_ENTROU = 'B'.repeat(43);
+const CABECALHO_DA_MARCA = 'x-oficina-sessao';
+
 const RENOVADA = (): Response => json(200, { expiraEmSegundos: 900 });
-const DE_DONO = (): Response =>
-  json(200, { idioma: 'pt-BR', papel: 'dono', terminaEmSegundos: 43_200 });
-const DE_MECANICO = (): Response =>
-  json(200, { idioma: 'pt-BR', papel: 'mecanico', terminaEmSegundos: 43_200 });
+const sessaoDe = (papel: 'dono' | 'mecanico', marca: string): Response =>
+  json(200, { idioma: 'pt-BR', papel, terminaEmSegundos: 43_200, marca });
+const DE_DONO = (): Response => sessaoDe('dono', MARCA_DA_ABA);
+const DE_MECANICO = (): Response => sessaoDe('mecanico', MARCA_DA_ABA);
+/** A sessão de quem entrou DEPOIS, em outra aba ou nesta: outra marca. */
+const DE_QUEM_ENTROU = (): Response => sessaoDe('mecanico', MARCA_DE_QUEM_ENTROU);
 const LISTA = (clientes: readonly Cliente[] = [cliente]): Response =>
   json(200, { clientes, cortada: false });
 
 interface NoAr {
   readonly url: string;
   readonly corpo: unknown;
+  /** A marca de sessão que o pedido levou no cabeçalho, ou null. */
+  readonly marca: string | null;
   respondido: boolean;
   responder(resposta: Response): Promise<void>;
   falhar(): Promise<void>;
@@ -74,6 +83,7 @@ function ensaio() {
         const pedido: NoAr = {
           url: String(url),
           corpo: typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined,
+          marca: new Headers(init?.headers).get(CABECALHO_DA_MARCA),
           respondido: false,
           async responder(resposta) {
             pedido.respondido = true;
@@ -121,38 +131,43 @@ async function aberta(sessao: () => Response = DE_DONO, lista: () => Response = 
   const e = ensaio();
   e.controle.iniciar();
   await assentar();
-  await e.noAr(RENOVAR).responder(RENOVADA());
   await e.noAr(SESSAO).responder(sessao());
+  await e.noAr(RENOVAR).responder(RENOVADA());
   await e.noAr(LISTAR).responder(lista());
   expect(e.estado().fase).toBe('ABERTA');
   expect(e.pendentes()).toEqual([]);
   return e;
 }
 
-/** Leva o relógio para dentro da janela de renovação e dá o passo: a renovação fica no ar. */
+/**
+ * Leva o relógio para dentro da janela de renovação e dá o passo: a renovação fica no ar. O passo
+ * também confere a sessão (ADR-0026); a conferência é respondida aqui — a sessão é a mesma.
+ */
 async function comRenovacaoNoAr(e: Awaited<ReturnType<typeof aberta>>): Promise<NoAr> {
   e.avancar(11 * MIN);
   e.controle.passo();
   await assentar();
+  await e.noAr(SESSAO).responder(DE_DONO());
   return e.noAr(RENOVAR);
 }
 
 describe('abrir a tela', () => {
-  test('renova, lê a sessão e pede a lista; a tela abre com o papel de quem entrou', async () => {
+  test('lê a sessão, renova e pede a lista; a tela abre com o papel de quem entrou', async () => {
     const e = await aberta(DE_MECANICO);
-    expect(e.pedidos.map((pedido) => pedido.url)).toEqual([RENOVAR, SESSAO, LISTAR]);
+    // Ler ANTES de renovar: renovar grava cookie, e a API só aceita com a marca (ADR-0026).
+    expect(e.pedidos.map((pedido) => pedido.url)).toEqual([SESSAO, RENOVAR, LISTAR]);
     expect(e.estado().sessao?.papel).toBe('mecanico');
     expect(e.estado().lista?.clientes).toEqual([cliente]);
     expect(e.controle.ler().agora).toBe(T0);
   });
 
-  test('sem sessão: vai para a entrada, e nada é pedido além da renovação', async () => {
+  test('sem sessão: vai para a entrada, e nada é pedido além da leitura', async () => {
     const e = ensaio();
     e.controle.iniciar();
     await assentar();
-    await e.noAr(RENOVAR).responder(vazia(401));
+    await e.noAr(SESSAO).responder(vazia(401));
     expect(e.idas).toEqual(['/entrar']);
-    expect(e.feitos(SESSAO)).toBe(0);
+    expect(e.feitos(RENOVAR)).toBe(0);
     expect(e.feitos(LISTAR)).toBe(0);
   });
 
@@ -161,19 +176,19 @@ describe('abrir a tela', () => {
     e.controle.iniciar();
     e.controle.iniciar();
     await assentar();
-    expect(e.feitos(RENOVAR)).toBe(1);
+    expect(e.feitos(SESSAO)).toBe(1);
   });
 
   test('indisponível, e tentar de novo', async () => {
     const e = ensaio();
     e.controle.iniciar();
     await assentar();
-    await e.noAr(RENOVAR).responder(vazia(502));
+    await e.noAr(SESSAO).responder(vazia(502));
     expect(e.estado().fase).toBe('INDISPONIVEL');
     e.controle.tentarAbrirDeNovo();
     await assentar();
-    await e.noAr(RENOVAR).responder(RENOVADA());
     await e.noAr(SESSAO).responder(DE_DONO());
+    await e.noAr(RENOVAR).responder(RENOVADA());
     expect(e.estado().fase).toBe('ABERTA');
   });
 
@@ -264,15 +279,16 @@ describe('CORRIDA 1 — a renovação não pode desfazer a saída', () => {
     e.controle.abrirFicha(cliente);
     await assentar();
     await e.noAr(ABRIR).responder(json(403, { codigo: 'SEG_SEM_PERMISSAO' }));
-    // A recusa por permissão fez a tela reler a sessão: há uma renovação no ar.
-    const releitura = e.noAr(RENOVAR);
+    // A recusa por permissão fez a tela reler a sessão: lê, e depois renova. Sair espera as duas.
+    const releitura = e.noAr(SESSAO);
 
     e.controle.sair();
     await assentar();
     expect(e.feitos(SAIR)).toBe(0);
 
-    await releitura.responder(RENOVADA());
-    await e.noAr(SESSAO).responder(DE_DONO());
+    await releitura.responder(DE_DONO());
+    expect(e.feitos(SAIR)).toBe(0);
+    await e.noAr(RENOVAR).responder(RENOVADA());
     expect(e.feitos(SAIR)).toBe(1);
   });
 
@@ -283,8 +299,10 @@ describe('CORRIDA 1 — a renovação não pode desfazer a saída', () => {
     e.controle.sair();
     await assentar();
     const renovacoesAntes = e.feitos(RENOVAR);
+    const leiturasAntes = e.feitos(SESSAO);
     await e.noAr(ABRIR).responder(json(403, { codigo: 'SEG_SEM_PERMISSAO' }));
     expect(e.feitos(RENOVAR)).toBe(renovacoesAntes);
+    expect(e.feitos(SESSAO)).toBe(leiturasAntes);
   });
 
   test('saiu e conferiu: só então o estado é limpo e a página vai para a entrada', async () => {
@@ -350,8 +368,8 @@ describe('CORRIDA 3 — resposta de uma sessão não entra na tela da seguinte',
     expect(e.estado().fase).toBe('ENCERRADA');
     e.controle.entrouDeNovo();
     await assentar();
+    await e.noAr(SESSAO).responder(DE_QUEM_ENTROU());
     await e.noAr(RENOVAR).responder(RENOVADA());
-    await e.noAr(SESSAO).responder(DE_MECANICO());
     // A lista pedida pela sessão NOVA é o último pedido de lista no ar.
     const listas = e.pedidos.filter((pedido) => pedido.url === LISTAR && !pedido.respondido);
     await listas.at(-1)!.responder(LISTA([daOutraOficina]));
@@ -453,9 +471,10 @@ describe('CORRIDA 3 — resposta de uma sessão não entra na tela da seguinte',
     expect(e.estado().fase).toBe('ENCERRADA');
     e.controle.entrouDeNovo();
     await assentar();
+    await e.noAr(SESSAO).responder(DE_QUEM_ENTROU());
     const novas = e.pedidos.filter((pedido) => pedido.url === RENOVAR && !pedido.respondido);
+    expect(novas).toHaveLength(2);
     await novas.at(-1)!.responder(RENOVADA());
-    await e.noAr(SESSAO).responder(DE_MECANICO());
     await e.noAr(LISTAR).responder(LISTA([daOutraOficina]));
     const prazoDaNova = e.estado().sessao?.expiraEm;
 
@@ -474,9 +493,10 @@ describe('CORRIDA 3 — resposta de uma sessão não entra na tela da seguinte',
     e.avancar(5 * MIN);
     e.controle.entrouDeNovo();
     await assentar();
+    await e.noAr(SESSAO).responder(DE_QUEM_ENTROU());
     const novas = e.pedidos.filter((pedido) => pedido.url === RENOVAR && !pedido.respondido);
+    expect(novas).toHaveLength(2);
     await novas.at(-1)!.responder(RENOVADA());
-    await e.noAr(SESSAO).responder(DE_MECANICO());
     const prazoDaNova = e.estado().sessao?.expiraEm;
     expect(prazoDaNova).toBe(T0 + 16 * MIN + 900_000);
 
@@ -496,11 +516,13 @@ describe('CORRIDA 3 — resposta de uma sessão não entra na tela da seguinte',
     await assentar();
     expect(e.estado().fase).toBe('ENCERRADA');
     const renovacoes = e.feitos(RENOVAR);
+    const leituras = e.feitos(SESSAO);
 
     // Recusa por permissão faria a tela reler a sessão — e reler RENOVA o cookie de quem estiver
     // no navegador, com a entrada na tela e ninguém tendo entrado.
     await atrasada.responder(json(403, { codigo: 'SEG_SEM_PERMISSAO' }));
     expect(e.feitos(RENOVAR)).toBe(renovacoes);
+    expect(e.feitos(SESSAO)).toBe(leituras);
     expect(e.estado().fase).toBe('ENCERRADA');
     expect(e.estado().falha).toBeNull();
   });
@@ -584,8 +606,8 @@ describe('o trabalho do balcão', () => {
     e.controle.entrouDeNovo();
     expect(e.controle.ler().reabrindo).toBe(true);
     await assentar();
+    await e.noAr(SESSAO).responder(DE_QUEM_ENTROU());
     await e.noAr(RENOVAR).responder(RENOVADA());
-    await e.noAr(SESSAO).responder(DE_MECANICO());
     expect(e.controle.ler().reabrindo).toBe(false);
     expect(e.estado().rascunho.nome).toBe('');
     expect(e.estado().visao).toEqual({ tipo: 'LISTA' });
@@ -627,5 +649,517 @@ describe('o trabalho do balcão', () => {
     await assentar();
     await e.noAr(PARECIDOS).responder(vazia(401));
     expect(e.estado().fase).toBe('ENCERRADA');
+  });
+});
+
+describe('A ABA ESQUECIDA (ADR-0026) — a sessão do navegador trocada por fora desta aba', () => {
+  type Ensaio = Awaited<ReturnType<typeof aberta>>;
+
+  /** A aba com um cadastro pela metade. */
+  async function comCadastroPelaMetade(): Promise<Ensaio> {
+    const e = await aberta();
+    e.controle.cadastrar();
+    e.controle.digitar('nome', 'Digitado na Oficina A');
+    e.controle.digitar('telefone', '090-1111-2222');
+    return e;
+  }
+
+  /** A entrada no lugar da tela, com o digitado guardado para aparecer como texto, e mais nada. */
+  const caiuComORascunho = (e: Ensaio): void => {
+    const estado = e.estado();
+    expect(estado.fase).toBe('ENCERRADA');
+    expect(estado.sessao).toBeNull();
+    expect(estado.lista).toBeNull();
+    expect(estado.ocupada).toBe(false);
+    expect(estado.visao).toEqual({ tipo: 'CADASTRO' });
+    expect(estado.rascunho).toEqual({
+      nome: 'Digitado na Oficina A',
+      telefone: '090-1111-2222',
+      observacao: '',
+    });
+    // Ficou na página: a entrada aparece no lugar da tela, não se vai para outra.
+    expect(e.idas).toEqual([]);
+    expect(e.controle.ler().saiu).toBe(false);
+  };
+
+  describe('todo pedido leva a marca da sessão em que a aba abriu', () => {
+    test('a renovação da abertura já vai com a marca que a leitura acabou de trazer', async () => {
+      const e = await aberta();
+      expect(e.pedidos.map((pedido) => [pedido.url, pedido.marca])).toEqual([
+        [SESSAO, null],
+        [RENOVAR, MARCA_DA_ABA],
+        [LISTAR, MARCA_DA_ABA],
+      ]);
+      expect(e.estado().sessao?.marca).toBe(MARCA_DA_ABA);
+    });
+
+    test('ficha, cadastro, edição, arquivar, desarquivar, aviso de duplicata, busca, renovação e sair: todos, sem exceção', async () => {
+      const e = await aberta();
+      e.controle.mudarBusca('yamada');
+      e.controle.procurar();
+      await assentar();
+      await e.noAr(LISTAR).responder(LISTA());
+      e.controle.abrirFicha(cliente);
+      await assentar();
+      await e.noAr(ABRIR).responder(json(200, ficha));
+      e.controle.mudarArquivado(true);
+      await assentar();
+      await e.noAr(ARQUIVAR).responder(json(200, { ...ficha, arquivado: true }));
+      e.controle.mudarArquivado(false);
+      await assentar();
+      await e.noAr('/api/clientes/desarquivar').responder(json(200, ficha));
+      e.controle.editar();
+      e.controle.digitar('telefone', '080-0000-1111');
+      e.controle.enviar();
+      await assentar();
+      await e.noAr(EDITAR).responder(json(200, ficha));
+      e.controle.voltar();
+      await assentar();
+      await e.noAr(LISTAR).responder(LISTA());
+      e.controle.cadastrar();
+      e.controle.digitar('nome', 'Yamada Jiro');
+      e.controle.sairDoCampo();
+      await assentar();
+      await e.noAr(PARECIDOS).responder(LISTA([]));
+      e.controle.enviar();
+      await assentar();
+      await e.noAr(CRIAR).responder(json(201, ficha));
+      await (await comRenovacaoNoAr(e)).responder(RENOVADA());
+      e.controle.sair();
+      await assentar();
+      expect(e.feitos(SAIR)).toBe(1);
+
+      const usados = new Set(e.pedidos.map((pedido) => pedido.url));
+      for (const url of [
+        LISTAR,
+        ABRIR,
+        ARQUIVAR,
+        '/api/clientes/desarquivar',
+        EDITAR,
+        PARECIDOS,
+        CRIAR,
+        RENOVAR,
+        SAIR,
+      ]) {
+        expect(usados, url).toContain(url);
+      }
+      // Só a leitura da sessão não leva marca: é por ela que a aba aprende a sua.
+      for (const pedido of e.pedidos) {
+        expect(pedido.marca, pedido.url).toBe(pedido.url === SESSAO ? null : MARCA_DA_ABA);
+      }
+    });
+
+    test('aba sem sessão não pede nada: nem gravação, nem ficha, nem aviso', async () => {
+      const e = await comCadastroPelaMetade();
+      e.controle.enviar();
+      await assentar();
+      await e.noAr(CRIAR).responder(vazia(401));
+      caiuComORascunho(e);
+      const antes = e.pedidos.length;
+      e.controle.enviar();
+      e.controle.sairDoCampo();
+      e.controle.abrirFicha(cliente);
+      e.controle.mudarArquivado(true);
+      e.controle.procurar();
+      e.controle.sair();
+      e.controle.passo();
+      await assentar();
+      expect(e.pedidos).toHaveLength(antes);
+    });
+  });
+
+  describe('a gravação recusada', () => {
+    test('a API recusa a gravação da aba esquecida: a entrada no lugar da tela, com o digitado guardado para copiar', async () => {
+      const e = await comCadastroPelaMetade();
+      // Por fora desta aba a sessão do navegador mudou. A aba não sabe: nada aqui a avisou.
+      e.controle.enviar();
+      await assentar();
+      const gravacao = e.noAr(CRIAR);
+      // Ela manda a marca DELA — é isso que deixa a API ver que o cookie já é de outro.
+      expect(gravacao.marca).toBe(MARCA_DA_ABA);
+      await gravacao.responder(json(401, { codigo: 'SEG_SESSAO_NAO_CONFERE', correlacao: 'c-1' }));
+      caiuComORascunho(e);
+    });
+
+    test('recusada, a aba não tenta de novo, não relê a sessão e não adota a de quem entrou', async () => {
+      const e = await comCadastroPelaMetade();
+      e.controle.enviar();
+      await assentar();
+      const antes = e.pedidos.length;
+      await e.noAr(CRIAR).responder(json(401, { codigo: 'SEG_SESSAO_NAO_CONFERE' }));
+      await assentar();
+      expect(e.pedidos).toHaveLength(antes);
+      expect(e.pendentes()).toEqual([]);
+      caiuComORascunho(e);
+    });
+
+    test('a edição e o arquivar da aba esquecida caem do mesmo jeito', async () => {
+      const e = await aberta();
+      e.controle.abrirFicha(cliente);
+      await assentar();
+      await e.noAr(ABRIR).responder(json(200, ficha));
+      e.controle.mudarArquivado(true);
+      await assentar();
+      expect(e.noAr(ARQUIVAR).marca).toBe(MARCA_DA_ABA);
+      await e.noAr(ARQUIVAR).responder(json(401, { codigo: 'SEG_SESSAO_NAO_CONFERE' }));
+      expect(e.estado().fase).toBe('ENCERRADA');
+      expect(e.estado().sessao).toBeNull();
+    });
+
+    test('quem entra por esta aba depois é sessão NOVA: formulário limpo, e os pedidos passam a levar a marca nova', async () => {
+      const e = await comCadastroPelaMetade();
+      e.controle.enviar();
+      await assentar();
+      await e.noAr(CRIAR).responder(json(401, { codigo: 'SEG_SESSAO_NAO_CONFERE' }));
+      e.controle.entrouDeNovo();
+      await assentar();
+      await e.noAr(SESSAO).responder(DE_QUEM_ENTROU());
+      const renovacao = e.noAr(RENOVAR);
+      expect(renovacao.marca).toBe(MARCA_DE_QUEM_ENTROU);
+      await renovacao.responder(RENOVADA());
+      // Decidido no ADR-0026: o rascunho da aba esquecida se perde. A tela não sabe quem entrou.
+      expect(e.estado().rascunho).toEqual({ nome: '', telefone: '', observacao: '' });
+      expect(e.estado().visao).toEqual({ tipo: 'LISTA' });
+      expect(e.noAr(LISTAR).marca).toBe(MARCA_DE_QUEM_ENTROU);
+      await e.noAr(LISTAR).responder(LISTA([daOutraOficina]));
+      e.controle.cadastrar();
+      e.controle.digitar('nome', 'Cliente da B');
+      e.controle.enviar();
+      await assentar();
+      expect(e.noAr(CRIAR).marca).toBe(MARCA_DE_QUEM_ENTROU);
+      expect(e.noAr(CRIAR).corpo).toEqual({ nome: 'Cliente da B', telefone: '', observacao: '' });
+    });
+  });
+
+  describe('a conferência: ao voltar o foco e a cada passo do relógio', () => {
+    test('TODO passo lê a sessão, longe ou perto de renovar — e não empilha leitura sobre leitura', async () => {
+      const e = await aberta();
+      const leituras = e.feitos(SESSAO);
+      e.controle.passo();
+      await assentar();
+      expect(e.feitos(SESSAO)).toBe(leituras + 1);
+      expect(e.feitos(RENOVAR)).toBe(1);
+      // Com uma no ar, os passos seguintes não pedem outra.
+      e.controle.passo();
+      e.controle.passo();
+      await assentar();
+      expect(e.feitos(SESSAO)).toBe(leituras + 1);
+      await e.noAr(SESSAO).responder(DE_DONO());
+      e.controle.passo();
+      await assentar();
+      expect(e.feitos(SESSAO)).toBe(leituras + 2);
+    });
+
+    test('a sessão do navegador é OUTRA: a aba para de mostrar lista, ficha e papel, sem ninguém tocar nela', async () => {
+      const e = await aberta();
+      e.controle.abrirFicha(cliente);
+      await assentar();
+      await e.noAr(ABRIR).responder(json(200, ficha));
+      expect(JSON.stringify(e.estado())).toContain('Yamada');
+
+      e.controle.passo();
+      await assentar();
+      await e.noAr(SESSAO).responder(DE_QUEM_ENTROU());
+      expect(e.estado().fase).toBe('ENCERRADA');
+      expect(e.estado().sessao).toBeNull();
+      expect(e.estado().lista).toBeNull();
+      expect(e.idas).toEqual([]);
+      // O papel de quem entrou não entrou na aba: nada da sessão dele foi adotado.
+      expect(e.pendentes()).toEqual([]);
+    });
+
+    test('com um cadastro pela metade, a conferência derruba a sessão e o digitado fica guardado para copiar', async () => {
+      const e = await comCadastroPelaMetade();
+      e.controle.passo();
+      await assentar();
+      await e.noAr(SESSAO).responder(DE_QUEM_ENTROU());
+      caiuComORascunho(e);
+    });
+
+    test('a mesma sessão: nada muda — nem a tela, nem o rascunho, nem o papel', async () => {
+      const e = await comCadastroPelaMetade();
+      const antes = e.estado();
+      e.controle.passo();
+      await assentar();
+      // A conferência não é releitura de papel: o que ela traz além da marca não entra na tela.
+      await e.noAr(SESSAO).responder(sessaoDe('mecanico', MARCA_DA_ABA));
+      expect(e.estado()).toBe(antes);
+    });
+
+    test('ninguém no navegador (saíram em outra aba): a aba também cai, com o digitado guardado', async () => {
+      const e = await comCadastroPelaMetade();
+      e.controle.passo();
+      await assentar();
+      await e.noAr(SESSAO).responder(vazia(401));
+      caiuComORascunho(e);
+    });
+
+    test('leitura que não respondeu, ou que veio torta, não derruba ninguém', async () => {
+      const e = await comCadastroPelaMetade();
+      for (const responder of [
+        (pedido: NoAr) => pedido.falhar(),
+        (pedido: NoAr) => pedido.responder(vazia(502)),
+        (pedido: NoAr) => pedido.responder(json(200, { idioma: 'pt-BR', papel: 'dono' })),
+      ]) {
+        e.controle.passo();
+        await assentar();
+        await responder(e.noAr(SESSAO));
+        expect(e.estado().fase).toBe('ABERTA');
+        expect(e.estado().rascunho.nome).toBe('Digitado na Oficina A');
+      }
+    });
+
+    test('a conferência acontece mesmo com uma renovação no ar, e a renovação velha não ressuscita a sessão', async () => {
+      const e = await aberta();
+      e.avancar(11 * MIN);
+      e.controle.passo();
+      await assentar();
+      const conferencia = e.noAr(SESSAO);
+      const renovacao = e.noAr(RENOVAR);
+      await conferencia.responder(DE_QUEM_ENTROU());
+      expect(e.estado().fase).toBe('ENCERRADA');
+      await renovacao.responder(RENOVADA());
+      expect(e.estado().fase).toBe('ENCERRADA');
+      expect(e.estado().sessao).toBeNull();
+    });
+
+    test('conferência pedida numa sessão e respondida na seguinte não derruba a de quem entrou por esta aba', async () => {
+      const e = await aberta();
+      e.controle.passo();
+      await assentar();
+      const atrasada = e.noAr(SESSAO);
+      // A sessão cai por outro pedido e alguém entra por esta aba, com a conferência ainda no ar.
+      e.controle.abrirFicha(cliente);
+      await assentar();
+      await e.noAr(ABRIR).responder(vazia(401));
+      e.controle.entrouDeNovo();
+      await assentar();
+      const leituras = e.pedidos.filter((pedido) => pedido.url === SESSAO && !pedido.respondido);
+      expect(leituras).toHaveLength(2);
+      await leituras.at(-1)!.responder(DE_QUEM_ENTROU());
+      await e.noAr(RENOVAR).responder(RENOVADA());
+      expect(e.estado().sessao?.marca).toBe(MARCA_DE_QUEM_ENTROU);
+
+      // A resposta velha diz que NÃO HÁ sessão — era verdade quando foi pedida, para a sessão
+      // de antes. Não é por ela que a sessão de quem entrou cai.
+      await atrasada.responder(vazia(401));
+      expect(e.estado().fase).toBe('ABERTA');
+      expect(e.estado().sessao?.marca).toBe(MARCA_DE_QUEM_ENTROU);
+    });
+
+    test('conferência velha que traz a marca de quem entrou também não derruba: para ela, "outra" era essa', async () => {
+      const e = await aberta();
+      e.controle.passo();
+      await assentar();
+      const atrasada = e.noAr(SESSAO);
+      e.controle.abrirFicha(cliente);
+      await assentar();
+      await e.noAr(ABRIR).responder(vazia(401));
+      e.controle.entrouDeNovo();
+      await assentar();
+      const leituras = e.pedidos.filter((pedido) => pedido.url === SESSAO && !pedido.respondido);
+      await leituras.at(-1)!.responder(DE_QUEM_ENTROU());
+      await e.noAr(RENOVAR).responder(RENOVADA());
+
+      // Comparada com a marca da sessão ANTIGA, a de quem entrou é "outra". A comparação não
+      // pode valer para a sessão nova.
+      await atrasada.responder(DE_QUEM_ENTROU());
+      expect(e.estado().fase).toBe('ABERTA');
+      expect(e.estado().sessao?.marca).toBe(MARCA_DE_QUEM_ENTROU);
+    });
+  });
+
+  describe('NENHUMA JANELA: quem decide a gravação é o pedido, nunca a conferência', () => {
+    test('a conferência acabou de dizer que a sessão é a mesma — e a API recusa a gravação: vale a recusa', async () => {
+      const e = await comCadastroPelaMetade();
+      e.controle.passo();
+      await assentar();
+      await e.noAr(SESSAO).responder(DE_DONO());
+      expect(e.estado().fase).toBe('ABERTA');
+      // Entre a conferência e o toque em Gravar, a sessão do navegador foi trocada.
+      e.controle.enviar();
+      await assentar();
+      const gravacao = e.noAr(CRIAR);
+      expect(gravacao.marca).toBe(MARCA_DA_ABA);
+      await gravacao.responder(json(401, { codigo: 'SEG_SESSAO_NAO_CONFERE' }));
+      caiuComORascunho(e);
+    });
+
+    test('a gravação NÃO espera a conferência: sai na hora, com a conferência ainda no ar, e nenhuma leitura é feita antes dela', async () => {
+      const e = await comCadastroPelaMetade();
+      e.controle.passo();
+      await assentar();
+      const conferencia = e.noAr(SESSAO);
+      const leituras = e.feitos(SESSAO);
+      e.controle.enviar();
+      await assentar();
+      // O pedido de gravar já está na rede, e não houve leitura nova "para conferir antes".
+      expect(e.feitos(CRIAR)).toBe(1);
+      expect(e.feitos(SESSAO)).toBe(leituras);
+      expect(e.noAr(CRIAR).marca).toBe(MARCA_DA_ABA);
+      // A API aceitou — o cookie daquele pedido era o da aba —, e a ficha abre.
+      await e.noAr(CRIAR).responder(json(201, ficha));
+      expect(e.estado().visao).toEqual({ tipo: 'FICHA', ficha });
+      await conferencia.responder(DE_DONO());
+      expect(e.estado().fase).toBe('ABERTA');
+    });
+
+    test('sem conferência nenhuma antes, a gravação sai do mesmo jeito: enviar faz UM pedido, o de gravar', async () => {
+      const e = await comCadastroPelaMetade();
+      const antes = e.pedidos.length;
+      e.controle.enviar();
+      await assentar();
+      expect(e.pedidos.slice(antes).map((pedido) => pedido.url)).toEqual([CRIAR]);
+    });
+
+    test('a conferência diz "trocada" com a gravação no ar: a aba cai, e a resposta da gravação, venha qual vier, não reabre nada', async () => {
+      for (const resposta of [
+        () => json(401, { codigo: 'SEG_SESSAO_NAO_CONFERE' }),
+        () => json(201, ficha),
+      ]) {
+        const e = await comCadastroPelaMetade();
+        e.controle.enviar();
+        await assentar();
+        e.controle.passo();
+        await assentar();
+        await e.noAr(SESSAO).responder(DE_QUEM_ENTROU());
+        caiuComORascunho(e);
+        await e.noAr(CRIAR).responder(resposta());
+        caiuComORascunho(e);
+      }
+    });
+  });
+
+  describe('reler a sessão nunca adota a de quem entrou depois', () => {
+    /** O dono da A, na aba esquecida, toca em arquivar; o cookie já é do mecânico da B. */
+    async function recusaPorPermissao(): Promise<Ensaio> {
+      const e = await comCadastroPelaMetade();
+      e.controle.sairDoCampo();
+      await assentar();
+      await e.noAr(PARECIDOS).responder(LISTA([]));
+      e.controle.enviar();
+      await assentar();
+      // Recusa por permissão faz a tela reler a sessão, para atualizar o papel.
+      await e.noAr(CRIAR).responder(json(403, { codigo: 'SEG_SEM_PERMISSAO' }));
+      return e;
+    }
+
+    test('a releitura de papel acha OUTRA sessão: a aba cai com o digitado guardado, e NÃO renova a sessão do outro', async () => {
+      const e = await recusaPorPermissao();
+      const renovacoes = e.feitos(RENOVAR);
+      await e.noAr(SESSAO).responder(DE_QUEM_ENTROU());
+      caiuComORascunho(e);
+      // Nenhuma renovação: a aba não mexe no cookie de quem entrou, nem com a marca dele.
+      expect(e.feitos(RENOVAR)).toBe(renovacoes);
+      expect(e.pedidos.filter((pedido) => pedido.marca === MARCA_DE_QUEM_ENTROU)).toEqual([]);
+    });
+
+    test('a releitura acha a MESMA sessão com outro papel: atualiza o papel e mantém a tela — o caso para que ela existe', async () => {
+      const e = await recusaPorPermissao();
+      await e.noAr(SESSAO).responder(sessaoDe('mecanico', MARCA_DA_ABA));
+      const renovacao = e.noAr(RENOVAR);
+      expect(renovacao.marca).toBe(MARCA_DA_ABA);
+      await renovacao.responder(RENOVADA());
+      expect(e.estado().fase).toBe('ABERTA');
+      expect(e.estado().sessao?.papel).toBe('mecanico');
+      expect(e.estado().sessao?.marca).toBe(MARCA_DA_ABA);
+      expect(e.estado().rascunho.nome).toBe('Digitado na Oficina A');
+    });
+
+    test('releitura pedida numa sessão e respondida na seguinte não entra', async () => {
+      const e = await recusaPorPermissao();
+      const atrasada = e.noAr(SESSAO);
+      // A sessão cai pelo relógio e alguém entra por esta aba.
+      e.avancar(16 * MIN);
+      e.controle.passo();
+      await assentar();
+      expect(e.estado().fase).toBe('ENCERRADA');
+      e.controle.entrouDeNovo();
+      await assentar();
+      const leituras = e.pedidos.filter((pedido) => pedido.url === SESSAO && !pedido.respondido);
+      await leituras.at(-1)!.responder(DE_QUEM_ENTROU());
+      const renovacoes = e.pedidos.filter((p) => p.url === RENOVAR && !p.respondido);
+      await renovacoes.at(-1)!.responder(RENOVADA());
+      expect(e.estado().sessao?.marca).toBe(MARCA_DE_QUEM_ENTROU);
+
+      // A releitura velha esperava a marca da sessão ANTIGA: para ela, a de quem entrou é
+      // "trocada". Não é por isso que a sessão nova cai.
+      await atrasada.responder(DE_QUEM_ENTROU());
+      await assentar();
+      expect(e.estado().fase).toBe('ABERTA');
+      expect(e.estado().sessao?.marca).toBe(MARCA_DE_QUEM_ENTROU);
+      expect(e.estado().sessao?.papel).toBe('mecanico');
+      // E a releitura velha não renovou nada: só a lista de quem entrou continua no ar.
+      expect(e.pendentes()).toEqual([LISTAR]);
+    });
+
+    test('releitura velha que ainda acha a sessão antiga, e a renova, também não entra na seguinte', async () => {
+      const e = await recusaPorPermissao();
+      const atrasada = e.noAr(SESSAO);
+      e.avancar(16 * MIN);
+      e.controle.passo();
+      await assentar();
+      e.controle.entrouDeNovo();
+      await assentar();
+      const leituras = e.pedidos.filter((pedido) => pedido.url === SESSAO && !pedido.respondido);
+      await leituras.at(-1)!.responder(DE_QUEM_ENTROU());
+      await e.noAr(RENOVAR).responder(RENOVADA());
+      await e.noAr(LISTAR).responder(LISTA([daOutraOficina]));
+      const daNova = e.estado();
+
+      await atrasada.responder(DE_DONO());
+      // A releitura velha segue até renovar, com a marca DELA — que a API recusaria. Mesmo que
+      // respondesse aceitando, a sessão que ela montou não é a desta tela.
+      const renovacaoVelha = e.noAr(RENOVAR);
+      expect(renovacaoVelha.marca).toBe(MARCA_DA_ABA);
+      await renovacaoVelha.responder(RENOVADA());
+      expect(e.estado()).toBe(daNova);
+    });
+  });
+
+  describe('sair, na aba esquecida', () => {
+    test('a API recusa a saída e a sessão do navegador é de outro: ninguém é deslogado, a aba fica sem nada na tela e NÃO vai para a página de entrada dizendo que saiu', async () => {
+      const e = await comCadastroPelaMetade();
+      e.controle.sair();
+      await assentar();
+      const saida = e.noAr(SAIR);
+      expect(saida.marca).toBe(MARCA_DA_ABA);
+      await saida.responder(json(401, { codigo: 'SEG_SESSAO_NAO_CONFERE' }));
+      await e.noAr(SESSAO).responder(DE_QUEM_ENTROU());
+
+      // Quem tocou em Sair escolheu largar o que digitava (ADR-0025): nada fica à vista.
+      expect(e.estado()).toEqual({ ...ESTADO_INICIAL, fase: 'ENCERRADA' });
+      expect(e.idas).toEqual([]);
+      expect(e.controle.ler().saiu).toBe(false);
+      expect(e.controle.ler().saindo).toBe(false);
+      expect(e.feitos(SAIR)).toBe(1);
+      expect(e.pendentes()).toEqual([]);
+    });
+
+    test('a conferência no ar quando se toca em Sair não põe o rascunho na tela no meio da saída', async () => {
+      const e = await comCadastroPelaMetade();
+      e.controle.passo();
+      await assentar();
+      const conferencia = e.noAr(SESSAO);
+      e.controle.sair();
+      await assentar();
+      await e.noAr(SAIR).responder(vazia(204));
+      // A conferência velha volta 401 — o cookie acabou de ser apagado pela saída.
+      await conferencia.responder(vazia(401));
+      expect(e.estado().fase).toBe('ABERTA');
+      await e.noAr(SESSAO).responder(vazia(401));
+      expect(e.estado()).toEqual({ ...ESTADO_INICIAL, fase: 'ENCERRADA' });
+      expect(e.idas).toEqual(['/entrar']);
+    });
+
+    test('com a saída pedida, o passo do relógio não começa conferência', async () => {
+      const e = await aberta();
+      e.controle.sair();
+      await assentar();
+      const leituras = e.feitos(SESSAO);
+      e.controle.passo();
+      await assentar();
+      expect(e.feitos(SESSAO)).toBe(leituras);
+    });
   });
 });

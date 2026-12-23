@@ -17,6 +17,8 @@ const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJlbXAiOiJ4In0.c2lnLV8';
 const COOKIE = `oficina_sessao=${TOKEN}`;
 const COOKIE_DA_API = `${COOKIE}; Max-Age=900; Path=/; HttpOnly; SameSite=Strict; Secure`;
 const ID = '0c000000-0000-4000-8000-00000000000c';
+/** Uma marca de sessão (ADR-0026): 43 letras de base64url. */
+const MARCA = 'M'.repeat(43);
 
 function rotasNoDisco(pasta: string): string[] {
   return readdirSync(pasta, { withFileTypes: true }).flatMap((item) => {
@@ -205,6 +207,48 @@ describe.each(rotas)('%s', (trilha, arquivo) => {
     const cabecalhos = new Headers(chamadas[0]!.init.headers);
     expect(cabecalhos.get('origin')).toBe(ORIGEM);
     expect(cabecalhos.get('cookie')).toBe(prova!.levaCookie ? COOKIE : null);
+  });
+
+  /**
+   * ADR-0026: a API recusa o pedido que grava sem a marca da sessão. Rota daqui que não a
+   * repassasse faria toda gravação por ela ser recusada. A prova é por rota, como a da origem —
+   * inclusive nas que só leem, para a rota que amanhã passar a gravar já nascer repassando.
+   */
+  test('a MARCA DA SESSÃO que a página mandou vai junto para a API, tal qual — e só na rota que leva o cookie', async () => {
+    await atender(pedido({ origin: ORIGEM, cookie: COOKIE, 'x-oficina-sessao': MARCA }));
+    expect(chamadas).toHaveLength(1);
+    const cabecalhos = new Headers(chamadas[0]!.init.headers);
+    // A entrada não tem sessão: não leva cookie nem marca de quem pediu.
+    expect(cabecalhos.get('x-oficina-sessao')).toBe(prova!.levaCookie ? MARCA : null);
+  });
+
+  test('sem marca no pedido, nenhuma é inventada: quem decide é a API, que nega por omissão', async () => {
+    await atender(pedido({ origin: ORIGEM, cookie: COOKIE }));
+    expect(chamadas).toHaveLength(1);
+    expect(new Headers(chamadas[0]!.init.headers).has('x-oficina-sessao')).toBe(false);
+  });
+
+  test.each([
+    ['vazia', ''],
+    ['curta', 'M'.repeat(42)],
+    ['longa', 'M'.repeat(44)],
+    ['com letra de fora', `${'M'.repeat(42)}=`],
+    ['duas, juntas por vírgula', `${'M'.repeat(43)}, ${'M'.repeat(43)}`],
+    ['com quebra de cabeçalho escapada', `${'M'.repeat(30)}%0d%0aCookie:x`],
+  ])(
+    'marca %s não segue para a API: só o que tem forma de marca atravessa',
+    async (_caso, valor) => {
+      await atender(pedido({ origin: ORIGEM, cookie: COOKIE, 'x-oficina-sessao': valor }));
+      expect(chamadas).toHaveLength(1);
+      expect(new Headers(chamadas[0]!.init.headers).has('x-oficina-sessao')).toBe(false);
+    },
+  );
+
+  test('a marca não substitui o cookie: com marca e sem cookie, a rota não chama a API', async () => {
+    if (!prova!.levaCookie) return;
+    const resposta = await atender(pedido({ origin: ORIGEM, 'x-oficina-sessao': MARCA }));
+    expect(resposta.status).toBe(401);
+    expect(chamadas).toEqual([]);
   });
 
   test('rota que leva o cookie não atende quem não tem um: 401 sem chamar a API', async () => {

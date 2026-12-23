@@ -10,9 +10,14 @@
  *
  * Papel que a tela não conhece é indisponibilidade, e não "mecânico por via das dúvidas" nem
  * "dono por via das dúvidas": a tela nunca adivinha um papel.
+ *
+ * A leitura traz também a MARCA da sessão (ADR-0026, `marca-da-sessao.ts`): a aba a guarda e a
+ * devolve em todo pedido. Leitura sem marca, ou com marca de outra forma, é indisponibilidade — a
+ * tela nunca abre uma sessão sem saber qual é.
  */
 import { renovarSessao } from '../entrada/renovar';
 import { idiomaDaApi, type Idioma } from '../i18n/idioma';
+import { ehMarcaDeSessao } from './marca-da-sessao';
 
 /** Mesma origem da página: quem leva o pedido até a API é o servidor do frontend. */
 export const CAMINHO_DA_LEITURA_DA_SESSAO = '/api/autenticacao/sessao';
@@ -29,6 +34,11 @@ export interface SessaoDaTela {
   readonly terminaEm: number;
   readonly idioma: Idioma;
   readonly papel: Papel;
+  /**
+   * A marca da sessão em que a aba abriu (ADR-0026). Vai em todo pedido. Enquanto a sessão está
+   * aberta na aba ela NUNCA é trocada: marca diferente é outra sessão, e a desta aba acabou.
+   */
+  readonly marca: string;
 }
 
 export type ResultadoDaLeitura =
@@ -37,6 +47,7 @@ export type ResultadoDaLeitura =
       readonly idioma: Idioma;
       readonly papel: Papel;
       readonly terminaEm: number;
+      readonly marca: string;
     }
   | { readonly situacao: 'ENCERRADA' }
   | { readonly situacao: 'INDISPONIVEL' };
@@ -44,6 +55,11 @@ export type ResultadoDaLeitura =
 export type ResultadoDaAbertura =
   | { readonly situacao: 'ABERTA'; readonly sessao: SessaoDaTela }
   | { readonly situacao: 'ENCERRADA' }
+  /**
+   * Há sessão no navegador, e NÃO é a da aba: alguém entrou por fora dela. Só acontece quando a
+   * aba diz que marca espera. Nada foi renovado: a aba não mexe na sessão de outro.
+   */
+  | { readonly situacao: 'TROCADA' }
   | { readonly situacao: 'INDISPONIVEL' };
 
 export interface DependenciasDaSessao {
@@ -74,9 +90,11 @@ export async function lerSessao({
     if (resposta.status !== 200) return INDISPONIVEL;
     const corpo: unknown = await resposta.json().catch(() => null);
     if (typeof corpo !== 'object' || corpo === null) return INDISPONIVEL;
-    const { idioma, papel, terminaEmSegundos } = corpo as Record<string, unknown>;
+    const { idioma, papel, terminaEmSegundos, marca } = corpo as Record<string, unknown>;
     const idiomaDoUsuario = idiomaDaApi(idioma);
     if (idiomaDoUsuario === null || !ehPapel(papel)) return INDISPONIVEL;
+    // Sem marca não há sessão que a tela possa abrir: ela não saberia de que sessão é.
+    if (!ehMarcaDeSessao(marca)) return INDISPONIVEL;
     if (typeof terminaEmSegundos !== 'number' || !Number.isSafeInteger(terminaEmSegundos)) {
       return INDISPONIVEL;
     }
@@ -87,6 +105,7 @@ export async function lerSessao({
       idioma: idiomaDoUsuario,
       papel,
       terminaEm: inicio + terminaEmSegundos * 1000,
+      marca,
     };
   } catch {
     // Sem rede. O motivo não vai para a tela.
@@ -95,16 +114,31 @@ export async function lerSessao({
 }
 
 /**
- * Abre a sessão numa aba que não sabe nada — recém-carregada, ou que acabou de entrar: renova, para
- * saber o prazo do token, e lê o resto. Ou devolve a sessão inteira, ou nenhuma.
+ * Abre a sessão: LÊ — o idioma, o papel, o fim e a marca — e depois renova, para saber o prazo do
+ * token. Ou devolve a sessão inteira, ou nenhuma.
+ *
+ * A ordem é esta desde o ADR-0026: renovar grava cookie, e a API só aceita quem diz de que sessão
+ * é. A aba que não sabe nada aprende a marca lendo, e renova com ela.
+ *
+ * `marcaEsperada` é obrigatória, e diz quem está abrindo:
+ * - `null`: aba que não tem sessão nenhuma — recém-carregada, ou que acabou de entrar. Aceita a
+ *   sessão que o navegador tiver.
+ * - a marca da aba: a aba JÁ TEM sessão e está relendo (o papel pode ter mudado). Se a sessão do
+ *   navegador for outra, devolve `TROCADA` SEM renovar: a aba não adota a sessão de quem entrou
+ *   depois, nem mexe nela. É este o caminho que, sem a conferência, deixaria o rascunho de uma
+ *   sessão a um toque de ser gravado na outra.
  */
 export async function abrirSessao(
   dependencias: DependenciasDaSessao,
+  marcaEsperada: string | null,
 ): Promise<ResultadoDaAbertura> {
-  const renovada = await renovarSessao(dependencias);
-  if (renovada.situacao !== 'RENOVADA') return renovada;
   const lida = await lerSessao(dependencias);
   if (lida.situacao !== 'LIDA') return lida;
+  if (marcaEsperada !== null && lida.marca !== marcaEsperada) return { situacao: 'TROCADA' };
+  // Renova com a marca que acabou de ler. Se o cookie mudar entre a leitura e a renovação, a API
+  // recusa a renovação (401), e a abertura devolve ENCERRADA: sessão de duas origens não se monta.
+  const renovada = await renovarSessao(dependencias, lida.marca);
+  if (renovada.situacao !== 'RENOVADA') return renovada;
   return {
     situacao: 'ABERTA',
     sessao: {
@@ -112,6 +146,7 @@ export async function abrirSessao(
       terminaEm: lida.terminaEm,
       idioma: lida.idioma,
       papel: lida.papel,
+      marca: lida.marca,
     },
   };
 }

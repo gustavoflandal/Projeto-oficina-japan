@@ -33,6 +33,21 @@
  * - Isto NÃO é freio de tentativas. Quem monta o pedido fora do navegador escreve o `Origin` que
  *   quiser, ou nenhum. A LACUNA-014 continua aberta.
  *
+ * A marca da sessão (ADR-0026). Em rota autenticada, pedido que GRAVA — todo método que não é
+ * `GET` nem `HEAD` — tem de trazer no cabeçalho a marca da sessão de que a página acha que é, e
+ * ela tem de ser a do cookie que veio junto. Sem cabeçalho, ou com marca de outra sessão: 401
+ * `SEG_SESSAO_NAO_CONFERE`, e o corpo da rota não roda. É o que impede a aba esquecida de gravar,
+ * com o cookie de quem entrou depois, o que foi digitado na sessão de antes — o furo é entre
+ * oficinas, e a RLS não o vê, porque o pedido chega com credencial válida.
+ * - A marca e o acesso saem de UMA leitura do mesmo cookie. Não há janela entre conferir e
+ *   gravar: a decisão é deste pedido, sobre o cookie deste pedido.
+ * - A marca só recusa. Não autoriza nada: é conferida DEPOIS de o token valer, e o papel é lido no
+ *   banco em seguida, como sempre. Não há caminho em que ela dispense cookie ou papel.
+ * - É 401 e não outro número de propósito: para a página é "a sessão desta aba acabou", e toda
+ *   tela já trata 401 mostrando a entrada sem perder o que foi digitado. Código próprio, para o
+ *   registro distinguir de cookie inválido.
+ * - Rota pública não tem sessão, logo não tem marca a conferir.
+ *
  * [DEBITO: revogação de token — sessão de endurecimento da entrada. A guarda consulta o banco, mas
  *  só o papel: token emitido segue valendo, e sendo renovável até o teto da sessão, para usuário
  *  que continua cadastrado, e oficina inadimplente não é bloqueada aqui. É a metade aberta da
@@ -50,7 +65,13 @@ import {
   papelSatisfaz,
   RequisicaoComAcesso,
 } from './declaracoes';
-import { Acesso, lerTokenDeAcesso } from './token';
+import {
+  CABECALHO_DA_MARCA_DE_SESSAO,
+  exigeMarcaDeSessao,
+  marcaConfere,
+  marcaDaSessao,
+} from './marca-de-sessao';
+import { Acesso, lerSessaoDoToken } from './token';
 
 /**
  * RG-016 [INVIOLÁVEL]: declaração de acesso por rota, papel lido do banco a cada pedido, consulta
@@ -58,6 +79,13 @@ import { Acesso, lerTokenDeAcesso } from './token';
  * é a que faz a leitura do papel rodar debaixo do contexto.
  */
 const REQUISITO = 'RG-016';
+
+/**
+ * [PREMISSA: a recusa pela marca da sessão cita RG-001. O DOC-00 não tem ID para o ADR-0026; o que
+ *  a marca protege é a atribuição do trabalho à oficina certa, que é o assunto da RG-001. Mesma
+ *  saída da LACUNA-015 para os erros da entrada. O ID só aparece no registro de execução]
+ */
+const REQUISITO_DA_MARCA = 'RG-001';
 
 /**
  * Uma linha sempre, com ou sem usuário: o contexto em que a consulta rodou e, debaixo da RLS, o
@@ -109,9 +137,25 @@ export class GuardaDeAcesso implements CanActivate {
     }
     if (declaracao.tipo === 'PUBLICA') return true;
 
-    const acesso = lerTokenDeAcesso(tokenDoPedido(requisicao), this.config.segredoDoToken);
-    if (acesso === null) {
+    // Uma leitura só: o acesso e o início da sessão saem do mesmo token (ADR-0026).
+    const sessao = lerSessaoDoToken(tokenDoPedido(requisicao), this.config.segredoDoToken);
+    if (sessao === null) {
       throw new ErroDeNegocio('SEG_NAO_AUTENTICADO', REQUISITO, {
+        status: HttpStatus.UNAUTHORIZED,
+      });
+    }
+    const { acesso } = sessao;
+
+    // ADR-0026. Negar por omissão: quem grava diz de que sessão é, e tem de ser a deste cookie.
+    // O valor recebido não vai para o erro nem para o registro.
+    if (
+      exigeMarcaDeSessao(requisicao.method) &&
+      !marcaConfere(
+        requisicao.headers[CABECALHO_DA_MARCA_DE_SESSAO],
+        marcaDaSessao(sessao, this.config.segredoDoToken),
+      )
+    ) {
+      throw new ErroDeNegocio('SEG_SESSAO_NAO_CONFERE', REQUISITO_DA_MARCA, {
         status: HttpStatus.UNAUTHORIZED,
       });
     }
