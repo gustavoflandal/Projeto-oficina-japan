@@ -27,7 +27,7 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 
 | LACUNA-021 | Como acrescentar chave estrangeira composta a tabela já povoada e com `FORCE ROW LEVEL SECURITY`. Medido na CAD-1: `ADD FOREIGN KEY` falha para o dono comum, e validar oficina por oficina dentro de contexto produz restrição **falsamente** dada por validada. O caminho que funciona desliga o `FORCE` das duas tabelas pelo tempo da validação. Atinge o `[DEBITO]` da `0002:145`, que a `0002` não pode mais editar | Pagar o débito da chave composta da auditoria, que depende da LACUNA-001 | Aberta |
 | LACUNA-022 | Nome de cliente viaja em `?busca=` na chamada do servidor do frontend para a API. Cadeia de registro de acesso costuma gravar a linha de consulta inteira, então o nome do cliente da oficina pode acabar em log que ninguém decidiu guardar. Medido na CAD-1 Task 7 | Decidir o registro de acesso, junto com a LACUNA-001 (APPI) | Aberta |
-| LACUNA-023 | Como o dono acha um veículo arquivado para desarquivar. Hoje o único caminho é tentar cadastrar a placa de novo e ler o identificador no erro `VEI_PLACA_DE_ARQUIVADO`. Apurado na CAD-1B Task 8 | Telas de veículo (Task 9), ou a primeira vez que uma oficina arquivar por engano | Aberta |
+| ~~LACUNA-023~~ **Fechada pelo ADR-0028** em 23/12/2026 | Como o dono achava um veículo arquivado para desarquivar. Hoje o único caminho é tentar cadastrar a placa de novo e ler o identificador no erro `VEI_PLACA_DE_ARQUIVADO`. Apurado na CAD-1B Task 8 | Telas de veículo (Task 9) | **Fechada** |
 | LACUNA-020 | Política de conteúdo (`Content-Security-Policy` para script) no frontend. Hoje a página só é proibida de ser embutida. Era um item do detalhe da LACUNA-018 e **não foi decidido** quando ela fechou: separado em 22/12/2026 para não ficar dado por resolvido | Defesa em profundidade contra script injetado. Não bloqueia a construção; importa antes de dado real, porque o cookie `HttpOnly` protege o token e não protege o que um script faça em nome da sessão aberta | Aberta |
 | LACUNA-019 | Se o telefone basta como contato do cliente da oficina, ou se o aviso de shaken vai precisar de outro canal gravado no cadastro (LINE, email) | Cadastro de cliente completo e aviso de shaken (DOC-06) | Aberta |
 
@@ -166,7 +166,7 @@ projeto decide junto com a APPI, não antes.
 Apurado em 22/12/2026, na Task 7 da CAD-1.
 
 
-## LACUNA-023 — achar veículo arquivado para desarquivar
+## ~~LACUNA-023~~ — achar veículo arquivado para desarquivar · **FECHADA pelo ADR-0028**
 
 Arquivar veículo existe e funciona. **Desarquivar também** — o que não existe é o caminho até ele.
 
@@ -197,3 +197,9 @@ interface**, o que contraria a própria razão de existir do arquivar — a RN-0
 existe e que por isso o dono precisa achar quem desarquivar.
 
 Apurado em 23/12/2026, nas Tasks 8 e 9 da CAD-1B.
+
+**Fechada em 23/12/2026 pelo ADR-0028:** a lista de veículos ganhou o filtro de arquivados, só para
+o dono, simétrico ao que a lista de clientes já tinha. Ele liga "incluir arquivados", acha o veículo
+marcado em texto e desarquiva dali; a placa volta a servir. O mecânico não recebe arquivado, nem
+pedindo. **Confirmação ao arquivar não entrou** — o dono preferiu o filtro sozinho, e a confirmação
+fica como candidata se o uso real mostrar arquivamento por engano.

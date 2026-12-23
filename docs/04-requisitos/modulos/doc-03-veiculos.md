@@ -121,7 +121,7 @@ dia; deixar passar uma placa torta custa um aviso que não apareceu.
 | RN-03-007 | O vencimento do shaken é data em JST, sob a RG-004. | `[INVIOLÁVEL]` |
 | RN-03-008 | Vencido é o vencimento **anterior** à data de hoje em JST. O que vence hoje não está vencido. Vencimento no passado é aceito no cadastro: o carro chega na oficina justamente com o shaken vencendo ou vencido. | comum |
 | RN-03-009 | Quilometragem menor que a última gravada é aceita com aviso em texto, porque pode ser odômetro trocado ou erro de digitação. | comum |
-| RN-03-010 | **Apagar veículo não existe na v1, para nenhum papel.** Remover da operação é arquivar, e o arquivado sai da busca e continua ligado ao histórico. `[LACUNA-001]` | `[INVIOLÁVEL]` |
+| RN-03-010 | **Apagar veículo não existe na v1, para nenhum papel.** Remover da operação é arquivar, e o arquivado sai da busca e continua ligado ao histórico. **O dono acha o arquivado ligando "incluir arquivados" na lista, e desarquiva dali (ADR-0028)**; o mecânico não o recebe, nem pedindo. `[LACUNA-001]` | `[INVIOLÁVEL]` |
 | RN-03-011 | Só o dono arquiva e desarquiva veículo (ADR-0020). | `[INVIOLÁVEL]` |
 | RN-03-012 | Mecânico cadastra e edita veículo, inclusive trocar o cliente. | comum |
 | RN-03-013 | Trocar o cliente do veículo não move o histórico: ele fica no veículo (ADR-0004). | `[INVIOLÁVEL]` |
@@ -243,7 +243,7 @@ Cenário: consulta sem contexto de oficina falha
 
 | Tela | Mostra | O usuário faz | Não aparece |
 | --- | --- | --- | --- |
-| Lista de veículos | Placa, modelo, cliente e a data do vencimento do shaken, com "vencido" em texto quando for o caso | Procura por placa, modelo ou cliente; abre a ficha; cadastra | Identificador interno (RG-010), veículo arquivado, janela de 90/60/30 dias (é DOC-06) |
+| Lista de veículos | Placa, modelo, cliente e a data do vencimento do shaken, com "vencido" em texto quando for o caso. **O dono pode ligar "incluir arquivados"**, e eles vêm marcados em texto (ADR-0028) | Procura por placa, modelo ou cliente; abre a ficha; cadastra; **o dono inclui arquivados e desarquiva dali** | Identificador interno (RG-010), **veículo arquivado para o mecânico, nem pedindo**, janela de 90/60/30 dias (é DOC-06) |
 | Ficha do veículo | Dados, cliente atual e o histórico de ordens de serviço | Edita, troca o dono, arquiva (só dono) | Valor de serviço enquanto a OS-1A não existir. Botão de apagar, que não existe (RN-03-010) |
 | Cadastro e edição | Placa, cliente, modelo, ano, quilometragem, vencimento, observação | Preenche e grava | Chassi, cor, combustível, 車検証 |
 
