@@ -1,0 +1,70 @@
+# ADR-0026 — A marca da sessão viaja no pedido, e a API recusa o que não bate
+
+Estado: **Proposta** · 22/12/2026 · Aguarda o dono do projeto
+
+## Contexto
+
+A revisão da CAD-1 achou um furo **entre oficinas** (I-1). O caso é comum no balcão:
+
+1. O dono abre duas abas e começa a cadastrar um cliente numa delas.
+2. Noutra aba, ele sai — ou a sessão dele cai e o mecânico entra.
+3. A aba esquecida **não sabe de nada**: ela não lê o cookie, que é `HttpOnly` por desenho
+   (ADR-0021).
+4. Ao tocar em Gravar, o navegador manda o cookie **novo**. O rascunho digitado na oficina A é
+   gravado na oficina **B**.
+
+A RLS não falha em momento nenhum: o pedido chega com credencial válida da oficina B e é gravado na
+oficina B, corretamente. O isolamento do banco não é o que falha — **é a tela que atribui o trabalho
+à sessão errada.**
+
+A peça que a CAD-1 já tinha não fecha isto. A geração da sessão muda quando a aba **vê** a própria
+sessão cair; na aba esquecida nada cai. Só quem enxerga o cookie sabe que a sessão do navegador
+deixou de ser a da aba, e quem enxerga o cookie é um servidor.
+
+## Decisão proposta
+
+**O pedido diz de que sessão a aba acha que é, e a API recusa quando não bate com o cookie.**
+
+A marca é **derivada do token** — usuário, oficina e início da sessão —, devolvida junto com a
+leitura da sessão, e reenviada pela página em cabeçalho a cada pedido que grava. Quando a marca do
+cabeçalho não corresponde à do cookie que veio junto, a API recusa.
+
+Derivada, não guardada: não há tabela nova, nada para invalidar, nada que expire sozinho.
+
+A marca **não é credencial** e não autoriza nada. Quem autoriza continua sendo o cookie, e o papel
+continua saindo do banco a cada pedido (RG-016 `[INVIOLÁVEL]`).
+
+A aba recusada cai no caminho já decidido na CAD-1: a entrada no lugar da tela, com o que foi
+digitado **à vista como texto**, para copiar. Para a aba esquecida parar de mostrar lista, ficha e
+papel **antes** de alguém tocar nela, ela confere a marca ao voltar o foco e a cada passo do relógio.
+
+## Alternativas consideradas
+
+- **Marca emitida pelo servidor do frontend** (um segundo cookie sorteado por ele, conferido por ele).
+  Não mexeria na API. Recusada por **onde a regra moraria**: o ADR-0021 fez do servidor do frontend
+  só repasse, de propósito, e isto o tornaria emissor de cookie. Pior: a conferência ficaria num
+  lugar que qualquer caminho direto à API contorna.
+- **Só aviso entre abas**, com canal entre abas e releitura ao voltar o foco. Sem contrato novo, e
+  **não cumpre**: aviso entre abas é melhor esforço, e conferir antes de gravar deixa janela entre a
+  conferência e a gravação. Para um item inviolável, janela é janela — o projeto proíbe `IS NULL OR`
+  e manda negar por omissão. Entra **por cima** desta decisão, como rapidez, nunca como garantia.
+- **Não fechar, e avisar na tela** que abas antigas podem gravar na oficina errada. Recusada: o
+  aviso transfere ao balcão um cuidado que o sistema pode ter.
+
+## Consequências
+
+- Todo pedido que grava passa a carregar um cabeçalho. Pedido sem ele, ou com marca velha, é
+  recusado — **negar por omissão**, como manda o projeto.
+- **A mesma pessoa, saindo e entrando de novo em outra aba, perde o rascunho da aba esquecida.** É
+  sessão nova, e a tela não sabe quem entrou. Troca deliberada, igual à já tomada na CAD-1: perde-se
+  comodidade para fechar o caminho entre oficinas.
+- Mais um contrato na API enquanto o **ADR-0024** ainda é Proposta. É o custo desta escolha, e está
+  declarado.
+
+## Para o dono do projeto afirmar
+
+Este ADR, o **0024** e o **0025** são a mesma conversa — a sessão — e valem ser vistos juntos:
+
+1. **0024:** a rota que lê a sessão existe, e o campo `idioma` fica ou sai.
+2. **0025:** sair limpa o cookie deste navegador e não invalida token já copiado.
+3. **0026 (este):** a marca da sessão viaja no pedido, e a API recusa o que não bate.
