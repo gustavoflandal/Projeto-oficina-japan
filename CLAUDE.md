@@ -25,9 +25,9 @@ guarda lendo o papel no banco, sessão em cookie com saída, migrações `0003`�
 de cliente. Relatório em `docs/relatorios/SESSAO-CAD-1A-relatorio.md`. **A CAD-1B** — backend e telas
 de veículo, as tarefas 8 e 9 — continua na mesma branch.
 
-**Três ADRs esperam o dono do projeto: 0024, 0025 e 0026**, todos sobre a sessão. O ADR-0026 importa
-mais que os outros: o furo entre oficinas da revisão (aba esquecida gravando na oficina de quem
-entrou) **está fechado pelo código dele**. Se ele for recusado, o achado reabre.
+Os **ADR-0024, 0025 e 0026**, sobre a sessão, foram **afirmados pelo dono em 23/12/2026**. Com isso o
+furo entre oficinas da revisão da CAD-1A (aba esquecida gravando na oficina de quem entrou) está
+fechado por decisão aceita, e não por código de decisão pendente.
 
 ## Stack congelada (ADR-0015)
 

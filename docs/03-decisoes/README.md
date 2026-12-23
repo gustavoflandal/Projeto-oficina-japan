@@ -30,9 +30,9 @@ vale. ADR não se apaga: substitui-se.
 | 0021 | Sessão em cookie HttpOnly emitido pela API | Aceita (leitura a confirmar) |
 | 0022 | O japonês sai do cadastro e da interface; o que é do país fica | Aceita |
 | 0023 | O balcão primeiro, o celular responsivo | Aceita |
-| 0024 | Rota de leitura da sessão atual | **Proposta** |
-| 0025 | Sair da sessão: o que faz e o que não faz | **Proposta** |
-| 0026 | A marca da sessão viaja no pedido | **Proposta** |
+| 0024 | Rota de leitura da sessão atual | Aceita |
+| 0025 | Sair da sessão: o que faz e o que não faz | Aceita |
+| 0026 | A marca da sessão viaja no pedido | Aceita |
 
 ## Leitura a confirmar
 

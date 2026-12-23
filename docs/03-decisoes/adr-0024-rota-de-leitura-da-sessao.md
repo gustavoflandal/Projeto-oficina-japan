@@ -1,6 +1,6 @@
 # ADR-0024 — Rota de leitura da sessão atual
 
-Estado: **Proposta** · 22/12/2026 · Aguarda o dono do projeto
+Estado: **Aceita** · 22/12/2026 · Afirmada pelo dono do projeto em 23/12/2026
 
 ## Contexto
 
@@ -42,7 +42,14 @@ recusar. A autorização continua rota a rota, no servidor.
   seria decidir pela volta do bilíngue. **É a parte deste ADR que mais merece o olhar do dono.**
 - Mais uma chamada a cada carga de tela. É barata e não toca o banco além do papel.
 
-## Para o dono do projeto afirmar
+## Afirmada em 23/12/2026
+
+O dono do projeto afirmou a rota e decidiu a pergunta do campo `idioma`: **ele fica no contrato**, e
+com ele fica a linha do frontend que lê `ja` como português. Os dois saem juntos no dia em que o
+japonês for descartado de vez — nunca um sozinho, porque tirar a linha tranca para fora quem tem `ja`
+gravado.
+
+## O que foi perguntado
 
 1. A rota existe e as telas dependem dela. Afirmar isto fecha a dívida.
 2. O campo `idioma` fica no contrato, ou sai junto com a interface em japonês?

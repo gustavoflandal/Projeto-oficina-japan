@@ -1,6 +1,6 @@
 # ADR-0025 — Sair da sessão: o que a saída faz e o que ela não faz
 
-Estado: **Proposta** · 22/12/2026 · Aguarda o dono do projeto
+Estado: **Aceita** · 22/12/2026 · Afirmada pelo dono do projeto em 23/12/2026
 
 ## Contexto
 
@@ -72,7 +72,14 @@ quando houver o que pôr nele.
   A revisão apontou (I-1) e a correção está em curso. **Este ADR não abençoa o comportamento
   antigo.**
 
-## Para o dono do projeto afirmar
+## Afirmada em 23/12/2026
+
+O dono do projeto afirmou a saída como está e **aceitou o limite por ora**: sair resolve a ameaça do
+balcão — o próximo na mesma máquina fica sem token nenhum — e não invalida token já copiado. O
+registro de sessão no servidor **não entra agora**; quando entrar, vira sessão própria no plano, e a
+revogação continua na LACUNA-017, estreitada.
+
+## O que foi perguntado
 
 1. A saída existe e funciona assim.
 2. O limite da tabela acima é aceitável por ora, ou o registro de sessão no servidor entra no plano?
