@@ -46,3 +46,20 @@ recusar. A autorização continua rota a rota, no servidor.
 
 1. A rota existe e as telas dependem dela. Afirmar isto fecha a dívida.
 2. O campo `idioma` fica no contrato, ou sai junto com a interface em japonês?
+
+### Medido na CAD-1, e muda o custo da pergunta 2
+
+Tirar o japonês da lista de idiomas do frontend **tranca para fora** quem tem `ja` gravado: a
+restrição do banco ainda aceita `ja`, a API devolve o que está gravado, e a tela trata idioma
+desconhecido como resposta malformada. O usuário veria "Não foi possível entrar agora", sem causa
+visível, para sempre.
+
+Por isso o frontend guarda hoje **uma linha** que lê `ja` como português, com o motivo escrito.
+
+Isso amarra as duas coisas: **o campo `idioma` e essa linha saem juntos ou não saem.** Tirar o campo
+sozinho deixa a linha órfã; tirar a linha sozinha tranca gente do lado de fora.
+
+Há um terceiro efeito que nenhuma das duas resolve: **quem tem `ja` gravado lê português sem
+aviso**, e o dado no banco diz outra coisa. Isso já era assim antes do ADR-0022; agora é definitivo.
+Corrigir o dado apagaria justamente quem queria japonês, que é o que o ADR-0022 §47 quis preservar
+para o dia da volta. Fica declarado, não corrigido.
