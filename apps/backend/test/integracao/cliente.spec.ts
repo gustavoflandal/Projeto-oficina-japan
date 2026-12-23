@@ -187,8 +187,9 @@ async function veiculoSemeado(
 ): Promise<string> {
   const placa = `T${randomBytes(5).toString('hex').toUpperCase()}`;
   const { rows } = await admin.query<{ id: string }>(
-    `insert into oficina.veiculo (empresa_id, cliente_id, placa, placa_normalizada, modelo, arquivado)
-     values ($1, $2, $3, $3, 'Toyota Corolla', $4) returning id`,
+    `insert into oficina.veiculo
+       (empresa_id, cliente_id, placa, placa_normalizada, modelo, modelo_normalizado, arquivado)
+     values ($1, $2, $3, $3, 'Toyota Corolla', 'TOYOTACOROLLA', $4) returning id`,
     [empresaId, clienteId, placa, opcoes.arquivado ?? false],
   );
   return rows[0]!.id;

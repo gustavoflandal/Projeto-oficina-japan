@@ -148,7 +148,8 @@ export class ClienteRepositorio {
   /**
    * A linha como está gravada, travada até o fim da transação: quem altera lê, compara e grava sem
    * que outra alteração entre no meio. `no key update`: não segura quem só referencia o cliente
-   * por chave estrangeira — cadastrar veículo dele não espera.
+   * por chave estrangeira. O cadastro de veículo, que também precisa do estado de arquivado,
+   * trava por `travarParaVinculo`.
    */
   async travar(conexao: Conexao, empresaId: string, id: string): Promise<ClienteGravado | null> {
     const { rows } = await conexao.query<ClienteGravado>(
@@ -156,6 +157,25 @@ export class ClienteRepositorio {
          from oficina.cliente c
         where c.empresa_id = $1 and c.id = $2
           for no key update`,
+      [empresaId, id],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * O estado do cliente a que um veículo vai ser ligado, ou null se não há cliente com esse
+   * identificador nesta oficina. `for share`: um arquivamento em andamento é esperado, e a
+   * resposta é a de depois dele; dois vínculos ao mesmo cliente não se esperam.
+   */
+  async travarParaVinculo(
+    conexao: Conexao,
+    empresaId: string,
+    id: string,
+  ): Promise<{ readonly arquivado: boolean } | null> {
+    const { rows } = await conexao.query<{ arquivado: boolean }>(
+      `select c.arquivado from oficina.cliente c
+        where c.empresa_id = $1 and c.id = $2
+          for share`,
       [empresaId, id],
     );
     return rows[0] ?? null;

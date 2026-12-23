@@ -73,8 +73,8 @@ function cliente(
 }
 
 const INSERIR_VEICULO = `insert into oficina.veiculo
-    (id, empresa_id, cliente_id, placa, placa_normalizada, modelo)
-  values ($1, $2, $3, $4, $5, $6)`;
+    (id, empresa_id, cliente_id, placa, placa_normalizada, modelo, modelo_normalizado)
+  values ($1, $2, $3, $4, $5, $6, $7)`;
 function veiculo(
   id: string,
   empresaId: string,
@@ -83,7 +83,7 @@ function veiculo(
 ): [string, unknown[]] {
   return [
     INSERIR_VEICULO,
-    [id, empresaId, clienteId, placa, normalizarPlaca(placa), 'Toyota Corolla'],
+    [id, empresaId, clienteId, placa, normalizarPlaca(placa), 'Toyota Corolla', 'TOYOTACOROLLA'],
   ];
 }
 
@@ -1296,6 +1296,8 @@ describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
       placa: 'text NO',
       placa_normalizada: 'text NO',
       modelo: 'text NO',
+      // Migração 0007: a busca por modelo (DOC-03 §6).
+      modelo_normalizado: 'text NO',
       ano: 'integer YES',
       quilometragem: 'integer YES',
       vencimento_shaken: 'date YES',
@@ -1401,6 +1403,7 @@ describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
     expect(rows).toEqual([
       { coluna: 'cliente.nome_normalizado', ordenacao: 'C' },
       { coluna: 'cliente.telefone_normalizado', ordenacao: 'C' },
+      { coluna: 'veiculo.modelo_normalizado', ordenacao: 'C' },
       { coluna: 'veiculo.placa_normalizada', ordenacao: 'C' },
     ]);
   });

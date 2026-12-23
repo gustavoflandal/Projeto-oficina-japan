@@ -560,12 +560,16 @@ describe('Negar por omissão: pedido que grava sem a marca certa não é atendid
     );
     expect(protegidas.map(({ metodo, trilha }) => `${metodo} ${trilha}`).sort()).toEqual([
       'patch /clientes/:id',
+      'patch /veiculos/:id',
       'post /autenticacao/renovar',
       'post /autenticacao/sair',
       'post /clientes',
       'post /clientes/:id/arquivar',
       'post /clientes/:id/desarquivar',
       'post /clientes/parecidos',
+      'post /veiculos',
+      'post /veiculos/:id/arquivar',
+      'post /veiculos/:id/desarquivar',
     ]);
 
     const antes = await retrato();

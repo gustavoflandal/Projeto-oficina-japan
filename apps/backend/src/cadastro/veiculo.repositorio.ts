@@ -1,0 +1,235 @@
+/**
+ * Consultas do cadastro de veículo (DOC-03). Só SQL: quem valida e normaliza é o serviço. O mesmo
+ * desenho de cliente.repositorio.ts.
+ *
+ * RN-03-001 e proibição 13 do DOC-00 §7 [INVIOLÁVEL]: toda consulta vai como TEXTO, sem nome de
+ * instrução preparada, pela conexão da unidade de trabalho. Sem contexto de oficina a consulta
+ * falha. A oficina vai também como parâmetro, para servir aos índices.
+ *
+ * RN-03-003 [INVIOLÁVEL]: não há conferência de "essa placa já existe?" antes de gravar, de
+ * propósito. Quem recusa a repetida é o índice único sobre `placa_normalizada`, que vale também
+ * para duas gravações ao mesmo tempo. `donoDaPlaca` só serve para DESCREVER a recusa depois dela.
+ *
+ * RN-03-010 [INVIOLÁVEL]: não há instrução de remover linha, e o papel do banco não tem o
+ * privilégio. A única consulta que devolve vários veículos, `listar`, filtra `not v.arquivado`.
+ */
+import { Injectable } from '@nestjs/common';
+import type { Conexao } from './cliente.repositorio';
+
+/** O índice que garante a RN-03-003 (migração 0004). */
+export const INDICE_DA_PLACA = 'veiculo_placa_unica_por_oficina';
+
+export interface ClienteDoVeiculo {
+  readonly id: string;
+  readonly nome: string;
+  /** Com este campo a tela escreve "arquivado", em texto (RG-011, RN-02-014). */
+  readonly arquivado: boolean;
+}
+
+/** O que a lista mostra (DOC-03 §6), e o identificador para abrir a ficha. */
+export interface VeiculoDaLista {
+  readonly id: string;
+  /** Como foi digitada (RN-03-004). */
+  readonly placa: string;
+  readonly modelo: string;
+  readonly cliente: ClienteDoVeiculo;
+  /** `AAAA-MM-DD` (RG-004), ou nulo. */
+  readonly vencimentoShaken: string | null;
+  /** RN-03-008: anterior a hoje em JST. */
+  readonly vencido: boolean;
+}
+
+export interface FichaDoVeiculo extends VeiculoDaLista {
+  readonly ano: number | null;
+  readonly quilometragem: number | null;
+  readonly observacao: string | null;
+  readonly arquivado: boolean;
+}
+
+/** Os campos que o usuário preenche, com as formas normalizadas. */
+export interface DadosDoVeiculo {
+  readonly clienteId: string;
+  readonly placa: string;
+  readonly placaNormalizada: string;
+  readonly modelo: string;
+  readonly modeloNormalizado: string;
+  readonly ano: number | null;
+  readonly quilometragem: number | null;
+  readonly vencimentoShaken: string | null;
+  readonly observacao: string | null;
+}
+
+/** Como a linha está gravada, para a edição comparar. */
+export interface VeiculoGravado {
+  readonly clienteId: string;
+  readonly placa: string;
+  readonly modelo: string;
+  readonly ano: number | null;
+  readonly quilometragem: number | null;
+  readonly vencimentoShaken: string | null;
+  readonly observacao: string | null;
+  readonly arquivado: boolean;
+}
+
+/** Termos JÁ normalizados. Ausente: não filtra por aquela forma. Vazio é recusado. */
+export interface FiltroDeVeiculo {
+  /** `normalizarPlaca`: na placa hiragana e katakana são diferentes. */
+  readonly placa?: string;
+  /** `normalizarTexto`: procurada no modelo e no nome do cliente. */
+  readonly texto?: string;
+}
+
+/** A data vai como texto para não virar `Date`, que carrega hora e fuso. */
+const VENCIMENTO = `to_char(v.vencimento_shaken, 'YYYY-MM-DD')`;
+
+/** `hoje` é o número do parâmetro com a data de hoje em JST. */
+const daLista = (hoje: number): string => `v.id, v.placa, v.modelo,
+  json_build_object('id', c.id, 'nome', c.nome, 'arquivado', c.arquivado) as cliente,
+  ${VENCIMENTO} as "vencimentoShaken",
+  coalesce(v.vencimento_shaken < $${hoje}::date, false) as vencido`;
+
+const DE = `oficina.veiculo v
+  join oficina.cliente c on c.empresa_id = v.empresa_id and c.id = v.cliente_id`;
+
+/** Termo vazio "está contido" em toda linha: se chegar aqui, é defeito de quem chamou. */
+function exigirTermo(termo: string | undefined): termo is string {
+  if (termo === '') throw new Error('Consulta de veículo com termo vazio: é busca ausente');
+  return termo !== undefined;
+}
+
+@Injectable()
+export class VeiculoRepositorio {
+  async inserir(conexao: Conexao, empresaId: string, dados: DadosDoVeiculo): Promise<string> {
+    const { rows } = await conexao.query<{ id: string }>(
+      `insert into oficina.veiculo
+         (empresa_id, cliente_id, placa, placa_normalizada, modelo, modelo_normalizado, ano,
+          quilometragem, vencimento_shaken, observacao)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       returning id`,
+      [empresaId, ...this.valores(dados)],
+    );
+    return rows[0]!.id;
+  }
+
+  async atualizar(
+    conexao: Conexao,
+    empresaId: string,
+    id: string,
+    dados: DadosDoVeiculo,
+  ): Promise<void> {
+    await conexao.query(
+      `update oficina.veiculo
+          set cliente_id = $3, placa = $4, placa_normalizada = $5, modelo = $6,
+              modelo_normalizado = $7, ano = $8, quilometragem = $9, vencimento_shaken = $10,
+              observacao = $11
+        where empresa_id = $1 and id = $2`,
+      [empresaId, id, ...this.valores(dados)],
+    );
+  }
+
+  /** A ficha, arquivada ou não: quem abre pelo identificador vê o estado. */
+  async buscar(
+    conexao: Conexao,
+    empresaId: string,
+    id: string,
+    hoje: string,
+  ): Promise<FichaDoVeiculo | null> {
+    const { rows } = await conexao.query<FichaDoVeiculo>(
+      `select ${daLista(3)}, v.ano, v.quilometragem, v.observacao, v.arquivado
+         from ${DE}
+        where v.empresa_id = $1 and v.id = $2`,
+      [empresaId, id, hoje],
+    );
+    return rows[0] ?? null;
+  }
+
+  /** A linha como está, travada até o fim da transação. */
+  async travar(conexao: Conexao, empresaId: string, id: string): Promise<VeiculoGravado | null> {
+    const { rows } = await conexao.query<VeiculoGravado>(
+      `select v.cliente_id as "clienteId", v.placa, v.modelo, v.ano, v.quilometragem,
+              ${VENCIMENTO} as "vencimentoShaken", v.observacao, v.arquivado
+         from oficina.veiculo v
+        where v.empresa_id = $1 and v.id = $2
+          for no key update`,
+      [empresaId, id],
+    );
+    return rows[0] ?? null;
+  }
+
+  async marcarArquivado(
+    conexao: Conexao,
+    empresaId: string,
+    id: string,
+    arquivado: boolean,
+  ): Promise<void> {
+    await conexao.query(
+      `update oficina.veiculo set arquivado = $3 where empresa_id = $1 and id = $2`,
+      [empresaId, id, arquivado],
+    );
+  }
+
+  /** O veículo que ocupa a placa, arquivado ou não. */
+  async donoDaPlaca(
+    conexao: Conexao,
+    empresaId: string,
+    placaNormalizada: string,
+  ): Promise<{ readonly id: string; readonly arquivado: boolean } | null> {
+    const { rows } = await conexao.query<{ id: string; arquivado: boolean }>(
+      `select v.id, v.arquivado from oficina.veiculo v
+        where v.empresa_id = $1 and v.placa_normalizada = $2`,
+      [empresaId, placaNormalizada],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * A lista do balcão, só de veículo não arquivado (RN-03-010), com teto. O termo é procurado com
+   * `strpos`: não há curinga para escapar.
+   */
+  async listar(
+    conexao: Conexao,
+    empresaId: string,
+    filtro: FiltroDeVeiculo,
+    opcoes: { readonly hoje: string; readonly limite: number },
+  ): Promise<VeiculoDaLista[]> {
+    if (!Number.isInteger(opcoes.limite) || opcoes.limite <= 0) {
+      throw new Error('Consulta de veículo sem teto de linhas: o limite é inteiro positivo');
+    }
+    const parametros: unknown[] = [empresaId, opcoes.limite, opcoes.hoje];
+    const condicoes: string[] = [];
+    if (exigirTermo(filtro.placa)) {
+      parametros.push(filtro.placa);
+      condicoes.push(`strpos(v.placa_normalizada, $${parametros.length}) > 0`);
+    }
+    if (exigirTermo(filtro.texto)) {
+      parametros.push(filtro.texto);
+      const n = parametros.length;
+      condicoes.push(`strpos(v.modelo_normalizado, $${n}) > 0`);
+      condicoes.push(`strpos(c.nome_normalizado, $${n}) > 0`);
+    }
+    const filtragem = condicoes.length === 0 ? '' : `and (${condicoes.join(' or ')})`;
+    const { rows } = await conexao.query<VeiculoDaLista>(
+      `select ${daLista(3)}
+         from ${DE}
+        where v.empresa_id = $1 and not v.arquivado ${filtragem}
+        order by v.placa_normalizada collate "C", v.id
+        limit $2`,
+      parametros,
+    );
+    return rows;
+  }
+
+  private valores(dados: DadosDoVeiculo): unknown[] {
+    return [
+      dados.clienteId,
+      dados.placa,
+      dados.placaNormalizada,
+      dados.modelo,
+      dados.modeloNormalizado,
+      dados.ano,
+      dados.quilometragem,
+      dados.vencimentoShaken,
+      dados.observacao,
+    ];
+  }
+}
