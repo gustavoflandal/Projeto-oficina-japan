@@ -44,6 +44,8 @@ const corpoDoVeiculo = z.strictObject({
   observacao: opcional,
 });
 
+const PARAMETROS = ['busca', 'cliente', 'arquivados'];
+
 @Controller('veiculos')
 export class VeiculoController {
   constructor(@Inject(VeiculoService) private readonly veiculos: VeiculoService) {}
@@ -58,16 +60,30 @@ export class VeiculoController {
     return this.veiculos.criar(contexto, lerCorpo(corpoDoVeiculo, requisicao, corpo));
   }
 
-  /** `?busca=` procura por placa, modelo ou cliente. Arquivado não vem, para papel nenhum. */
+  /**
+   * `?busca=` procura por placa, modelo ou cliente. `?cliente=<id>` traz só os veículos dele
+   * (DOC-02 §6). Veículo arquivado não vem, para papel nenhum.
+   *
+   * `?arquivados=incluir` PEDE que a busca case também o nome de cliente arquivado. É pedido, não
+   * permissão (RN-02-013 [INVIOLÁVEL]): o serviço só atende se o papel lido no banco for dono.
+   */
   @Get()
   @Autenticada()
   listar(
     @Contexto() contexto: ContextoDeEmpresa,
     @Query() consulta: Record<string, unknown>,
   ): Promise<ListaDeVeiculos> {
-    // Parâmetro que não existe é recusado: `arquivados=incluir`, do cliente, não é ignorado.
-    if (Object.keys(consulta).some((nome) => nome !== 'busca')) throw new BadRequestException();
-    return this.veiculos.listar(contexto, lerTermo(consulta, 'busca'));
+    // Parâmetro que não existe é recusado, e não ignorado.
+    if (Object.keys(consulta).some((nome) => !PARAMETROS.includes(nome))) {
+      throw new BadRequestException();
+    }
+    const arquivados = lerTermo(consulta, 'arquivados');
+    if (arquivados !== undefined && arquivados !== 'incluir') throw new BadRequestException();
+    return this.veiculos.listar(contexto, {
+      busca: lerTermo(consulta, 'busca'),
+      clienteId: lerTermo(consulta, 'cliente'),
+      pedeArquivados: arquivados === 'incluir',
+    });
   }
 
   @Get(':id')

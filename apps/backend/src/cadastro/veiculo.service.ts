@@ -24,6 +24,7 @@ import { ErroDeNegocio } from '../comum/erro';
 import { normalizarPlaca, normalizarTexto, parecePlacaJaponesa } from '../comum/forma-normalizada';
 import { ClienteRepositorio, Conexao } from './cliente.repositorio';
 import {
+  autorEhDono,
   CONTROLE,
   CONTROLE_FORA_QUEBRA_DE_LINHA,
   formaDoTermo,
@@ -63,6 +64,13 @@ export interface VeiculoComAvisos extends FichaDoVeiculo {
 export interface ListaDeVeiculos {
   readonly veiculos: VeiculoDaLista[];
   readonly cortada: boolean;
+}
+
+/** O que a rota repassa da consulta. `pedeArquivados` é só o pedido: quem decide é o papel. */
+export interface PedidoDeLista {
+  readonly busca?: string;
+  readonly clienteId?: string;
+  readonly pedeArquivados: boolean;
 }
 
 /** `[PREMISSA: o DOC-03 não diz teto; o mesmo da lista de clientes, RN-02-012]` */
@@ -285,16 +293,29 @@ export class VeiculoService {
     );
   }
 
-  /** Por placa, modelo ou cliente (DOC-03 §6), pela forma normalizada. */
-  listar(contexto: ContextoDeEmpresa, busca?: string): Promise<ListaDeVeiculos> {
+  /**
+   * Por placa, modelo ou cliente (DOC-03 §6), pela forma normalizada, e opcionalmente só os
+   * veículos de um cliente.
+   *
+   * RN-02-013 [INVIOLÁVEL]: o nome de cliente arquivado só casa a busca de quem é dono e pediu,
+   * com o papel lido no banco nesta transação. O pedido não traz veículo arquivado (LACUNA-023).
+   * `[PREMISSA: como na lista de clientes, o dono pede; sem pedir, não casa]`
+   */
+  listar(contexto: ContextoDeEmpresa, pedido: PedidoDeLista): Promise<ListaDeVeiculos> {
+    const { busca, clienteId } = pedido;
+    if (clienteId !== undefined && !UUID.test(clienteId)) throw new BadRequestException();
     const filtro = {
       placa: formaDoTermo(busca, normalizarPlaca),
       texto: formaDoTermo(busca, normalizarTexto),
+      clienteId,
     };
     return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
+      const incluirClientesArquivados =
+        pedido.pedeArquivados === true && (await autorEhDono(conexao, transacao.autorId));
       const linhas = await this.repositorio.listar(conexao, transacao.empresaId, filtro, {
         hoje: hojeEmJst(),
         limite: LIMITE_DA_LISTA_DE_VEICULOS + 1,
+        incluirClientesArquivados,
       });
       return {
         veiculos: linhas.slice(0, LIMITE_DA_LISTA_DE_VEICULOS),

@@ -528,7 +528,16 @@ describe('DOC-03 §5 — cenários', () => {
       repositorio.buscar(semContexto, oficina.id, veiculo.id, '2026-01-01'),
     ).rejects.toThrow(falha);
     await expect(
-      repositorio.listar(semContexto, oficina.id, {}, { hoje: '2026-01-01', limite: 10 }),
+      repositorio.listar(
+        semContexto,
+        oficina.id,
+        {},
+        {
+          hoje: '2026-01-01',
+          limite: 10,
+          incluirClientesArquivados: false,
+        },
+      ),
     ).rejects.toThrow(falha);
   });
 });
@@ -1060,5 +1069,144 @@ describe('Obrigatórios, limites e auditoria', () => {
       linha('ARQUIVAR', 'RN-03-011', donoId, { arquivado: false }, { arquivado: true }),
       linha('DESARQUIVAR', 'RN-03-011', donoId, { arquivado: true }, { arquivado: false }),
     ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cliente arquivado visto pelo veículo: o nome aparece, a busca pelo nome não acha
+// ---------------------------------------------------------------------------
+
+describe('Busca de veículo pelo nome de cliente arquivado (RN-02-013 e RN-02-014)', () => {
+  async function montar() {
+    const oficina = await oficinaNova();
+    const arquivado = await clienteNovo(oficina, 'Zulmira Arquivada');
+    const ativo = await clienteNovo(oficina, 'Bruno Souza');
+    const doArquivado = await cadastrar(oficina.dono, {
+      placa: 'Q 1',
+      modelo: 'Fit',
+      clienteId: arquivado,
+    });
+    await cadastrar(oficina.dono, { placa: 'Q 2', modelo: 'Aqua', clienteId: ativo });
+    await arquivar(oficina.dono, 'clientes', arquivado);
+    return { oficina, arquivado, ativo, doArquivado };
+  }
+
+  const pedir = async (sessao: string, consulta: string): Promise<string[]> => {
+    const resposta = await chamar('get', `/veiculos?${consulta}`, sessao);
+    expect(resposta.status, JSON.stringify(resposta.body)).toBe(200);
+    return placas((resposta.body as { veiculos: Item[] }).veiculos);
+  };
+
+  // RN-02-013 [INVIOLÁVEL]: nem pedindo.
+  test('o mecânico não acha o veículo pelo nome do cliente arquivado, nem pedindo', async () => {
+    const { oficina } = await montar();
+    for (const consulta of [
+      'busca=zulmira',
+      'busca=Arquivada',
+      'busca=zulmira&arquivados=incluir',
+    ]) {
+      expect(await pedir(oficina.mecanico, consulta), consulta).toEqual([]);
+    }
+    // O controle: o nome de cliente ativo acha.
+    expect(await pedir(oficina.mecanico, 'busca=bruno')).toEqual(['Q 2']);
+  });
+
+  test('o dono, incluindo arquivados, acha; sem pedir, não', async () => {
+    const { oficina } = await montar();
+    expect(await pedir(oficina.dono, 'busca=zulmira&arquivados=incluir')).toEqual(['Q 1']);
+    expect(await pedir(oficina.dono, 'busca=zulmira')).toEqual([]);
+  });
+
+  test('o papel do pedido é o do banco: dono rebaixado deixa de achar com o mesmo cookie', async () => {
+    const { oficina } = await montar();
+    await admin.query(`update plataforma.usuario set papel = 'mecanico' where id = $1`, [
+      oficina.donoId,
+    ]);
+    expect(await pedir(oficina.dono, 'busca=zulmira&arquivados=incluir')).toEqual([]);
+  });
+
+  // RN-02-014: chegar pelo veículo mostra de quem é o carro.
+  test('pela placa e pelo modelo o mecânico acha o carro, com o nome e a marca de arquivado', async () => {
+    const { oficina, arquivado, doArquivado } = await montar();
+    const cliente = { id: arquivado, nome: 'Zulmira Arquivada', arquivado: true };
+    for (const busca of ['Q1', 'fit']) {
+      const [item] = await listar(oficina.mecanico, busca);
+      expect(item!.cliente, busca).toEqual(cliente);
+    }
+    expect(await listar(oficina.mecanico)).toHaveLength(2);
+    expect((await abrir(oficina.mecanico, doArquivado.id)).cliente).toEqual(cliente);
+  });
+
+  test('arquivados=incluir não traz veículo arquivado, e outro valor é recusado', async () => {
+    const { oficina, doArquivado } = await montar();
+    await arquivar(oficina.dono, 'veiculos', doArquivado.id);
+    expect(await pedir(oficina.dono, 'arquivados=incluir')).toEqual(['Q 2']);
+    expect(await pedir(oficina.dono, 'busca=zulmira&arquivados=incluir')).toEqual([]);
+    for (const consulta of [
+      'arquivados=1',
+      'arquivados=',
+      'arquivados=incluir&arquivados=incluir',
+    ]) {
+      const resposta = await chamar('get', `/veiculos?${consulta}`, oficina.dono);
+      expect(resposta.status, consulta).toBe(400);
+    }
+  });
+});
+
+describe('Os veículos de um cliente (GET /veiculos?cliente=, DOC-02 §6)', () => {
+  const doCliente = async (sessao: string, consulta: string) => {
+    const resposta = await chamar('get', `/veiculos?${consulta}`, sessao);
+    expect(resposta.status, JSON.stringify(resposta.body)).toBe(200);
+    return resposta.body as { veiculos: Item[]; cortada: boolean };
+  };
+
+  test('traz só os dele, mesmo com homônimo, sem os arquivados, e combina com a busca', async () => {
+    const oficina = await oficinaNova();
+    const um = await clienteNovo(oficina, 'João Silva');
+    const homonimo = await clienteNovo(oficina, 'João Silva');
+    await cadastrar(oficina.dono, { placa: 'A 1', modelo: 'Fit', clienteId: um });
+    await cadastrar(oficina.dono, { placa: 'A 2', modelo: 'Aqua', clienteId: um });
+    const saiu = await cadastrar(oficina.dono, { placa: 'A 3', clienteId: um });
+    await cadastrar(oficina.dono, { placa: 'H 1', clienteId: homonimo });
+    await arquivar(oficina.dono, 'veiculos', saiu.id);
+    for (const sessao of [oficina.dono, oficina.mecanico]) {
+      expect(placas((await doCliente(sessao, `cliente=${um}`)).veiculos)).toEqual(['A 1', 'A 2']);
+    }
+    expect(placas((await doCliente(oficina.dono, `cliente=${um}&busca=aqua`)).veiculos)).toEqual([
+      'A 2',
+    ]);
+    expect(
+      placas((await doCliente(oficina.dono, `cliente=${um.toUpperCase()}`)).veiculos),
+    ).toHaveLength(2);
+  });
+
+  // RN-02-014: pelo identificador, o cliente arquivado abre para qualquer papel.
+  test('o mecânico recebe os veículos do cliente arquivado pedido pelo identificador', async () => {
+    const oficina = await oficinaNova();
+    const clienteId = await clienteNovo(oficina);
+    await cadastrar(oficina.dono, { placa: 'A 4', clienteId });
+    await arquivar(oficina.dono, 'clientes', clienteId);
+    const { veiculos } = await doCliente(oficina.mecanico, `cliente=${clienteId}`);
+    expect(placas(veiculos)).toEqual(['A 4']);
+  });
+
+  test('cliente de outra oficina ou inexistente não traz nada; valor torto é recusado', async () => {
+    const [a, b] = [await oficinaNova(), await oficinaNova()];
+    const clienteId = await clienteNovo(a);
+    await cadastrar(a.dono, { placa: 'A 5', clienteId });
+    await cadastrar(b.dono, { placa: 'B 5', clienteId: await clienteNovo(b) });
+    for (const id of [clienteId, randomUUID()]) {
+      expect(await doCliente(b.dono, `cliente=${id}`)).toEqual({ veiculos: [], cortada: false });
+    }
+    for (const consulta of [
+      'cliente=',
+      'cliente=x',
+      `cliente=${clienteId}&cliente=${clienteId}`,
+      `cliente[a]=${clienteId}`,
+      `clienteId=${clienteId}`,
+    ]) {
+      const resposta = await chamar('get', `/veiculos?${consulta}`, a.dono);
+      expect(resposta.status, consulta).toBe(400);
+    }
   });
 });

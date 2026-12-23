@@ -190,6 +190,22 @@ function exigirId(id: unknown): asserts id is string {
 
 const CAMPOS_EDITAVEIS = ['nome', 'telefone', 'observacao'] as const;
 
+/**
+ * RN-02-013 [INVIOLÁVEL]: o autor é dono? Só as buscas perguntam (a de clientes e a de veículos).
+ * Lido no banco, nesta transação, como texto e debaixo do contexto de oficina — usuário de outra
+ * oficina não é achado. Nega por omissão: autor que é o sistema, usuário que não existe e valor que
+ * não é papel não são dono. Consulta que falha é falha, e segue como falha.
+ */
+export async function autorEhDono(conexao: Conexao, autorId: string | null): Promise<boolean> {
+  if (autorId === null) return false;
+  const { rows } = await conexao.query<{ papel: unknown }>(
+    `select u.papel from plataforma.usuario u where u.id = $1`,
+    [autorId],
+  );
+  const papel = rows[0]?.papel;
+  return ehPapel(papel) && papelSatisfaz(papel, 'dono');
+}
+
 @Injectable()
 export class ClienteService {
   constructor(
@@ -292,7 +308,7 @@ export class ClienteService {
     };
     return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
       const incluirArquivados =
-        pedeArquivados === true && (await this.autorEhDono(conexao, transacao.autorId));
+        pedeArquivados === true && (await autorEhDono(conexao, transacao.autorId));
       return comTeto(
         await this.repositorio.listar(conexao, transacao.empresaId, filtro, {
           incluirArquivados,
@@ -359,22 +375,6 @@ export class ClienteService {
       }
       return this.ficha(conexao, transacao.empresaId, id);
     });
-  }
-
-  /**
-   * RN-02-013 [INVIOLÁVEL]: o autor é dono? Só a lista pergunta. Lido no banco, nesta transação, como texto e debaixo
-   * do contexto de oficina — usuário de outra oficina não é achado. Nega por omissão: autor que é
-   * o sistema, usuário que não existe e valor que não é papel não são dono. Consulta que falha é
-   * falha, e segue como falha.
-   */
-  private async autorEhDono(conexao: Conexao, autorId: string | null): Promise<boolean> {
-    if (autorId === null) return false;
-    const { rows } = await conexao.query<{ papel: unknown }>(
-      `select u.papel from plataforma.usuario u where u.id = $1`,
-      [autorId],
-    );
-    const papel = rows[0]?.papel;
-    return ehPapel(papel) && papelSatisfaz(papel, 'dono');
   }
 
   private async ficha(conexao: Conexao, empresaId: string, id: string): Promise<FichaDoCliente> {

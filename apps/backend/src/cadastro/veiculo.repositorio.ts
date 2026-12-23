@@ -12,6 +12,14 @@
  *
  * RN-03-010 [INVIOLÁVEL]: não há instrução de remover linha, e o papel do banco não tem o
  * privilégio. A única consulta que devolve vários veículos, `listar`, filtra `not v.arquivado`.
+ *
+ * Cliente arquivado visto pelo veículo são duas regras, e cada uma manda numa metade:
+ * - MOSTRAR o nome, marcado, na ficha e na lista: RN-02-014. Quem chega pelo carro que está no
+ *   pátio precisa saber de quem ele é. `[PREMISSA: a RN-02-014 fala da ficha do cliente; valer
+ *   para o nome na lista e na ficha do veículo é leitura]`
+ * - ACHAR o veículo pelo nome dele, na busca: RN-02-013 [INVIOLÁVEL], o mecânico não recebe
+ *   arquivado em busca, nem pedindo. `[PREMISSA: a RN-02-013 é escrita sobre a busca de clientes;
+ *   estendê-la à busca de veículo por nome de cliente é leitura]`
  */
 import { Injectable } from '@nestjs/common';
 import type { Conexao } from './cliente.repositorio';
@@ -77,6 +85,18 @@ export interface FiltroDeVeiculo {
   readonly placa?: string;
   /** `normalizarTexto`: procurada no modelo e no nome do cliente. */
   readonly texto?: string;
+  /** Só os veículos deste cliente (DOC-02 §6). Identificador já conferido. */
+  readonly clienteId?: string;
+}
+
+export interface OpcoesDaListaDeVeiculos {
+  readonly hoje: string;
+  readonly limite: number;
+  /**
+   * RN-02-013 [INVIOLÁVEL]: se o termo pode casar o nome de cliente arquivado. Só `true` quando o
+   * serviço leu no banco que o autor é dono. Sem valor padrão de propósito.
+   */
+  readonly incluirClientesArquivados: boolean;
 }
 
 /** A data vai como texto para não virar `Date`, que carrega hora e fuso. */
@@ -190,7 +210,7 @@ export class VeiculoRepositorio {
     conexao: Conexao,
     empresaId: string,
     filtro: FiltroDeVeiculo,
-    opcoes: { readonly hoje: string; readonly limite: number },
+    opcoes: OpcoesDaListaDeVeiculos,
   ): Promise<VeiculoDaLista[]> {
     if (!Number.isInteger(opcoes.limite) || opcoes.limite <= 0) {
       throw new Error('Consulta de veículo sem teto de linhas: o limite é inteiro positivo');
@@ -205,9 +225,18 @@ export class VeiculoRepositorio {
       parametros.push(filtro.texto);
       const n = parametros.length;
       condicoes.push(`strpos(v.modelo_normalizado, $${n}) > 0`);
-      condicoes.push(`strpos(c.nome_normalizado, $${n}) > 0`);
+      // RN-02-013. Qualquer coisa que não seja `true` mantém o filtro. Placa e modelo continuam
+      // achando o carro de cliente arquivado: ali quem se procurou foi o carro (RN-02-014).
+      const soAtivos = opcoes.incluirClientesArquivados === true ? '' : 'and not c.arquivado';
+      condicoes.push(`(strpos(c.nome_normalizado, $${n}) > 0 ${soAtivos})`);
     }
-    const filtragem = condicoes.length === 0 ? '' : `and (${condicoes.join(' or ')})`;
+    let filtragem = condicoes.length === 0 ? '' : `and (${condicoes.join(' or ')})`;
+    // Pelo identificador, o cliente arquivado também responde (RN-02-014).
+    // `[PREMISSA: a lista dos veículos de um cliente é parte de chegar à ficha dele]`
+    if (filtro.clienteId !== undefined) {
+      parametros.push(filtro.clienteId);
+      filtragem += ` and v.cliente_id = $${parametros.length}`;
+    }
     const { rows } = await conexao.query<VeiculoDaLista>(
       `select ${daLista(3)}
          from ${DE}
