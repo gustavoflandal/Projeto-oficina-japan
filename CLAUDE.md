@@ -1,8 +1,9 @@
 # Oficina Japan — instruções permanentes
 
 Sistema de gestão para oficinas mecânicas tocadas por brasileiros no Japão, em iene, com interface
-em português e japonês. O diferencial é idioma, suporte em português e entrada sem implantação —
-nunca lista de recursos. Responda sempre em português do Brasil.
+**em português** (a em japonês saiu pelo ADR-0022; o que é do país fica). O diferencial é idioma,
+suporte em português e entrada sem implantação — nunca lista de recursos. Responda sempre em
+português do Brasil.
 
 ## Fonte da verdade
 

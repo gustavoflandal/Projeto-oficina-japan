@@ -497,6 +497,11 @@ rota `POST /autenticacao/sair` que expira o cookie, e o botão na barra lateral.
 compartilhada e sessão de 12 horas, e sem sair não se troca de pessoa. **Limite a declarar:** a
 sessão não tem registro no servidor, então sair limpa o cookie e **não** invalida token já copiado.
 
+**Os passos abaixo ficaram desatualizados** e não foram reescritos linha a linha: onde eles pedirem
+`leitura`, `CLI_LEITURA_*`, "nos dois idiomas" ou "pt-BR e ja", **vale o cabeçalho acima**, não o
+passo. Apontado pela revisão (M-7). Os passos ficam como foram escritos, para o histórico da
+tarefa; o cabeçalho é a instrução.
+
 **Arquivos:**
 - Criar: `apps/frontend/src/app/clientes/page.tsx`, `lista-de-clientes.tsx`, `ficha-do-cliente.tsx`, `formulario-de-cliente.tsx`
 - Modificar: `apps/frontend/src/i18n/textos.ts`

@@ -7,8 +7,13 @@ Este documento rege a especificação. Em conflito com qualquer outro documento,
 ## 1. O produto
 
 Sistema de gestão para oficinas mecânicas tocadas por brasileiros no Japão, em iene, com
-interface em português e japonês. Visão em `docs/00-visao/visao-do-produto.md`. Design aprovado em
+interface **em português**. Visão em `docs/00-visao/visao-do-produto.md`. Design aprovado em
 `docs/00-visao/design-aprovado-v1.md`.
+
+A interface em japonês **saiu** pelo **ADR-0022**, de 22/12/2026: o dono do projeto apurou com
+possíveis clientes que as oficinas atendem 99% de brasileiros. Fica tudo o que é **do país** e não
+do cliente — placa com kana, normalização de largura total, data em JST, iene sem centavo —, e as
+colunas de idioma ficam no banco para o dia em que o japonês voltar.
 
 ## 2. Mapa da especificação
 
