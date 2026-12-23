@@ -54,7 +54,7 @@ const corpoDoCliente = z.strictObject({
 /** O que está sendo digitado no cadastro, para o aviso de duplicata. Estrito também. */
 const corpoDoAviso = z.strictObject({ nome: opcional, telefone: opcional });
 
-function lerCorpo<T>(esquema: z.ZodType<T>, requisicao: Request, corpo: unknown): T {
+export function lerCorpo<T>(esquema: z.ZodType<T>, requisicao: Request, corpo: unknown): T {
   // ADR-0021: corpo só em JSON, conferido antes de olhar o corpo.
   if (!ehJson(requisicao)) throw new UnsupportedMediaTypeException();
   const lido = esquema.safeParse(corpo);
@@ -70,7 +70,7 @@ const INCLUIR = 'incluir';
  * Um parâmetro de consulta: texto, ou ausente. Repetido (`?busca=a&busca=b`) ou em forma de objeto
  * (`?busca[x]=a`) é recusado, e não lido pela metade.
  */
-function lerTermo(consulta: Record<string, unknown>, nome: string): string | undefined {
+export function lerTermo(consulta: Record<string, unknown>, nome: string): string | undefined {
   const valor = Object.hasOwn(consulta, nome) ? consulta[nome] : undefined;
   if (valor === undefined) return undefined;
   if (typeof valor !== 'string') throw new BadRequestException();

@@ -1,6 +1,6 @@
 # ADR-0026 — A marca da sessão viaja no pedido, e a API recusa o que não bate
 
-Estado: **Proposta** · 22/12/2026 · Aguarda o dono do projeto
+Estado: **Aceita** · 22/12/2026 · Afirmada pelo dono do projeto em 23/12/2026
 
 ## Contexto
 
@@ -92,7 +92,14 @@ a cada 15 segundos já fecha sozinha. Fica declarado, não consertado.
 - Mais um contrato na API enquanto o **ADR-0024** ainda é Proposta. É o custo desta escolha, e está
   declarado.
 
-## Para o dono do projeto afirmar
+## Afirmada em 23/12/2026
+
+O dono do projeto **confirmou o mecanismo**. Com isso o achado I-1 da revisão da CAD-1A — aba
+esquecida gravando o rascunho da oficina A na oficina B — deixa de estar fechado por código de
+decisão pendente: **está fechado por decisão aceita**. A CAD-1B apoia-se nele, e as rotas de veículo
+exigem a marca como as de cliente.
+
+## O que foi perguntado
 
 Este ADR, o **0024** e o **0025** são a mesma conversa — a sessão — e valem ser vistos juntos:
 

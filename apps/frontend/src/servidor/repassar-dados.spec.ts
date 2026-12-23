@@ -1,5 +1,6 @@
 import { describe, expect, test, vi } from 'vitest';
 import { OPERACOES_DE_CLIENTE } from './operacoes-de-cliente';
+import { OPERACOES_DE_VEICULO } from './operacoes-de-veiculo';
 import { LEITURA_DA_SESSAO, repassarDados, type Operacao } from './repassar-dados';
 
 const apiUrl = 'http://api.interna:3100';
@@ -420,5 +421,60 @@ describe('forma dos campos', () => {
       pedido({ busca: 'あ'.repeat(200) }),
     );
     expect(resposta.status).toBe(200);
+  });
+});
+
+describe('operações de veículo (DOC-03)', () => {
+  const caminho = async (corpo: unknown) => {
+    const { chamadas } = await repassar(OPERACOES_DE_VEICULO.listar, pedido(corpo));
+    return chamadas[0]?.url.replace(apiUrl, '');
+  };
+
+  test('a lista monta só os parâmetros que a API aceita', async () => {
+    expect(await caminho({ busca: '', clienteArquivado: false })).toBe('/veiculos');
+    expect(await caminho({ busca: 'a b', cliente: ID, clienteArquivado: true })).toBe(
+      `/veiculos?busca=a+b&cliente=${ID}&cliente_arquivado=incluir`,
+    );
+  });
+
+  test('arquivados vira o parâmetro da API só quando é `true` (ADR-0028)', async () => {
+    expect(await caminho({ arquivados: true })).toBe('/veiculos?arquivados=incluir');
+    expect(await caminho({ arquivados: false })).toBe('/veiculos');
+  });
+
+  test.each([
+    ['arquivados que não é sim ou não', { arquivados: 'incluir' }],
+    ['cliente que não é identificador', { cliente: '../x' }],
+    ['busca longa', { busca: 'a'.repeat(201) }],
+  ])('a lista recusa %s', async (_caso, corpo) => {
+    const { resposta, chamadas } = await repassar(OPERACOES_DE_VEICULO.listar, pedido(corpo));
+    expect(resposta.status).toBe(400);
+    expect(chamadas).toEqual([]);
+  });
+
+  test.each([
+    { quilometragem: '82000' },
+    { quilometragem: 82000.5 },
+    { ano: '2018' },
+    { placa: null },
+    { clienteId: null },
+    { arquivado: true },
+    { id: '../x' },
+  ])('editar recusa %j', async (parte) => {
+    const { resposta, chamadas } = await repassar(
+      OPERACOES_DE_VEICULO.editar,
+      pedido({ id: ID, ...parte }),
+    );
+    expect(resposta.status).toBe(400);
+    expect(chamadas).toEqual([]);
+  });
+
+  test('editar repassa o nulo pedido e não inventa campo ausente', async () => {
+    const { chamadas } = await repassar(
+      OPERACOES_DE_VEICULO.editar,
+      pedido({ id: ID, quilometragem: null }),
+    );
+    expect(chamadas[0]!.url).toBe(`${apiUrl}/veiculos/${ID}`);
+    expect(chamadas[0]!.init.body).toBe('{"quilometragem":null}');
   });
 });

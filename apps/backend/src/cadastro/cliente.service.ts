@@ -86,11 +86,11 @@ export const LIMITES = { nome: 200, telefone: 50, observacao: 2000 } as const;
 const FOLGA_DA_FORMA_NORMALIZADA = 2;
 
 /** Byte nulo o PostgreSQL recusa em texto; os demais não são nome, telefone nem termo de busca. */
-const CONTROLE = /[\u0000-\u001f\u007f]/;
+export const CONTROLE = /[\u0000-\u001f\u007f]/;
 /** A observação é texto livre de várias linhas: quebra de linha e tabulação ficam. */
-const CONTROLE_FORA_QUEBRA_DE_LINHA = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+export const CONTROLE_FORA_QUEBRA_DE_LINHA = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type Campo = keyof typeof LIMITES;
 
@@ -98,7 +98,7 @@ type Campo = keyof typeof LIMITES;
  * Tira os espaços das pontas, inclusive o de largura total. Vazio depois disso é "sem valor".
  * `[PREMISSA: as pontas saem de todos os campos; o meio fica como foi digitado (DOC-02 §3)]`
  */
-function limpar(valor: string | null | undefined): string | null | undefined {
+export function limpar(valor: string | null | undefined): string | null | undefined {
   if (valor === undefined || valor === null) return valor;
   const semPontas = valor.trim();
   return semPontas === '' ? null : semPontas;
@@ -169,7 +169,7 @@ function montarDados(campos: {
  * espaço, só separadores. `undefined` é "busca ausente": o repositório não filtra por ela, e o
  * aviso de duplicata não a procura. Termo vazio nunca segue adiante.
  */
-function formaDoTermo(
+export function formaDoTermo(
   termo: string | undefined,
   normalizar: (texto: string) => string,
 ): string | undefined {
@@ -189,6 +189,22 @@ function exigirId(id: unknown): asserts id is string {
 }
 
 const CAMPOS_EDITAVEIS = ['nome', 'telefone', 'observacao'] as const;
+
+/**
+ * RN-02-013 [INVIOLÁVEL]: o autor é dono? Só as listas perguntam (a de clientes e a de veículos).
+ * Lido no banco, nesta transação, como texto e debaixo do contexto de oficina — usuário de outra
+ * oficina não é achado. Nega por omissão: autor que é o sistema, usuário que não existe e valor que
+ * não é papel não são dono. Consulta que falha é falha, e segue como falha.
+ */
+export async function autorEhDono(conexao: Conexao, autorId: string | null): Promise<boolean> {
+  if (autorId === null) return false;
+  const { rows } = await conexao.query<{ papel: unknown }>(
+    `select u.papel from plataforma.usuario u where u.id = $1`,
+    [autorId],
+  );
+  const papel = rows[0]?.papel;
+  return ehPapel(papel) && papelSatisfaz(papel, 'dono');
+}
 
 @Injectable()
 export class ClienteService {
@@ -292,7 +308,7 @@ export class ClienteService {
     };
     return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
       const incluirArquivados =
-        pedeArquivados === true && (await this.autorEhDono(conexao, transacao.autorId));
+        pedeArquivados === true && (await autorEhDono(conexao, transacao.autorId));
       return comTeto(
         await this.repositorio.listar(conexao, transacao.empresaId, filtro, {
           incluirArquivados,
@@ -359,22 +375,6 @@ export class ClienteService {
       }
       return this.ficha(conexao, transacao.empresaId, id);
     });
-  }
-
-  /**
-   * RN-02-013 [INVIOLÁVEL]: o autor é dono? Só a lista pergunta. Lido no banco, nesta transação, como texto e debaixo
-   * do contexto de oficina — usuário de outra oficina não é achado. Nega por omissão: autor que é
-   * o sistema, usuário que não existe e valor que não é papel não são dono. Consulta que falha é
-   * falha, e segue como falha.
-   */
-  private async autorEhDono(conexao: Conexao, autorId: string | null): Promise<boolean> {
-    if (autorId === null) return false;
-    const { rows } = await conexao.query<{ papel: unknown }>(
-      `select u.papel from plataforma.usuario u where u.id = $1`,
-      [autorId],
-    );
-    const papel = rows[0]?.papel;
-    return ehPapel(papel) && papelSatisfaz(papel, 'dono');
   }
 
   private async ficha(conexao: Conexao, empresaId: string, id: string): Promise<FichaDoCliente> {

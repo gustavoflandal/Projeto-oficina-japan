@@ -1,5 +1,5 @@
 /**
- * Perfil de API: as rotas REST. Os módulos de negócio entram aqui: o cadastro de cliente (CAD-1).
+ * Perfil de API: as rotas REST. Os módulos de negócio entram aqui: os cadastros de cliente e veículo (CAD-1).
  */
 import { Module } from '@nestjs/common';
 import { ClienteModule } from '../cadastro/cliente.module';

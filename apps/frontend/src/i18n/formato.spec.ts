@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { ChaveDeTexto } from './dicionario-pt';
-import { formatarDataJst, formatarIene } from './formato';
+import { formatarDataJst, formatarIene, formatarDia, formatarInteiro } from './formato';
 import { t } from './textos';
 
 describe('formatarIene (RG-002 e RG-003)', () => {
@@ -98,5 +98,20 @@ describe('formatarDataJst (RG-004)', () => {
 describe('t (RG-008)', () => {
   test('chave de texto inexistente falha no teste em vez de vazar a chave na tela', () => {
     expect(() => t('chave.que.nao.existe' as ChaveDeTexto)).toThrow();
+  });
+});
+
+describe('quilometragem e data sem hora', () => {
+  test('inteiro com ponto de milhar; fração e negativo lançam (RG-002)', () => {
+    expect(formatarInteiro(0, 'pt')).toBe('0');
+    expect(formatarInteiro(1082000, 'pt')).toBe('1.082.000');
+    expect(() => formatarInteiro(82000.5, 'pt')).toThrow();
+    expect(() => formatarInteiro(-1, 'pt')).toThrow();
+  });
+
+  test('a data sem hora não anda de dia, esteja o fuso onde estiver (RG-004)', () => {
+    expect(formatarDia('2027-03-31', 'pt')).toBe('31/03/2027');
+    expect(formatarDia('2027-01-01', 'pt')).toBe('01/01/2027');
+    expect(() => formatarDia('2027-03-31T00:00:00Z', 'pt')).toThrow();
   });
 });

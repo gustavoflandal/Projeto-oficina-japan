@@ -41,6 +41,7 @@ export const dicionarioPt = {
   // Barra lateral do balcão (ADR-0023). Só entra o que tem tela.
   'navegacao.rotulo': 'Navegação principal',
   'navegacao.clientes': 'Clientes',
+  'navegacao.veiculos': 'Veículos',
   'navegacao.sair': 'Sair',
   'navegacao.saindo': 'Saindo…',
 
@@ -86,6 +87,65 @@ export const dicionarioPt = {
   'cliente.parecidos.pode-gravar': 'Se não for a mesma pessoa, pode gravar assim mesmo.',
   'cliente.parecidos.cortada': 'Há outros parecidos além destes.',
 
+  // Lista de veículos (DOC-03 §6). A janela de 90, 60 e 30 dias é do DOC-06.
+  'veiculos.titulo': 'Veículos',
+  'veiculos.cadastrar': 'Cadastrar veículo',
+  'veiculos.busca.rotulo': 'Procurar por placa, modelo ou cliente',
+  'veiculos.cliente-arquivado.incluir': 'Procurar também pelo nome de cliente arquivado',
+  'veiculos.arquivados.incluir': 'Mostrar também os veículos arquivados',
+  'veiculos.arquivado': 'Veículo arquivado',
+  'veiculos.carregando': 'Carregando…',
+  'veiculos.vazia': 'Nenhum veículo cadastrado ainda.',
+  'veiculos.vazia.busca': 'Nenhum veículo encontrado nessa busca.',
+  'veiculos.cortada':
+    'Esta lista não mostra todos os veículos: há mais do que cabe aqui. Para achar os outros, procure pela placa, pelo modelo ou pelo cliente.',
+  'veiculos.do-cliente.titulo': 'Veículos deste cliente',
+  'veiculos.do-cliente.falha': 'Não foi possível carregar os veículos deste cliente.',
+  // RG-011: os estados saem em texto, nunca só em cor.
+  'veiculos.vencido': 'Vencido',
+  // ADR-0027: o mecânico não recebe o nome na lista.
+  'veiculos.cliente-arquivado': 'Cliente arquivado',
+
+  // Ficha, cadastro e edição de veículo (DOC-03 §6).
+  'veiculo.placa': 'Placa',
+  'veiculo.placa.ajuda': 'Escreva como está na chapa, com o kana. Exemplo: 品川 300 あ 12-34',
+  'veiculo.cliente': 'Cliente',
+  'veiculo.modelo': 'Modelo',
+  'veiculo.ano': 'Ano',
+  'veiculo.quilometragem': 'Quilometragem',
+  'veiculo.quilometragem.ajuda': 'Só o número inteiro de quilômetros. Exemplo: 82000 ou 82.000',
+  // `{n}` é o lugar do número.
+  'veiculo.quilometragem.valor': '{n} km',
+  'veiculo.vencimento': 'Vencimento do shaken',
+  'veiculo.vencimento.ajuda': 'Dia, mês e ano. Exemplo: 31/03/2027',
+  'veiculo.observacao': 'Observação',
+  'veiculo.limpar.ano': 'Deixar o veículo sem ano',
+  'veiculo.limpar.quilometragem': 'Deixar o veículo sem quilometragem',
+  'veiculo.limpar.vencimento': 'Deixar o veículo sem data de shaken',
+  'veiculo.sem-valor': 'Não informado',
+  'veiculo.editar': 'Editar',
+  'veiculo.arquivar': 'Arquivar',
+  'veiculo.desarquivar': 'Desarquivar',
+  'veiculo.voltar': 'Voltar',
+  'veiculo.arquivado.aviso':
+    'Este veículo está arquivado: não aparece na lista nem na busca do balcão.',
+  'veiculo.cadastro.titulo': 'Cadastrar veículo',
+  'veiculo.edicao.titulo': 'Editar veículo',
+  'veiculo.gravar': 'Gravar',
+  'veiculo.gravando': 'Gravando…',
+  'veiculo.cancelar': 'Cancelar',
+  'veiculo.seletor.rotulo': 'Procurar o cliente por nome ou telefone',
+  'veiculo.seletor.procurar': 'Procurar cliente',
+  'veiculo.seletor.procurando': 'Procurando…',
+  'veiculo.seletor.vazio': 'Nenhum cliente encontrado.',
+  'veiculo.seletor.cortada': 'Há mais clientes do que cabe aqui. Procure pelo nome ou telefone.',
+  'veiculo.seletor.trocar': 'Trocar de cliente',
+
+  'aviso.veiculo.placa-nao-parece-japonesa':
+    'Gravado. Esta placa não parece uma placa japonesa: confira se foi digitada certa.',
+  'aviso.veiculo.quilometragem-menor':
+    'Gravado. A quilometragem ficou menor que a anterior: confira se foi digitada certa.',
+
   // Erros. A API manda código; a tela mostra texto (`clientes/texto-do-codigo.ts`).
   'erro.indisponivel': 'Não foi possível concluir agora. Tente de novo em instantes.',
   'erro.codigo-para-o-suporte': 'Se continuar, informe este código ao suporte:',
@@ -98,6 +158,28 @@ export const dicionarioPt = {
     'O nome precisa ter letras ou números. Só traço ou ponto não identifica ninguém.',
   'erro.cliente.telefone-so-separador': 'O telefone precisa ter números.',
   'erro.cliente.nao-encontrado': 'Cliente não encontrado. Volte para a lista e procure de novo.',
+  'erro.veiculo.placa-obrigatoria': 'Informe a placa.',
+  'erro.veiculo.placa-so-separador':
+    'A placa precisa ter letras ou números. Só traço ou ponto não identifica um carro.',
+  'erro.veiculo.placa-repetida': 'Já existe um veículo com esta placa nesta oficina.',
+  'erro.veiculo.placa-de-arquivado':
+    'Já existe um veículo arquivado com esta placa nesta oficina. Não cadastre de novo: o dono pode mostrar os arquivados na lista de veículos e desarquivar.',
+  'erro.veiculo.modelo-obrigatorio': 'Informe o modelo.',
+  'erro.veiculo.cliente-obrigatorio': 'Escolha o cliente do veículo.',
+  'erro.veiculo.cliente-nao-encontrado': 'Cliente não encontrado. Escolha outro.',
+  'erro.veiculo.cliente-arquivado':
+    'Este cliente está arquivado e não recebe veículo. Escolha outro.',
+  'erro.veiculo.ano-invalido': 'O ano não foi aceito. Escreva só o número, como 2018.',
+  'erro.veiculo.ano-esvaziado':
+    'O ano está vazio. Escreva o ano, ou marque a opção de deixar o veículo sem ano.',
+  'erro.veiculo.quilometragem-invalida':
+    'A quilometragem não foi aceita. Escreva um número inteiro, sem vírgula, como 82000.',
+  'erro.veiculo.quilometragem-esvaziada':
+    'A quilometragem está vazia. Escreva o número, ou marque a opção de deixar o veículo sem quilometragem.',
+  'erro.veiculo.vencimento-invalido': 'A data não foi aceita. Escreva como 31/03/2027.',
+  'erro.veiculo.vencimento-esvaziado':
+    'A data do shaken está vazia. Escreva a data, ou marque a opção de deixar o veículo sem ela.',
+  'erro.veiculo.nao-encontrado': 'Veículo não encontrado. Volte para a lista e procure de novo.',
   'erro.dado-invalido':
     'Algum campo não foi aceito. Confira o que foi digitado, em especial o tamanho dos textos, e tente de novo.',
   'erro.sem-permissao': 'Seu usuário não tem permissão para isso. Só o dono da oficina pode fazer.',

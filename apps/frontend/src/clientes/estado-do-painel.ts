@@ -26,11 +26,23 @@
  *    por isso que um rascunho nunca fica, dentro de um formulário, debaixo de uma sessão que não é
  *    a em que foi digitado: ou a marca é a mesma, ou o estado recomeça do zero (item 2).
  *
+ * O estado é o do BALCÃO inteiro: a parte de veículo é o campo `veiculos`
+ * (`veiculos/estado-de-veiculos.ts`), e `tela` diz qual dos dois cadastros está à vista. Um estado
+ * só para que as cinco regras acima valham para o veículo sem serem escritas de novo.
+ *
  * O rascunho vive só na memória da aba — nunca em armazenamento do navegador, que guardaria nome e
  * telefone de cliente no aparelho do balcão.
  */
 import type { ChaveDeTexto } from '../i18n/dicionario-pt';
 import type { SessaoDaTela } from '../sessao/ler-sessao';
+import {
+  reduzirVeiculos,
+  temRascunhoDeVeiculo,
+  VEICULOS_INICIAL,
+  type EstadoDeVeiculos,
+  type EventoDeVeiculo,
+} from '../veiculos/estado-de-veiculos';
+import type { CampoDoVeiculo } from '../veiculos/veiculos';
 import type { CampoDoCliente, Cliente, Falha, FichaDoCliente } from './clientes';
 import { chaveDoCodigo } from './texto-do-codigo';
 
@@ -43,6 +55,13 @@ export const RASCUNHO_VAZIO: Rascunho = Object.freeze({
   observacao: '',
 });
 
+/** Qual cadastro está à vista. */
+export type Tela = 'CLIENTES' | 'VEICULOS';
+export const TELAS = { clientes: 'CLIENTES', veiculos: 'VEICULOS' } as const satisfies Record<
+  string,
+  Tela
+>;
+
 export type Visao =
   | { readonly tipo: 'LISTA' }
   | { readonly tipo: 'FICHA'; readonly ficha: FichaDoCliente }
@@ -52,7 +71,7 @@ export type Visao =
 /** O que a tela mostra de uma falha: uma chave do dicionário, nunca código nem texto da API. */
 export interface FalhaDaTela {
   readonly chave: ChaveDeTexto;
-  readonly campo?: CampoDoCliente;
+  readonly campo?: CampoDoCliente | CampoDoVeiculo;
   /** O código que o dono informa ao suporte (RG-010). Não identifica oficina nem pessoa. */
   readonly correlacao?: string;
 }
@@ -67,6 +86,10 @@ const SEM_PARECIDOS: Parecidos = Object.freeze({ clientes: [], cortada: false })
 export interface EstadoDoPainel {
   readonly fase: 'ABRINDO' | 'ABERTA' | 'ENCERRADA' | 'INDISPONIVEL';
   readonly sessao: SessaoDaTela | null;
+  /** A tela da página aberta: é nela que uma sessão nova começa. */
+  readonly telaDaPagina: Tela;
+  readonly tela: Tela;
+  readonly veiculos: EstadoDeVeiculos;
   readonly visao: Visao;
   /** O que está no campo de busca. */
   readonly busca: string;
@@ -85,6 +108,9 @@ export interface EstadoDoPainel {
 export const ESTADO_INICIAL: EstadoDoPainel = Object.freeze<EstadoDoPainel>({
   fase: 'ABRINDO',
   sessao: null,
+  telaDaPagina: 'CLIENTES',
+  tela: 'CLIENTES',
+  veiculos: VEICULOS_INICIAL,
   visao: { tipo: 'LISTA' },
   busca: '',
   buscaAplicada: '',
@@ -96,7 +122,13 @@ export const ESTADO_INICIAL: EstadoDoPainel = Object.freeze<EstadoDoPainel>({
   ocupada: false,
 });
 
+/** O estado limpo de uma página. */
+export function estadoInicial(tela: Tela): EstadoDoPainel {
+  return { ...ESTADO_INICIAL, telaDaPagina: tela, tela };
+}
+
 export type Evento =
+  | { readonly tipo: 'VEICULOS'; readonly evento: EventoDeVeiculo }
   | { readonly tipo: 'SESSAO_ABERTA'; readonly sessao: SessaoDaTela }
   | { readonly tipo: 'SESSAO_INDISPONIVEL' }
   | { readonly tipo: 'SESSAO_ENCERRADA' }
@@ -140,7 +172,21 @@ const RESPOSTAS: ReadonlySet<Evento['tipo']> = new Set([
 
 /** O rascunho fica como está, para a tela mostrá-lo junto da entrada: item 1 do cabeçalho. */
 function encerrada(estado: EstadoDoPainel): EstadoDoPainel {
-  return { ...estado, fase: 'ENCERRADA', sessao: null, lista: null, ocupada: false };
+  const { veiculos } = estado;
+  return {
+    ...estado,
+    fase: 'ENCERRADA',
+    sessao: null,
+    lista: null,
+    ocupada: false,
+    // Nada do que a API mandou de veículo sobra; o rascunho e a tela ficam (item 1).
+    veiculos: {
+      ...veiculos,
+      lista: null,
+      doCliente: null,
+      seletor: { ...veiculos.seletor, opcoes: null, procurando: false },
+    },
+  };
 }
 
 export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel {
@@ -152,7 +198,7 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
       // Sessão nova na aba: começa do zero (item 2 do cabeçalho). Só a sessão que já estava
       // aberta e foi relida — o papel mudou — mantém o que está na tela.
       if (estado.fase !== 'ABERTA') {
-        return { ...ESTADO_INICIAL, fase: 'ABERTA', sessao: evento.sessao };
+        return { ...estadoInicial(estado.telaDaPagina), fase: 'ABERTA', sessao: evento.sessao };
       }
       // Item 5 do cabeçalho: outra marca é outra sessão. Não se adota: a desta aba acabou.
       if (estado.sessao === null || estado.sessao.marca !== evento.sessao.marca) {
@@ -167,6 +213,18 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
         sessao: evento.sessao,
         incluirArquivados: perdeArquivados ? false : estado.incluirArquivados,
         lista: perdeArquivados ? null : estado.lista,
+        // Quem deixou de ser dono também perde a lista de veículos, que trazia o nome de cliente
+        // arquivado (ADR-0027), e a busca por ele.
+        veiculos:
+          estado.sessao.papel === 'dono' && !ehDono(evento.sessao)
+            ? {
+                ...estado.veiculos,
+                incluirClienteArquivado: false,
+                incluirArquivados: false,
+                lista: null,
+                doCliente: null,
+              }
+            : estado.veiculos,
       };
     }
     case 'SESSAO_INDISPONIVEL':
@@ -179,7 +237,9 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
     case 'SAIU':
       // Sair de propósito leva tudo: sessão, lista, ficha, busca e rascunho. Diferente da sessão
       // que caiu, aqui o rascunho não fica à vista — quem saiu escolheu sair.
-      return { ...ESTADO_INICIAL, fase: 'ENCERRADA' };
+      return { ...estadoInicial(estado.telaDaPagina), fase: 'ENCERRADA' };
+    case 'VEICULOS':
+      return reduzirVeiculos(estado, evento.evento);
     case 'PRAZO_RENOVADO':
       return estado.sessao === null
         ? estado
@@ -235,7 +295,12 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
     case 'OCUPOU':
       return { ...estado, ocupada: true, falha: null };
     case 'FICHA_ABERTA':
-      return { ...estado, visao: { tipo: 'FICHA', ficha: evento.ficha }, falha: null };
+      return {
+        ...estado,
+        visao: { tipo: 'FICHA', ficha: evento.ficha },
+        falha: null,
+        veiculos: { ...estado.veiculos, doCliente: null },
+      };
     case 'FICHA_CHEGOU':
       return {
         ...estado,
@@ -246,6 +311,7 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
         ocupada: false,
         // A lista em memória pode estar velha: o cliente é novo, mudou, ou foi arquivado.
         lista: null,
+        veiculos: { ...estado.veiculos, lista: null, doCliente: null },
       };
     case 'FALHOU':
       // O rascunho não é tocado: falha não apaga o que foi digitado.
@@ -262,12 +328,15 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
 
 /** Se há algo digitado num formulário aberto: é o que a tela mostra junto da entrada. */
 export function temRascunho(estado: EstadoDoPainel): boolean {
+  if (estado.tela === 'VEICULOS') return temRascunhoDeVeiculo(estado.veiculos);
   if (estado.visao.tipo !== 'CADASTRO' && estado.visao.tipo !== 'EDICAO') return false;
   return Object.values(estado.rascunho).some((valor) => valor !== '');
 }
 
 /** A falha de um pedido, pronta para a tela. Sessão encerrada não passa por aqui: é fase. */
-export function falhaDe(falha: Exclude<Falha, { situacao: 'SESSAO_ENCERRADA' }>): FalhaDaTela {
+export function falhaDe(
+  falha: Exclude<Falha<CampoDoCliente | CampoDoVeiculo>, { situacao: 'SESSAO_ENCERRADA' }>,
+): FalhaDaTela {
   if (falha.situacao === 'RECUSADO') {
     const chave = chaveDoCodigo(falha.codigo);
     return falha.campo === undefined ? { chave } : { chave, campo: falha.campo };
@@ -284,6 +353,6 @@ const RECUSAS_DE_PERMISSAO: readonly string[] = ['SEG_SEM_PERMISSAO', 'API_SEM_P
  * Recusa por permissão diz que o papel que a tela conhece pode estar velho — o dono virou
  * mecânico com a aba aberta. A tela lê a sessão de novo e para de oferecer o que não pode.
  */
-export function ehRecusaDePermissao(falha: Falha): boolean {
+export function ehRecusaDePermissao(falha: Falha<string>): boolean {
   return falha.situacao === 'RECUSADO' && RECUSAS_DE_PERMISSAO.includes(falha.codigo);
 }

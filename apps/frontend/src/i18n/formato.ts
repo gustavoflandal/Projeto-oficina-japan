@@ -25,6 +25,26 @@ export function formatarIene(valor: number, idioma: Idioma): string {
   return `${valor < 0 ? '-' : ''}¥${digitos}`;
 }
 
+/** RG-002: inteiro com separador de milhar. Quilometragem, por exemplo. */
+export function formatarInteiro(valor: number, idioma: Idioma): string {
+  const separador = SEPARADOR_DE_MILHAR[exigirIdioma(idioma)];
+  if (!Number.isSafeInteger(valor) || valor < 0) {
+    throw new Error(`Medida precisa ser inteiro não negativo (RG-002); veio ${String(valor)}`);
+  }
+  return String(valor).replace(/\B(?=(\d{3})+$)/g, separador);
+}
+
+/**
+ * RG-004 [INVIOLÁVEL]: data SEM hora (`AAAA-MM-DD`), como o vencimento do shaken. É só reescrever
+ * as partes: passar por `Date` traria hora e fuso, e o dia andaria.
+ */
+export function formatarDia(dia: string, idioma: Idioma): string {
+  const montar = ORDEM_DA_DATA[exigirIdioma(idioma)];
+  const partes = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dia);
+  if (partes === null) throw new Error('Dia inválido: formatarDia recebe AAAA-MM-DD (RG-004)');
+  return montar(partes[3]!, partes[2]!, partes[1]!);
+}
+
 const FUSO_DA_OPERACAO = 'Asia/Tokyo';
 
 // A localidade aqui só tira os números das partes; a ordem e o separador são montados abaixo.
