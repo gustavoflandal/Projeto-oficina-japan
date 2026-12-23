@@ -18,10 +18,11 @@
  *
  * ADR-0023: a tela é desenhada para o balcão, dentro da moldura com a barra lateral.
  *
- * [DEBITO: não existe botão de sair, porque não existe rota de sair na API, e a página não apaga
- *  cookie `HttpOnly`. Num aparelho que passa de mão em mão no balcão, quem o pega está dentro até
- *  o teto da sessão. Botão que só trocasse de tela fingiria que saiu — sessão-alvo: a de
- *  endurecimento da entrada, junto com a revogação (LACUNA-017), antes da ASS-1]
+ * Sair: o botão da barra lateral. Antes de pedir, a tela PARA de renovar e espera a renovação que
+ * estiver no ar — a resposta dela, chegando depois, gravaria um cookie novo por cima do que a
+ * saída apagou. Depois confere que não há mais sessão (`sessao/sair.ts`); só então limpa o estado
+ * e vai para a entrada. Se não der para conferir, diz que não saiu. Sair tira o cookie deste
+ * navegador e não invalida o token: a sessão não tem registro no servidor (LACUNA-017).
  */
 import {
   useCallback,
@@ -55,6 +56,7 @@ import {
 import { renovarSessao } from '../../entrada/renovar';
 import { t, textosEm } from '../../i18n/textos';
 import { abrirSessao, type DependenciasDaSessao } from '../../sessao/ler-sessao';
+import { sairEConferir } from '../../sessao/sair';
 import { estadoDaSessao, precisaRenovar } from '../../sessao/vigia-da-sessao';
 import { FormularioDeEntrada } from '../entrar/formulario-de-entrada';
 import { MolduraDoBalcao } from '../moldura-do-balcao';
@@ -84,7 +86,17 @@ export function PainelDeClientes(): ReactElement {
   // O estado mais novo, para o relógio e para respostas que chegam depois.
   const atual = useRef(estado);
   atual.current = estado;
-  const renovando = useRef(false);
+  /** A renovação no ar, se houver: sair espera por ela. */
+  const renovando = useRef<Promise<void> | null>(null);
+  /** O usuário pediu para sair: nenhuma renovação nova começa. */
+  const saindoAgora = useRef(false);
+  const [saindo, definirSaindo] = useState(false);
+  const [saiu, definirSaiu] = useState(false);
+  /**
+   * Muda toda vez que a sessão deixa de estar aberta. Resposta de pedido feito numa sessão não
+   * entra na tela da seguinte, ainda que a seguinte já esteja aberta quando ela chega.
+   */
+  const geracao = useRef(0);
   const pedidoDaLista = useRef(0);
   const pedidoDeParecidos = useRef(0);
 
@@ -98,16 +110,32 @@ export function PainelDeClientes(): ReactElement {
       despachar({ tipo: 'FALHOU', falha: falhaDe(falha) });
       // Recusa por permissão diz que o papel que a tela conhece pode estar velho: lê de novo, para
       // parar de oferecer o que o usuário não pode mais fazer.
-      if (ehRecusaDePermissao(falha)) {
-        void abrirSessao(dependencias).then((aberta) => {
-          if (aberta.situacao === 'ABERTA')
-            despachar({ tipo: 'SESSAO_ABERTA', sessao: aberta.sessao });
-          if (aberta.situacao === 'ENCERRADA') despachar({ tipo: 'SESSAO_ENCERRADA' });
-        });
+      // Reler renova o cookie: não começa com a saída pedida, e a saída espera por ela.
+      if (ehRecusaDePermissao(falha) && !saindoAgora.current && renovando.current === null) {
+        renovando.current = abrirSessao(dependencias)
+          .then((aberta) => {
+            if (aberta.situacao === 'ABERTA') {
+              despachar({ tipo: 'SESSAO_ABERTA', sessao: aberta.sessao });
+            }
+            if (aberta.situacao === 'ENCERRADA') despachar({ tipo: 'SESSAO_ENCERRADA' });
+          })
+          .finally(() => {
+            renovando.current = null;
+          });
       }
     },
     [dependencias],
   );
+
+  useEffect(() => {
+    if (estado.fase !== 'ABERTA') geracao.current += 1;
+  }, [estado.fase]);
+
+  /** Devolve um teste: "a sessão em que este pedido saiu ainda é a da tela?" */
+  const nestaSessao = useCallback((): (() => boolean) => {
+    const doPedido = geracao.current;
+    return () => doPedido === geracao.current;
+  }, []);
 
   // Abertura: a aba não sabe nada da sessão até perguntar.
   useEffect(() => {
@@ -142,9 +170,9 @@ export function PainelDeClientes(): ReactElement {
         despachar({ tipo: 'SESSAO_ENCERRADA' });
         return;
       }
-      if (!precisaRenovar(sessao, instante) || renovando.current) return;
-      renovando.current = true;
-      void renovarSessao(dependencias)
+      if (saindoAgora.current || renovando.current !== null) return;
+      if (!precisaRenovar(sessao, instante)) return;
+      renovando.current = renovarSessao(dependencias)
         .then((renovada) => {
           if (renovada.situacao === 'RENOVADA') {
             despachar({ tipo: 'PRAZO_RENOVADO', expiraEm: renovada.expiraEm });
@@ -154,7 +182,7 @@ export function PainelDeClientes(): ReactElement {
           // Indisponível: não desloga. O próximo passo tenta de novo, enquanto o prazo valer.
         })
         .finally(() => {
-          renovando.current = false;
+          renovando.current = null;
         });
     };
     passo();
@@ -178,10 +206,11 @@ export function PainelDeClientes(): ReactElement {
     if (!faltaLista) return;
     pedidoDaLista.current += 1;
     const pedido = pedidoDaLista.current;
+    const aindaVale = nestaSessao();
     void listarClientes({ busca: buscaAplicada, arquivados: incluirArquivados }, dependencias).then(
       (resultado) => {
         // Resposta de um pedido que já foi trocado por outro não é a lista da tela.
-        if (pedido !== pedidoDaLista.current) return;
+        if (pedido !== pedidoDaLista.current || !aindaVale()) return;
         if (resultado.situacao === 'OK') {
           despachar({
             tipo: 'LISTA_CHEGOU',
@@ -193,15 +222,17 @@ export function PainelDeClientes(): ReactElement {
         }
       },
     );
-  }, [faltaLista, buscaAplicada, incluirArquivados, dependencias, tratar]);
+  }, [faltaLista, buscaAplicada, incluirArquivados, dependencias, tratar, nestaSessao]);
 
-  const receberFicha = useCallback(
-    (resultado: ResultadoDaFicha): void => {
+  /** Para a resposta de uma gravação. Chame ANTES de pedir: guarda de que sessão o pedido saiu. */
+  const receberFicha = useCallback((): ((resultado: ResultadoDaFicha) => void) => {
+    const aindaVale = nestaSessao();
+    return (resultado) => {
+      if (!aindaVale()) return;
       if (resultado.situacao === 'OK') despachar({ tipo: 'FICHA_CHEGOU', ficha: resultado.ficha });
       else tratar(resultado);
-    },
-    [tratar],
-  );
+    };
+  }, [tratar, nestaSessao]);
 
   function aoProcurar(evento: FormEvent<HTMLFormElement>): void {
     evento.preventDefault();
@@ -214,7 +245,9 @@ export function PainelDeClientes(): ReactElement {
   }
 
   function aoAbrir(cliente: Cliente): void {
+    const aindaVale = nestaSessao();
     void abrirCliente(cliente.id, dependencias).then((resultado) => {
+      if (!aindaVale()) return;
       if (resultado.situacao === 'OK') despachar({ tipo: 'FICHA_ABERTA', ficha: resultado.ficha });
       else tratar(resultado);
     });
@@ -230,8 +263,9 @@ export function PainelDeClientes(): ReactElement {
       despachar({ tipo: 'PARECIDOS_CHEGARAM', clientes: [], cortada: false });
       return;
     }
+    const aindaVale = nestaSessao();
     void clientesParecidos({ nome, telefone }, dependencias).then((resultado) => {
-      if (pedido !== pedidoDeParecidos.current) return;
+      if (pedido !== pedidoDeParecidos.current || !aindaVale()) return;
       if (resultado.situacao === 'OK') {
         despachar({
           tipo: 'PARECIDOS_CHEGARAM',
@@ -250,22 +284,49 @@ export function PainelDeClientes(): ReactElement {
     if (estado.ocupada) return;
     const { visao, rascunho } = estado;
     if (visao.tipo !== 'CADASTRO' && visao.tipo !== 'EDICAO') return;
+    const receber = receberFicha();
     despachar({ tipo: 'OCUPOU' });
     const gravacao =
       visao.tipo === 'CADASTRO'
         ? criarCliente(rascunho, dependencias)
         : editarCliente(visao.ficha.id, rascunho, dependencias);
-    void gravacao.then(receberFicha);
+    void gravacao.then(receber);
   }
 
   function aoMudarArquivado(arquivar: boolean): void {
     if (estado.ocupada || estado.visao.tipo !== 'FICHA') return;
     const { id } = estado.visao.ficha;
+    const receber = receberFicha();
     despachar({ tipo: 'OCUPOU' });
     const gravacao = arquivar
       ? arquivarCliente(id, dependencias)
       : desarquivarCliente(id, dependencias);
-    void gravacao.then(receberFicha);
+    void gravacao.then(receber);
+  }
+
+  /**
+   * Sair. Para de renovar, espera a renovação no ar, sai e confere. Só com a saída conferida o
+   * estado é limpo e a página vai para a entrada; senão, a tela diz que NÃO saiu.
+   */
+  function aoSair(): void {
+    if (saindoAgora.current) return;
+    saindoAgora.current = true;
+    definirSaindo(true);
+    void (renovando.current ?? Promise.resolve())
+      .then(() => sairEConferir(dependencias))
+      .then((resultado) => {
+        if (resultado === 'SAIU') {
+          despachar({ tipo: 'SAIU' });
+          definirSaiu(true);
+          // Carga inteira, no lugar desta página: nada do que estava na memória da aba sobra, e
+          // "voltar" não traz a lista de volta.
+          window.location.replace(ENTRADA);
+          return;
+        }
+        saindoAgora.current = false;
+        definirSaindo(false);
+        despachar({ tipo: 'FALHOU', falha: { chave: 'erro.sair' } });
+      });
   }
 
   /**
@@ -281,6 +342,11 @@ export function PainelDeClientes(): ReactElement {
         despachar({ tipo: 'SESSAO_ABERTA', sessao: aberta.sessao });
       })
       .finally(() => definirReabrindo(false));
+  }
+
+  if (saiu) {
+    // A caminho da entrada. Nada da oficina na tela enquanto a página troca.
+    return <main className={PAGINA} />;
   }
 
   if (estado.fase === 'ENCERRADA' && !reabrindo) {
@@ -329,7 +395,7 @@ export function PainelDeClientes(): ReactElement {
   const prazo = agora === null ? null : estadoDaSessao(sessao, agora);
   const { visao } = estado;
   return (
-    <MolduraDoBalcao textos={textos} atual={TELA_DE_CLIENTES}>
+    <MolduraDoBalcao textos={textos} atual={TELA_DE_CLIENTES} saindo={saindo} aoSair={aoSair}>
       {prazo !== null && prazo.tipo === 'TERMINANDO' ? (
         <AvisoDeSessao textos={textos} minutos={prazo.minutos} />
       ) : null}

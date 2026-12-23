@@ -5,7 +5,8 @@
  * A tela atual é marcada com `aria-current`, com peso de letra e com uma barra ao lado: não só
  * por cor (RG-011).
  *
- * Não há botão de sair: a rota não existe na API (ver o DEBITO em `painel-de-clientes.tsx`).
+ * Sair é BOTÃO, não link: nenhum endereço desloga por GET. Ele tira o cookie deste navegador e
+ * não invalida o token (`sessao/sair.ts` diz o limite inteiro).
  */
 import type { ReactElement } from 'react';
 import type { ChaveDeTexto } from '../i18n/dicionario-pt';
@@ -21,13 +22,23 @@ const ENTRADA_ATUAL =
   'flex min-h-12 items-center border-l-4 border-ambar bg-white/15 px-4 text-lg font-semibold ' +
   'text-white underline underline-offset-4 focus:outline-none focus:ring-4 focus:ring-ambar';
 
+const SAIR =
+  'flex min-h-12 w-full items-center justify-center rounded-lg border-2 border-white/60 px-4 ' +
+  'text-lg font-semibold text-white hover:bg-white/10 focus:outline-none focus:ring-4 ' +
+  'focus:ring-ambar disabled:opacity-70 sm:w-auto lg:w-full';
+
 export function BarraLateral({
   textos,
   atual,
+  saindo,
+  aoSair,
 }: {
   readonly textos: (chave: ChaveDeTexto) => string;
   /** O endereço da tela em que se está. */
   readonly atual: string;
+  /** O pedido de sair está em andamento. */
+  readonly saindo: boolean;
+  readonly aoSair: () => void;
 }): ReactElement {
   return (
     <nav aria-label={textos('navegacao.rotulo')} className={BARRA}>
@@ -47,6 +58,11 @@ export function BarraLateral({
           </li>
         ))}
       </ul>
+      <div className="mt-3 lg:absolute lg:inset-x-0 lg:bottom-0 lg:mt-0 lg:border-t lg:border-white/15 lg:p-4">
+        <button type="button" className={SAIR} disabled={saindo} onClick={aoSair}>
+          {textos(saindo ? 'navegacao.saindo' : 'navegacao.sair')}
+        </button>
+      </div>
     </nav>
   );
 }

@@ -2,7 +2,7 @@
  * O estado da tela de clientes e o que cada acontecimento faz com ele. Função pura: os pedidos e
  * os temporizadores ficam em `app/clientes/painel-de-clientes.tsx`.
  *
- * Três coisas são garantidas AQUI, e não na boa vontade de quem desenha a tela:
+ * Quatro coisas são garantidas AQUI, e não na boa vontade de quem desenha a tela:
  *
  * 1. A sessão cai no meio do trabalho (ADR-0021, teto de 12 horas) e o que foi digitado NÃO SOME
  *    DA VISTA. `SESSAO_ENCERRADA` troca a fase e mais nada do que é do usuário: o rascunho fica no
@@ -16,6 +16,9 @@
  * 3. RN-02-013 [INVIOLÁVEL]: quem não é dono nunca fica com `incluirArquivados` ligado, venha o
  *    pedido de onde vier. A API já recusa; isto é para a tela não mentir sobre o que o usuário
  *    pode fazer.
+ *
+ * 4. SAIR DE PROPÓSITO leva tudo, inclusive o rascunho (`SAIU`), e resposta de pedido que chega
+ *    com a sessão fechada é descartada.
  *
  * O rascunho vive só na memória da aba — nunca em armazenamento do navegador, que guardaria nome e
  * telefone de cliente no aparelho do balcão.
@@ -91,6 +94,8 @@ export type Evento =
   | { readonly tipo: 'SESSAO_ABERTA'; readonly sessao: SessaoDaTela }
   | { readonly tipo: 'SESSAO_INDISPONIVEL' }
   | { readonly tipo: 'SESSAO_ENCERRADA' }
+  /** O usuário saiu de propósito, e a saída foi conferida. */
+  | { readonly tipo: 'SAIU' }
   | { readonly tipo: 'ABRINDO_DE_NOVO' }
   | { readonly tipo: 'PRAZO_RENOVADO'; readonly expiraEm: number }
   | { readonly tipo: 'BUSCA_DIGITADA'; readonly texto: string }
@@ -118,7 +123,19 @@ export type Evento =
 
 const ehDono = (sessao: SessaoDaTela | null): boolean => sessao !== null && sessao.papel === 'dono';
 
+/** Respostas de pedido. Só valem com sessão aberta: a que chega depois não é de ninguém. */
+const RESPOSTAS: ReadonlySet<Evento['tipo']> = new Set([
+  'PRAZO_RENOVADO',
+  'LISTA_CHEGOU',
+  'PARECIDOS_CHEGARAM',
+  'FICHA_ABERTA',
+  'FICHA_CHEGOU',
+]);
+
 export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel {
+  // Resposta que chega depois de a sessão cair, ou de o usuário sair, não ressuscita lista, ficha
+  // nem prazo: é dado da sessão que acabou.
+  if (estado.fase !== 'ABERTA' && RESPOSTAS.has(evento.tipo)) return estado;
   switch (evento.tipo) {
     case 'SESSAO_ABERTA': {
       // Sessão nova na aba: começa do zero (item 2 do cabeçalho). Só a sessão que já estava
@@ -145,6 +162,10 @@ export function reduzir(estado: EstadoDoPainel, evento: Evento): EstadoDoPainel 
     case 'SESSAO_ENCERRADA':
       // O rascunho fica como está, para a tela mostrá-lo junto da entrada: item 1 do cabeçalho.
       return { ...estado, fase: 'ENCERRADA', sessao: null, lista: null, ocupada: false };
+    case 'SAIU':
+      // Sair de propósito leva tudo: sessão, lista, ficha, busca e rascunho. Diferente da sessão
+      // que caiu, aqui o rascunho não fica à vista — quem saiu escolheu sair.
+      return { ...ESTADO_INICIAL, fase: 'ENCERRADA' };
     case 'PRAZO_RENOVADO':
       return estado.sessao === null
         ? estado

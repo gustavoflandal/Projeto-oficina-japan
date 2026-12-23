@@ -37,6 +37,8 @@ interface Prova {
   readonly naApi: { readonly metodo: string; readonly caminho: string };
   /** A entrada é a única rota sem sessão: não leva cookie, e é ela que o recebe. */
   readonly levaCookie: boolean;
+  /** O que a API responde ao pedido legítimo, e a situação que a rota devolve. Padrão: 200. */
+  readonly aceito?: { readonly status: number; readonly cookie: string };
 }
 
 const PROVAS: Readonly<Record<string, Prova>> = {
@@ -48,6 +50,14 @@ const PROVAS: Readonly<Record<string, Prova>> = {
   '/api/autenticacao/renovar': {
     naApi: { metodo: 'POST', caminho: '/autenticacao/renovar' },
     levaCookie: true,
+  },
+  '/api/autenticacao/sair': {
+    naApi: { metodo: 'POST', caminho: '/autenticacao/sair' },
+    levaCookie: true,
+    aceito: {
+      status: 204,
+      cookie: 'oficina_sessao=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict; Secure',
+    },
   },
   '/api/autenticacao/sessao': {
     naApi: { metodo: 'GET', caminho: '/autenticacao/sessao' },
@@ -124,6 +134,13 @@ describe.each(rotas)('%s', (trilha, arquivo) => {
     chamadas = [];
     vi.stubGlobal('fetch', async (url: unknown, init?: RequestInit) => {
       chamadas.push({ url: String(url), init: init ?? {} });
+      const aceito = PROVAS[trilha]?.aceito;
+      if (aceito !== undefined) {
+        return new Response(null, {
+          status: aceito.status,
+          headers: { 'set-cookie': aceito.cookie },
+        });
+      }
       return new Response('{"expiraEmSegundos":900,"idioma":"pt-BR"}', {
         status: 200,
         headers: { 'set-cookie': COOKIE_DA_API },
@@ -181,7 +198,7 @@ describe.each(rotas)('%s', (trilha, arquivo) => {
     const resposta = await atender(
       pedido({ origin: ORIGEM, cookie: COOKIE, 'sec-fetch-site': 'same-origin' }),
     );
-    expect(resposta.status).toBe(200);
+    expect(resposta.status).toBe(prova!.aceito?.status ?? 200);
     expect(chamadas).toHaveLength(1);
     expect(chamadas[0]!.url).toBe(`${API}${prova!.naApi.caminho}`);
     expect(chamadas[0]!.init.method).toBe(prova!.naApi.metodo);

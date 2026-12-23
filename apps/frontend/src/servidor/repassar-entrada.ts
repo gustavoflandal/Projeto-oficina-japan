@@ -31,7 +31,7 @@
  *  repasse terá de levar o endereço à API de um jeito que ela possa confiar — sessão-alvo: a de
  *  endurecimento da autenticação, antes da ASS-1]
  * As rotas de dado (CAD-1, Task 7) moram em `repassar-dados.ts` e usam as conferências daqui, que
- * por isso são exportadas. A prova de que NENHUMA rota escapa é `app/api/rotas.spec.ts`: ele acha
+ * por isso são exportadas; a saída mora em `repassar-saida.ts`. A prova de que NENHUMA rota escapa é `app/api/rotas.spec.ts`: ele acha
  * as rotas no disco e reprova a que não tiver prova de conferência e de repasse da origem.
  */
 import { CABECALHO_DE_CORRELACAO, lerCorrelacao } from '../entrada/correlacao';

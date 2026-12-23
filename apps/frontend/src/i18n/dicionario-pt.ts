@@ -41,6 +41,8 @@ export const dicionarioPt = {
   // Barra lateral do balcão (ADR-0023). Só entra o que tem tela.
   'navegacao.rotulo': 'Navegação principal',
   'navegacao.clientes': 'Clientes',
+  'navegacao.sair': 'Sair',
+  'navegacao.saindo': 'Saindo…',
 
   // Lista de clientes (DOC-02 §6).
   'clientes.titulo': 'Clientes',
@@ -87,6 +89,9 @@ export const dicionarioPt = {
   // Erros. A API manda código; a tela mostra texto (`clientes/texto-do-codigo.ts`).
   'erro.indisponivel': 'Não foi possível concluir agora. Tente de novo em instantes.',
   'erro.codigo-para-o-suporte': 'Se continuar, informe este código ao suporte:',
+  // Não fingir que saiu: se não deu para conferir, a sessão pode continuar aberta.
+  'erro.sair':
+    'Não foi possível sair agora. A sessão continua aberta neste aparelho: tente sair de novo.',
   'erro.desconhecido': 'O pedido foi recusado. Tente de novo; se continuar, fale com o suporte.',
   'erro.cliente.nome-obrigatorio': 'Informe o nome do cliente.',
   'erro.cliente.nome-so-separador':

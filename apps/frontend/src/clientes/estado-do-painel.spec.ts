@@ -164,6 +164,50 @@ describe('a sessão cai no meio do trabalho (ADR-0021): o digitado fica à vista
   });
 });
 
+describe('sair de propósito: o estado da oficina vai embora inteiro', () => {
+  test('saiu no meio de um cadastro: nada fica — nem rascunho, nem lista, nem sessão', () => {
+    const depois = reduzir(cadastroPelaMetade(), { tipo: 'SAIU' });
+    expect(depois).toEqual({ ...ESTADO_INICIAL, fase: 'ENCERRADA' });
+    // Diferente da sessão que caiu: quem saiu de propósito não deixa rascunho à vista.
+    expect(temRascunho(depois)).toBe(false);
+    expect(JSON.stringify(depois)).not.toMatch(/Gustavo|090-1234|amanhã|山田/);
+  });
+
+  test('saiu com ficha aberta, busca digitada e arquivados marcados: nada fica', () => {
+    const depois = aplicar(
+      [
+        { tipo: 'BUSCA_DIGITADA', texto: 'yamada' },
+        { tipo: 'LISTA_PEDIDA', busca: 'yamada', incluirArquivados: true },
+        { tipo: 'FICHA_ABERTA', ficha },
+        { tipo: 'SAIU' },
+      ],
+      aberto(),
+    );
+    expect(depois).toEqual({ ...ESTADO_INICIAL, fase: 'ENCERRADA' });
+  });
+
+  test('quem entra depois de alguém sair começa do zero', () => {
+    const depois = aplicar(
+      [{ tipo: 'SAIU' }, { tipo: 'SESSAO_ABERTA', sessao: doMecanico }],
+      cadastroPelaMetade(),
+    );
+    expect(depois).toEqual({ ...ESTADO_INICIAL, fase: 'ABERTA', sessao: doMecanico });
+  });
+
+  test('resposta que chega depois de sair não ressuscita nada', () => {
+    const saiu = reduzir(aberto(), { tipo: 'SAIU' });
+    for (const atrasado of [
+      { tipo: 'LISTA_CHEGOU', clientes: [cliente], cortada: false },
+      { tipo: 'FICHA_CHEGOU', ficha },
+      { tipo: 'FICHA_ABERTA', ficha },
+      { tipo: 'PARECIDOS_CHEGARAM', clientes: [cliente], cortada: false },
+      { tipo: 'PRAZO_RENOVADO', expiraEm: T0 + 1 },
+    ] as const) {
+      expect(reduzir(saiu, atrasado), atrasado.tipo).toEqual(saiu);
+    }
+  });
+});
+
 describe('arquivados: o estado do mecânico nunca pede (RN-02-013 [INVIOLÁVEL])', () => {
   test('o dono marca e a lista é pedida de novo com arquivados', () => {
     const depois = reduzir(aberto(doDono), {

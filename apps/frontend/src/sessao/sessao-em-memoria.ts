@@ -10,13 +10,10 @@
  * - Recarregar a página apaga esta memória, mas não a sessão. A aba recarregada não sabe o prazo
  *   nem o idioma até perguntar: renovar devolve o prazo, e `ler-sessao.ts` lê o idioma, o papel e
  *   o fim da sessão. É assim que a tela de clientes abre, recarregada ou não.
- * - O cookie fica no aparelho até vencer. Fechar a aba não encerra mais a sessão, e a página não
- *   consegue apagar um cookie `HttpOnly`.
- *   [DEBITO: não existe rota de sair. Num celular que passa de mão em mão, quem pega o aparelho
- *    está dentro enquanto o cookie valer, e nada na tela o apaga. A Task 7 da CAD-1 entregou a
- *    primeira tela depois da entrada SEM botão de sair, porque a rota não existe na API e botão
- *    que só trocasse de tela fingiria que saiu — sessão-alvo: a de endurecimento da entrada,
- *    junto com a revogação da LACUNA-017, antes da ASS-1]
+ * - O cookie fica no aparelho até vencer. Fechar a aba não encerra a sessão, e a página não
+ *   consegue apagar um cookie `HttpOnly`: quem o apaga é a API, pelo botão de sair (`sair.ts`).
+ *   Sair tira o cookie deste navegador e não invalida o token — a sessão não tem registro no
+ *   servidor (LACUNA-017).
  * - Script injetado não lê o token, mas ainda faz pedidos com a sessão enquanto a aba está aberta.
  */
 import type { Idioma } from '../i18n/idioma';

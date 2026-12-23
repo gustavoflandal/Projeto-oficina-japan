@@ -7,7 +7,11 @@ import { BarraLateral } from './barra-lateral';
 import { semInternos, textoVisivel } from './clientes/apoio-de-teste';
 import { ENTRADAS_DA_BARRA } from './navegacao';
 
-const html = renderToStaticMarkup(<BarraLateral textos={t} atual="/clientes" />);
+const desenhar = (atual = '/clientes', saindo = false): string =>
+  renderToStaticMarkup(
+    <BarraLateral textos={t} atual={atual} saindo={saindo} aoSair={() => undefined} />,
+  );
+const html = desenhar();
 
 describe('barra lateral do balcão (ADR-0023, telas-e-navegacao.md)', () => {
   test('é navegação com nome, e mostra o que o sistema é', () => {
@@ -33,7 +37,8 @@ describe('barra lateral do balcão (ADR-0023, telas-e-navegacao.md)', () => {
   });
 
   test('não há entrada desabilitada nem promessa de "em breve"', () => {
-    expect(html).not.toMatch(/aria-disabled|disabled=""/);
+    expect(html).not.toMatch(/aria-disabled/);
+    expect(html).not.toMatch(/<a [^>]*disabled/);
     expect(textoVisivel(html)).not.toMatch(
       /em breve|shaken|catálogo|configuração|ordem de serviço/i,
     );
@@ -41,14 +46,28 @@ describe('barra lateral do balcão (ADR-0023, telas-e-navegacao.md)', () => {
 
   test('a tela em que se está vem marcada para leitor de tela, e não só por cor (RG-011)', () => {
     expect(html).toMatch(/<a [^>]*href="\/clientes"[^>]*aria-current="page"/);
-    const fora = renderToStaticMarkup(<BarraLateral textos={t} atual="/outra" />);
+    const fora = desenhar('/outra');
     expect(fora).not.toContain('aria-current');
   });
 
-  test('não há botão de sair: a rota não existe, e botão que só trocasse de tela fingiria', () => {
-    expect(html).not.toContain('<button');
-    expect(textoVisivel(html)).not.toMatch(/sair/i);
+  test('há UM botão, e é o de sair', () => {
+    const botoes = [...html.matchAll(/<button[^>]*>(.*?)<\/button>/gs)].map((achado) =>
+      textoVisivel(achado[1] ?? ''),
+    );
+    expect(botoes).toEqual([dicionarioPt['navegacao.sair']]);
+    expect(html).toMatch(/<button[^>]*type="button"/);
     expect(() => semInternos(html)).not.toThrow();
+  });
+
+  test('saindo: o botão fica desabilitado e diz que está saindo — um toque só', () => {
+    const saindo = desenhar('/clientes', true);
+    expect(saindo).toMatch(/<button[^>]*disabled=""/);
+    expect(textoVisivel(saindo)).toContain(dicionarioPt['navegacao.saindo']);
+    expect(html).not.toMatch(/<button[^>]*disabled=""/);
+  });
+
+  test('sair é botão, não link: nenhum endereço desloga por GET', () => {
+    expect([...html.matchAll(/href="([^"]+)"/g)].map((achado) => achado[1])).toEqual(['/clientes']);
   });
 
   test('balcão primeiro: a barra é lateral e fixa na tela grande, e vira faixa no alto no celular', () => {
