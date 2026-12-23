@@ -61,7 +61,7 @@ telefone, e é usada só para comparar, procurar e ordenar.
 | RN-02-011 | Ao cadastrar, a tela mostra os clientes existentes cuja forma normalizada de nome ou de telefone seja **igual** à digitada. Igualdade, não trecho: por trecho, meia oficina viraria possível duplicata. É aviso, não bloqueio. | comum |
 | RN-02-012 | A lista devolve no máximo 200 clientes e diz quando houve corte. Oficina que importar planilha (DOC-07) passa de 200 no primeiro dia, e lista sem teto trava o balcão. | comum |
 | RN-02-013 | **Na busca e na lista**, só o dono pode incluir arquivados, e eles vêm marcados em texto. Sem isso, arquivar não teria volta: desarquivar existe e não haveria como achar quem desarquivar. O mecânico não recebe arquivado em busca nem em lista, nem pedindo. | `[INVIOLÁVEL]` |
-| RN-02-014 | **Cliente alcançado pelo identificador abre para qualquer papel, arquivado ou não**, marcado em texto, e o mecânico pode editá-lo (RN-02-010). Arquivar tira da rotina do balcão, não esconde do mecânico: quem chega à ficha pelo veículo que está no pátio precisa saber de quem é o carro. | comum |
+| RN-02-014 | **Cliente alcançado pelo identificador abre para qualquer papel, arquivado ou não**, marcado em texto, e o mecânico pode editá-lo (RN-02-010). Arquivar tira da rotina do balcão, não esconde do mecânico: quem chega à ficha pelo veículo que está no pátio precisa saber de quem é o carro. **Na lista de veículos vale o ADR-0027**: para o mecânico o cliente arquivado vem sem nome e sem identificador, e o nome aparece ao abrir o veículo. | comum |
 
 ## 5. Cenários
 

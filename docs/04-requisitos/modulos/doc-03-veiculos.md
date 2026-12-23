@@ -243,11 +243,21 @@ Cenário: consulta sem contexto de oficina falha
 
 | Tela | Mostra | O usuário faz | Não aparece |
 | --- | --- | --- | --- |
-| Lista de veículos | Placa, modelo, cliente e a data do vencimento do shaken, com "vencido" em texto quando for o caso. **O dono pode ligar "incluir arquivados"**, e eles vêm marcados em texto (ADR-0028) | Procura por placa, modelo ou cliente; abre a ficha; cadastra; **o dono inclui arquivados e desarquiva dali** | Identificador interno (RG-010), **veículo arquivado para o mecânico, nem pedindo**, janela de 90/60/30 dias (é DOC-06) |
+| Lista de veículos | Placa, modelo, cliente e a data do vencimento do shaken, com "vencido" em texto quando for o caso. **Para o mecânico, cliente arquivado aparece como arquivado, sem o nome e sem o identificador (ADR-0027)** — o nome vem ao abrir o veículo. **O dono pode ligar "incluir arquivados"**, e eles vêm marcados em texto (ADR-0028) | Procura por placa, modelo ou cliente; abre a ficha; cadastra; **o dono inclui arquivados e desarquiva dali** | Identificador interno (RG-010), **veículo arquivado para o mecânico, nem pedindo**, janela de 90/60/30 dias (é DOC-06) |
 | Ficha do veículo | Dados, cliente atual e o histórico de ordens de serviço | Edita, troca o dono, arquiva (só dono) | Valor de serviço enquanto a OS-1A não existir. Botão de apagar, que não existe (RN-03-010) |
 | Cadastro e edição | Placa, cliente, modelo, ano, quilometragem, vencimento, observação | Preenche e grava | Chassi, cor, combustível, 車検証 |
 
 O vencido é marcado com texto, nunca só com cor (RG-011).
+
+**A lista tem duas formas, conforme o papel (ADR-0027).** Para o **dono**, o cliente aparece com nome e
+identificador, arquivado ou não. Para o **mecânico**, o cliente arquivado aparece **marcado como
+arquivado, sem nome e sem identificador** — ele vê que o carro tem dono arquivado, e não quem é. **Ao
+abrir o veículo, o nome vem para os dois papéis**, porque aí o acesso é pelo identificador e vale a
+RN-02-014: quem chega pelo carro que está no pátio precisa saber de quem ele é.
+
+A diferença é resolvida **na consulta, no servidor** — o nome do cliente arquivado não sai do banco
+para o mecânico. **Não é máscara de tela.** Esconder na tela protegeria só quem não sabe olhar a
+resposta.
 
 ## 7. Saídas impressas
 
