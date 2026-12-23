@@ -66,11 +66,11 @@ export interface ListaDeVeiculos {
   readonly cortada: boolean;
 }
 
-/** O que a rota repassa da consulta. `pedeArquivados` é só o pedido: quem decide é o papel. */
+/** O que a rota repassa da consulta. `pedeClienteArquivado` é só o pedido: quem decide é o papel. */
 export interface PedidoDeLista {
   readonly busca?: string;
   readonly clienteId?: string;
-  readonly pedeArquivados: boolean;
+  readonly pedeClienteArquivado: boolean;
 }
 
 /** `[PREMISSA: o DOC-03 não diz teto; o mesmo da lista de clientes, RN-02-012]` */
@@ -311,7 +311,7 @@ export class VeiculoService {
     };
     return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
       const incluirClientesArquivados =
-        pedido.pedeArquivados === true && (await autorEhDono(conexao, transacao.autorId));
+        pedido.pedeClienteArquivado === true && (await autorEhDono(conexao, transacao.autorId));
       const linhas = await this.repositorio.listar(conexao, transacao.empresaId, filtro, {
         hoje: hojeEmJst(),
         limite: LIMITE_DA_LISTA_DE_VEICULOS + 1,

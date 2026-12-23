@@ -1103,7 +1103,7 @@ describe('Busca de veículo pelo nome de cliente arquivado (RN-02-013 e RN-02-01
     for (const consulta of [
       'busca=zulmira',
       'busca=Arquivada',
-      'busca=zulmira&arquivados=incluir',
+      'busca=zulmira&cliente_arquivado=incluir',
     ]) {
       expect(await pedir(oficina.mecanico, consulta), consulta).toEqual([]);
     }
@@ -1113,7 +1113,7 @@ describe('Busca de veículo pelo nome de cliente arquivado (RN-02-013 e RN-02-01
 
   test('o dono, incluindo arquivados, acha; sem pedir, não', async () => {
     const { oficina } = await montar();
-    expect(await pedir(oficina.dono, 'busca=zulmira&arquivados=incluir')).toEqual(['Q 1']);
+    expect(await pedir(oficina.dono, 'busca=zulmira&cliente_arquivado=incluir')).toEqual(['Q 1']);
     expect(await pedir(oficina.dono, 'busca=zulmira')).toEqual([]);
   });
 
@@ -1122,7 +1122,7 @@ describe('Busca de veículo pelo nome de cliente arquivado (RN-02-013 e RN-02-01
     await admin.query(`update plataforma.usuario set papel = 'mecanico' where id = $1`, [
       oficina.donoId,
     ]);
-    expect(await pedir(oficina.dono, 'busca=zulmira&arquivados=incluir')).toEqual([]);
+    expect(await pedir(oficina.dono, 'busca=zulmira&cliente_arquivado=incluir')).toEqual([]);
   });
 
   // RN-02-014: chegar pelo veículo mostra de quem é o carro.
@@ -1137,15 +1137,17 @@ describe('Busca de veículo pelo nome de cliente arquivado (RN-02-013 e RN-02-01
     expect((await abrir(oficina.mecanico, doArquivado.id)).cliente).toEqual(cliente);
   });
 
-  test('arquivados=incluir não traz veículo arquivado, e outro valor é recusado', async () => {
+  test('cliente_arquivado=incluir não traz veículo arquivado, e outro valor é recusado', async () => {
     const { oficina, doArquivado } = await montar();
     await arquivar(oficina.dono, 'veiculos', doArquivado.id);
-    expect(await pedir(oficina.dono, 'arquivados=incluir')).toEqual(['Q 2']);
-    expect(await pedir(oficina.dono, 'busca=zulmira&arquivados=incluir')).toEqual([]);
+    expect(await pedir(oficina.dono, 'cliente_arquivado=incluir')).toEqual(['Q 2']);
+    expect(await pedir(oficina.dono, 'busca=zulmira&cliente_arquivado=incluir')).toEqual([]);
+    // `arquivados` é recusado: fica livre para o veículo arquivado (LACUNA-023).
     for (const consulta of [
-      'arquivados=1',
-      'arquivados=',
-      'arquivados=incluir&arquivados=incluir',
+      'arquivados=incluir',
+      'cliente_arquivado=1',
+      'cliente_arquivado=',
+      'cliente_arquivado=incluir&cliente_arquivado=incluir',
     ]) {
       const resposta = await chamar('get', `/veiculos?${consulta}`, oficina.dono);
       expect(resposta.status, consulta).toBe(400);
