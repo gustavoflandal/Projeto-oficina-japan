@@ -146,7 +146,12 @@ describe('Token de acesso', () => {
 describe('Quanto falta para o teto da sessão (ADR-0021)', () => {
   const comInicioHa = (iniciadaHa: number, instante: number): string =>
     jwt.sign(
-      { emp: acesso.empresaId, ini: instante - iniciadaHa, iat: instante - 60, exp: instante + 300 },
+      {
+        emp: acesso.empresaId,
+        ini: instante - iniciadaHa,
+        iat: instante - 60,
+        exp: instante + 300,
+      },
       SEGREDO,
       { subject: acesso.usuarioId, issuer: 'oficina' },
     );
@@ -176,7 +181,11 @@ describe('Quanto falta para o teto da sessão (ADR-0021)', () => {
     expect(restanteDaSessao('', SEGREDO, DOZE_HORAS)).toBeNull();
     expect(restanteDaSessao('a.b.c', SEGREDO, DOZE_HORAS)).toBeNull();
     expect(
-      restanteDaSessao(comInicioHa(60, instante), 'outro-segredo-com-32-caracteres!!!!', DOZE_HORAS),
+      restanteDaSessao(
+        comInicioHa(60, instante),
+        'outro-segredo-com-32-caracteres!!!!',
+        DOZE_HORAS,
+      ),
     ).toBeNull();
     // Vencido: o instante da leitura é depois do vencimento.
     expect(
