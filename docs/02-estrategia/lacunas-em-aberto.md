@@ -187,4 +187,13 @@ Opções:
 
 Minha inclinação é a primeira, pela simetria com cliente — mas é decisão do dono, e cabe na Task 9.
 
-Apurado em 23/12/2026, na Task 8 da CAD-1B.
+**Pior do que parecia, apurado na Task 9.** Há um caminho de volta, e ele é frágil: o dono desarquiva
+**na ficha que continua aberta logo depois de arquivar**. Saindo dela, a tela não tem como voltar ao
+veículo. Ou seja, desarquivar hoje depende de o dono perceber o engano **na mesma tela, antes de
+navegar**. Dois minutos depois, não dá mais.
+
+Isso muda a urgência: não é só "falta um filtro", é **arquivar ser praticamente irreversível pela
+interface**, o que contraria a própria razão de existir do arquivar — a RN-02-013 diz que desarquivar
+existe e que por isso o dono precisa achar quem desarquivar.
+
+Apurado em 23/12/2026, nas Tasks 8 e 9 da CAD-1B.
