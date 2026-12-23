@@ -191,7 +191,7 @@ function exigirId(id: unknown): asserts id is string {
 const CAMPOS_EDITAVEIS = ['nome', 'telefone', 'observacao'] as const;
 
 /**
- * RN-02-013 [INVIOLÁVEL]: o autor é dono? Só as buscas perguntam (a de clientes e a de veículos).
+ * RN-02-013 [INVIOLÁVEL]: o autor é dono? Só as listas perguntam (a de clientes e a de veículos).
  * Lido no banco, nesta transação, como texto e debaixo do contexto de oficina — usuário de outra
  * oficina não é achado. Nega por omissão: autor que é o sistema, usuário que não existe e valor que
  * não é papel não são dono. Consulta que falha é falha, e segue como falha.

@@ -536,6 +536,7 @@ describe('DOC-03 §5 — cenários', () => {
           hoje: '2026-01-01',
           limite: 10,
           incluirClientesArquivados: false,
+          mostrarClienteArquivado: false,
         },
       ),
     ).rejects.toThrow(falha);
@@ -1125,16 +1126,70 @@ describe('Busca de veículo pelo nome de cliente arquivado (RN-02-013 e RN-02-01
     expect(await pedir(oficina.dono, 'busca=zulmira&cliente_arquivado=incluir')).toEqual([]);
   });
 
-  // RN-02-014: chegar pelo veículo mostra de quem é o carro.
-  test('pela placa e pelo modelo o mecânico acha o carro, com o nome e a marca de arquivado', async () => {
+  /** O que a lista traz no lugar do cliente arquivado, para o mecânico (ADR-0027). */
+  const OCULTO = { id: null, nome: null, arquivado: true };
+
+  /** Os itens e o texto cru da resposta: o nome não pode estar em lugar nenhum dele. */
+  async function lista(sessao: string, consulta: string) {
+    const resposta = await chamar('get', `/veiculos?${consulta}`, sessao);
+    expect(resposta.status, JSON.stringify(resposta.body)).toBe(200);
+    return { itens: (resposta.body as { veiculos: Item[] }).veiculos, cru: resposta.text };
+  }
+
+  const consultasDaLista = (arquivado: string): string[] => [
+    '',
+    'busca=Q1',
+    'busca=fit',
+    `cliente=${arquivado}`,
+    'cliente_arquivado=incluir',
+    'busca=Q1&cliente_arquivado=incluir',
+  ];
+
+  // ADR-0027 e RN-02-013 [INVIOLÁVEL].
+  test('nenhuma lista entrega ao mecânico o nome do cliente arquivado, e o carro continua lá', async () => {
+    const { oficina, arquivado, doArquivado } = await montar();
+    for (const consulta of consultasDaLista(arquivado)) {
+      const { itens, cru } = await lista(oficina.mecanico, consulta);
+      expect(itens.find((i) => i.id === doArquivado.id)?.cliente, consulta).toEqual(OCULTO);
+      expect(cru, consulta).not.toMatch(/zulmira/i);
+      expect(cru, consulta).not.toContain(arquivado);
+    }
+    // O controle: cliente ativo, na mesma lista, vem com nome.
+    const { itens } = await lista(oficina.mecanico, '');
+    expect(itens).toHaveLength(2);
+    expect(itens[1]!.cliente).toMatchObject({ nome: 'Bruno Souza', arquivado: false });
+  });
+
+  // ADR-0027: para o dono nada muda.
+  test('a mesma lista entrega o nome ao dono', async () => {
     const { oficina, arquivado, doArquivado } = await montar();
     const cliente = { id: arquivado, nome: 'Zulmira Arquivada', arquivado: true };
-    for (const busca of ['Q1', 'fit']) {
-      const [item] = await listar(oficina.mecanico, busca);
-      expect(item!.cliente, busca).toEqual(cliente);
+    for (const consulta of consultasDaLista(arquivado)) {
+      const { itens } = await lista(oficina.dono, consulta);
+      expect(itens.find((i) => i.id === doArquivado.id)?.cliente, consulta).toEqual(cliente);
     }
-    expect(await listar(oficina.mecanico)).toHaveLength(2);
-    expect((await abrir(oficina.mecanico, doArquivado.id)).cliente).toEqual(cliente);
+  });
+
+  test('a forma da lista segue o papel do banco: dono rebaixado deixa de receber o nome', async () => {
+    const { oficina } = await montar();
+    await admin.query(`update plataforma.usuario set papel = 'mecanico' where id = $1`, [
+      oficina.donoId,
+    ]);
+    const { itens, cru } = await lista(oficina.dono, '');
+    expect(itens[0]!.cliente).toEqual(OCULTO);
+    expect(cru).not.toMatch(/zulmira/i);
+  });
+
+  // RN-02-014: pelo identificador, quem chega pelo carro descobre de quem ele é.
+  test('abrir o veículo devolve o nome, marcado, para os dois papéis', async () => {
+    const { oficina, arquivado, doArquivado } = await montar();
+    for (const sessao of [oficina.dono, oficina.mecanico]) {
+      expect((await abrir(sessao, doArquivado.id)).cliente).toEqual({
+        id: arquivado,
+        nome: 'Zulmira Arquivada',
+        arquivado: true,
+      });
+    }
   });
 
   test('cliente_arquivado=incluir não traz veículo arquivado, e outro valor é recusado', async () => {

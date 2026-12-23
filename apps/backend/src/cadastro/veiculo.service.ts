@@ -297,9 +297,9 @@ export class VeiculoService {
    * Por placa, modelo ou cliente (DOC-03 §6), pela forma normalizada, e opcionalmente só os
    * veículos de um cliente.
    *
-   * RN-02-013 [INVIOLÁVEL]: o nome de cliente arquivado só casa a busca de quem é dono e pediu,
-   * com o papel lido no banco nesta transação. O pedido não traz veículo arquivado (LACUNA-023).
-   * `[PREMISSA: como na lista de clientes, o dono pede; sem pedir, não casa]`
+   * RN-02-013 [INVIOLÁVEL] e ADR-0027: o papel é lido no banco nesta transação, em todo pedido de
+   * lista. Só o dono recebe o nome de cliente arquivado, e só o dono que pede tem a busca casando
+   * esse nome. O pedido não traz veículo arquivado (LACUNA-023).
    */
   listar(contexto: ContextoDeEmpresa, pedido: PedidoDeLista): Promise<ListaDeVeiculos> {
     const { busca, clienteId } = pedido;
@@ -310,12 +310,12 @@ export class VeiculoService {
       clienteId,
     };
     return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
-      const incluirClientesArquivados =
-        pedido.pedeClienteArquivado === true && (await autorEhDono(conexao, transacao.autorId));
+      const dono = await autorEhDono(conexao, transacao.autorId);
       const linhas = await this.repositorio.listar(conexao, transacao.empresaId, filtro, {
         hoje: hojeEmJst(),
         limite: LIMITE_DA_LISTA_DE_VEICULOS + 1,
-        incluirClientesArquivados,
+        incluirClientesArquivados: dono && pedido.pedeClienteArquivado === true,
+        mostrarClienteArquivado: dono,
       });
       return {
         veiculos: linhas.slice(0, LIMITE_DA_LISTA_DE_VEICULOS),

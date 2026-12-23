@@ -13,13 +13,12 @@
  * RN-03-010 [INVIOLÁVEL]: não há instrução de remover linha, e o papel do banco não tem o
  * privilégio. A única consulta que devolve vários veículos, `listar`, filtra `not v.arquivado`.
  *
- * Cliente arquivado visto pelo veículo são duas regras, e cada uma manda numa metade:
- * - MOSTRAR o nome, marcado, na ficha e na lista: RN-02-014. Quem chega pelo carro que está no
- *   pátio precisa saber de quem ele é. `[PREMISSA: a RN-02-014 fala da ficha do cliente; valer
- *   para o nome na lista e na ficha do veículo é leitura]`
- * - ACHAR o veículo pelo nome dele, na busca: RN-02-013 [INVIOLÁVEL], o mecânico não recebe
- *   arquivado em busca, nem pedindo. `[PREMISSA: a RN-02-013 é escrita sobre a busca de clientes;
- *   estendê-la à busca de veículo por nome de cliente é leitura]`
+ * Cliente arquivado visto pelo veículo (ADR-0027, sobre a RN-02-013 [INVIOLÁVEL] e a RN-02-014):
+ * - NA LISTA, quem não é dono não recebe o nome nem o identificador dele: só a marca de
+ *   arquivado. A máscara é da consulta, e o dado não sai do banco para a resposta.
+ *   `[PREMISSA: o ADR-0027 fala do nome; tirar também o identificador é estender para negar]`
+ * - NA BUSCA, o nome dele só casa para o dono que pede. Placa e modelo acham o carro para os dois.
+ * - NA FICHA do veículo, pelo identificador, o nome vem marcado para os dois papéis (RN-02-014).
  */
 import { Injectable } from '@nestjs/common';
 import type { Conexao } from './cliente.repositorio';
@@ -34,13 +33,20 @@ export interface ClienteDoVeiculo {
   readonly arquivado: boolean;
 }
 
+/** ADR-0027: o que a lista leva no lugar do cliente arquivado, para quem não é dono. */
+export interface ClienteOculto {
+  readonly id: null;
+  readonly nome: null;
+  readonly arquivado: true;
+}
+
 /** O que a lista mostra (DOC-03 §6), e o identificador para abrir a ficha. */
 export interface VeiculoDaLista {
   readonly id: string;
   /** Como foi digitada (RN-03-004). */
   readonly placa: string;
   readonly modelo: string;
-  readonly cliente: ClienteDoVeiculo;
+  readonly cliente: ClienteDoVeiculo | ClienteOculto;
   /** `AAAA-MM-DD` (RG-004), ou nulo. */
   readonly vencimentoShaken: string | null;
   /** RN-03-008: anterior a hoje em JST. */
@@ -48,6 +54,7 @@ export interface VeiculoDaLista {
 }
 
 export interface FichaDoVeiculo extends VeiculoDaLista {
+  readonly cliente: ClienteDoVeiculo;
   readonly ano: number | null;
   readonly quilometragem: number | null;
   readonly observacao: string | null;
@@ -97,14 +104,32 @@ export interface OpcoesDaListaDeVeiculos {
    * serviço leu no banco que o autor é dono. Sem valor padrão de propósito.
    */
   readonly incluirClientesArquivados: boolean;
+  /**
+   * ADR-0027: se a resposta leva nome e identificador de cliente arquivado. Só `true` para dono,
+   * lido no banco. Sem valor padrão de propósito.
+   */
+  readonly mostrarClienteArquivado: boolean;
 }
 
 /** A data vai como texto para não virar `Date`, que carrega hora e fuso. */
 const VENCIMENTO = `to_char(v.vencimento_shaken, 'YYYY-MM-DD')`;
 
-/** `hoje` é o número do parâmetro com a data de hoje em JST. */
-const daLista = (hoje: number): string => `v.id, v.placa, v.modelo,
-  json_build_object('id', c.id, 'nome', c.nome, 'arquivado', c.arquivado) as cliente,
+/** O cliente inteiro, como a ficha o leva. */
+const CLIENTE = `json_build_object('id', c.id, 'nome', c.nome, 'arquivado', c.arquivado)`;
+
+/** ADR-0027. `mostrar` é o número do parâmetro booleano; o que não for verdadeiro esconde. */
+const clienteNaLista = (mostrar: number): string => `case
+    when c.arquivado and $${mostrar}::boolean is not true
+      then json_build_object('id', null, 'nome', null, 'arquivado', true)
+    else ${CLIENTE}
+  end`;
+
+/**
+ * `hoje` é o número do parâmetro com a data de hoje em JST. `cliente` não tem valor padrão: cada
+ * consulta diz se leva o cliente inteiro ou a forma da lista.
+ */
+const colunas = (hoje: number, cliente: string): string => `v.id, v.placa, v.modelo,
+  ${cliente} as cliente,
   ${VENCIMENTO} as "vencimentoShaken",
   coalesce(v.vencimento_shaken < $${hoje}::date, false) as vencido`;
 
@@ -155,7 +180,7 @@ export class VeiculoRepositorio {
     hoje: string,
   ): Promise<FichaDoVeiculo | null> {
     const { rows } = await conexao.query<FichaDoVeiculo>(
-      `select ${daLista(3)}, v.ano, v.quilometragem, v.observacao, v.arquivado
+      `select ${colunas(3, CLIENTE)}, v.ano, v.quilometragem, v.observacao, v.arquivado
          from ${DE}
         where v.empresa_id = $1 and v.id = $2`,
       [empresaId, id, hoje],
@@ -215,7 +240,9 @@ export class VeiculoRepositorio {
     if (!Number.isInteger(opcoes.limite) || opcoes.limite <= 0) {
       throw new Error('Consulta de veículo sem teto de linhas: o limite é inteiro positivo');
     }
-    const parametros: unknown[] = [empresaId, opcoes.limite, opcoes.hoje];
+    // Qualquer coisa que não seja `true` esconde: valor torto não abre a porta.
+    const mostrar = opcoes.mostrarClienteArquivado === true;
+    const parametros: unknown[] = [empresaId, opcoes.limite, opcoes.hoje, mostrar];
     const condicoes: string[] = [];
     if (exigirTermo(filtro.placa)) {
       parametros.push(filtro.placa);
@@ -238,7 +265,7 @@ export class VeiculoRepositorio {
       filtragem += ` and v.cliente_id = $${parametros.length}`;
     }
     const { rows } = await conexao.query<VeiculoDaLista>(
-      `select ${daLista(3)}
+      `select ${colunas(3, clienteNaLista(4))}
          from ${DE}
         where v.empresa_id = $1 and not v.arquivado ${filtragem}
         order by v.placa_normalizada collate "C", v.id
