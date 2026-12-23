@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, test } from 'vitest';
 import { dicionarioPt } from '../../i18n/dicionario-pt';
@@ -22,5 +23,34 @@ describe('a tela de clientes antes de saber da sessão', () => {
 
   test('a entrada leva à lista de clientes (DOC-02 §6)', () => {
     expect(DEPOIS_DA_ENTRADA).toBe('/clientes');
+  });
+});
+
+describe('o componente não guarda lógica: o que é ordem mora no controle, que tem teste', () => {
+  const fonte = readFileSync(new URL('./painel-de-clientes.tsx', import.meta.url), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+
+  test('nenhum pedido sai daqui: o componente não importa os módulos que falam com a rede', () => {
+    const importados = [...fonte.matchAll(/from '([^']+)'/g)].map((achado) => achado[1]);
+    for (const proibido of [
+      '../../clientes/clientes',
+      '../../sessao/sair',
+      '../../sessao/ler-sessao',
+      '../../entrada/renovar',
+      '../../entrada/entrar',
+    ]) {
+      expect(importados, proibido).not.toContain(proibido);
+    }
+    expect(importados).toContain('../../clientes/controle-do-painel');
+  });
+
+  test('o único `fetch` é o que é entregue ao controle, e não há promessa encadeada aqui', () => {
+    expect(fonte.match(/\bfetch\(/g)).toHaveLength(1);
+    expect(fonte).not.toMatch(/\.then\(|\bawait\b|useRef|useReducer/);
+  });
+
+  test('o estado não é alterado daqui: o componente não importa o redutor', () => {
+    expect(fonte).not.toMatch(/\breduzir\b|\bdespachar\b/);
   });
 });
