@@ -1,6 +1,6 @@
 # ADR-0018 — Nome do cliente com campo de leitura opcional
 
-Estado: Aceita · 22/12/2026
+Estado: **Substituída pelo ADR-0022** · 22/12/2026 · era Aceita · 22/12/2026
 
 ## Contexto
 

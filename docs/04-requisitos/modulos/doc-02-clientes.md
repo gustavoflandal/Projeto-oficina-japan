@@ -3,7 +3,8 @@
 Estado: Rascunho para revisão · 22/12/2026
 
 As regras globais do DOC-00 §4 valem sem repetição aqui. Decisões que regem este módulo:
-ADR-0004 (veículo é entidade própria), ADR-0018 (nome e leitura), ADR-0020 (papéis).
+ADR-0004 (veículo é entidade própria), **ADR-0022** (o japonês sai do cadastro; substitui o
+ADR-0018), ADR-0020 (papéis).
 
 ## 1. Objetivo
 
@@ -29,7 +30,6 @@ Entidade `cliente`, sob a RG-001.
 | Campo | Obrigatório | Observação |
 | --- | --- | --- |
 | nome | sim | Qualquer escrita: latino, kanji ou kana |
-| leitura | não | Só kana. É por ela que se ordena e se procura o cliente japonês (ADR-0018) |
 | telefone | não | Guardado como digitado |
 | observacao | não | Texto livre do balcão |
 | arquivado | sim | Começa falso. Ver RN-02-008 |
@@ -43,23 +43,22 @@ mesma pessoa (RN-02-011).
 Forma de busca: a **forma normalizada** de um texto é o texto depois do NFKC, sem espaço (de meia
 e de largura total), sem separador como o DOC-03 §4 define por classe, com letra latina em
 maiúscula, `ヶ` dobrado em `ケ`, hiragana convertido para katakana e **invisível removido**, também
-pela definição do DOC-03 §4. Vale para nome, leitura e
+pela definição do DOC-03 §4. Vale para nome e
 telefone, e é usada só para comparar, procurar e ordenar.
 
 | ID | Regra | Classificação |
 | --- | --- | --- |
 | RN-02-001 | Cliente pertence a uma oficina, sob a RG-001 e a proibição 13 do DOC-00 §7: consulta sem contexto de oficina falha. | `[INVIOLÁVEL]` |
 | RN-02-002 | Nome é obrigatório e não fica vazio depois de retirados os espaços das pontas, inclusive espaço de largura total. É recusado também quando a **forma normalizada** fica vazia — valor só de separadores, como `ー` ou `-`, que não nomeia ninguém e não tem como ser ordenado (RN-02-005). Aceita qualquer escrita. | comum |
-| RN-02-003 | Leitura é opcional. Preenchida, aceita só kana: hiragana, katakana de meia e de largura total, o prolongador `ー`, o separador `・` e espaço. Kanji e alfabeto latino são recusados, com mensagem que diz o porquê. A conferência da escrita acontece **depois de removido o invisível** (DOC-03 §4): leitura colada de uma página traz largura zero junto, e recusá-la dizendo "aceita só kana" diante de texto que parece só kana não ajuda ninguém a consertar. A leitura é recusada também quando a **forma normalizada** fica vazia — valor só de separadores, como `ー` ou `・・`, que não é leitura de nada. | comum |
-| RN-02-004 | A busca por nome casa trecho, não só começo, e procura no nome **e** na leitura, comparando pela forma normalizada. Quem digita `やまだ` acha quem está gravado como `ヤマダタロウ`. | comum |
+| RN-02-004 | A busca por nome casa trecho, não só começo, comparando pela forma normalizada. Quem digita `silva` acha `Gustavo Silva`, e quem digita com largura total acha quem foi gravado com meia largura. | comum |
 | RN-02-004a | Termo de busca cuja forma normalizada fica vazia — vazio, só espaço, ou só separadores como `ー` — é tratado como busca ausente: a lista sai sem filtro, e o aviso de duplicata da RN-02-011 não mostra ninguém. Nunca vira `LIKE '%%'` casando a oficina inteira por acidente. | comum |
-| RN-02-005 | A lista ordena pela forma normalizada da leitura quando ela **não é vazia**, e pela do nome quando é vazia ou ausente, com ordenação binária do banco sobre essa forma, para dar o mesmo resultado em qualquer máquina. Nunca se ordena por texto vazio. | comum |
+| RN-02-005 | A lista ordena pela forma normalizada do nome, com ordenação binária do banco sobre essa forma, para dar o mesmo resultado em qualquer máquina. | comum |
 | RN-02-006 | A busca por telefone compara pela forma normalizada, descartando também parênteses. Os separadores já saem da forma normalizada de todo texto, por classe, como o DOC-03 §4 define. O `ー` entra porque é o que sai do teclado japonês quando se digita hífen. O telefone é recusado quando a forma normalizada fica vazia — valor só de separadores não disca e não se procura. | comum |
 | RN-02-007 | **Apagar cliente não existe na v1, para nenhum papel.** Remover da operação é arquivar. `[LACUNA-001]` | `[INVIOLÁVEL]` |
 | RN-02-008 | Cliente arquivado sai da busca e da lista do balcão e continua ligado aos veículos e ao histórico. | `[INVIOLÁVEL]` |
 | RN-02-009 | Só o dono arquiva e desarquiva cliente (ADR-0020). | `[INVIOLÁVEL]` |
 | RN-02-010 | Mecânico cadastra e edita cliente. | comum |
-| RN-02-011 | Ao cadastrar, a tela mostra os clientes existentes cuja forma normalizada de nome, leitura ou telefone seja **igual** à digitada. Igualdade, não trecho: por trecho, meia oficina viraria possível duplicata. É aviso, não bloqueio. | comum |
+| RN-02-011 | Ao cadastrar, a tela mostra os clientes existentes cuja forma normalizada de nome ou de telefone seja **igual** à digitada. Igualdade, não trecho: por trecho, meia oficina viraria possível duplicata. É aviso, não bloqueio. | comum |
 | RN-02-012 | A lista devolve no máximo 200 clientes e diz quando houve corte. Oficina que importar planilha (DOC-07) passa de 200 no primeiro dia, e lista sem teto trava o balcão. | comum |
 | RN-02-013 | **Na busca e na lista**, só o dono pode incluir arquivados, e eles vêm marcados em texto. Sem isso, arquivar não teria volta: desarquivar existe e não haveria como achar quem desarquivar. O mecânico não recebe arquivado em busca nem em lista, nem pedindo. | `[INVIOLÁVEL]` |
 | RN-02-014 | **Cliente alcançado pelo identificador abre para qualquer papel, arquivado ou não**, marcado em texto, e o mecânico pode editá-lo (RN-02-010). Arquivar tira da rotina do balcão, não esconde do mecânico: quem chega à ficha pelo veículo que está no pátio precisa saber de quem é o carro. | comum |
@@ -67,13 +66,8 @@ telefone, e é usada só para comparar, procurar e ordenar.
 ## 5. Cenários
 
 ```gherkin
-Cenário: achar cliente japonês digitando hiragana
-  Dado um cliente chamado "山田太郎" com leitura "ヤマダタロウ"
-  Quando o balcão procura por "やまだ"
-  Então o cliente "山田太郎" aparece no resultado
-
 Cenário: achar cliente brasileiro por trecho do nome
-  Dado um cliente chamado "Gustavo Silva" sem leitura
+  Dado um cliente chamado "Gustavo Silva"
   Quando o balcão procura por "silva"
   Então o cliente "Gustavo Silva" aparece no resultado
 
@@ -85,25 +79,6 @@ Cenário: recusar cadastro sem nome
 Cenário: recusar nome que é só separador
   Quando o balcão cadastra um cliente com nome "ー"
   Então o cadastro é recusado
-
-Cenário: recusar leitura escrita em kanji
-  Quando o balcão cadastra um cliente com nome "山田太郎" e leitura "山田"
-  Então o cadastro é recusado
-  E a mensagem diz que a leitura aceita só kana
-
-Cenário: recusar leitura que é só separador
-  Quando o balcão cadastra um cliente com nome "山田太郎" e leitura "ー"
-  Então o cadastro é recusado
-
-Cenário: aceitar leitura de nome estrangeiro com separador
-  Quando o balcão cadastra um cliente com nome "Gustavo Silva" e leitura "グスタボ・シルバ"
-  Então o cliente é gravado
-
-Cenário: ordenar pela leitura quando ela existe
-  Dado um cliente "山田太郎" com leitura "ヤマダタロウ"
-  E um cliente "鈴木一郎" com leitura "スズキイチロウ"
-  Quando o balcão abre a lista de clientes
-  Então "鈴木一郎" aparece antes de "山田太郎"
 
 Cenário: achar cliente pelo telefone digitado de outro jeito
   Dado um cliente com telefone "090-1234-5678"
@@ -183,11 +158,11 @@ Cenário: consulta sem contexto de oficina falha
 
 | Tela | Mostra | O usuário faz | Não aparece |
 | --- | --- | --- | --- |
-| Lista de clientes | Nome, leitura, telefone e quantos veículos tem | Procura, abre a ficha, cadastra | Identificador interno (RG-010), cliente arquivado |
+| Lista de clientes | Nome, telefone e quantos veículos tem | Procura, abre a ficha, cadastra | Identificador interno (RG-010), cliente arquivado |
 | Ficha do cliente | Dados do cliente e os veículos dele | Edita, cadastra veículo, arquiva (só dono) | Valor, faturamento e qualquer dinheiro — isso é DOC-05. Botão de apagar, que não existe (RN-02-007) |
-| Cadastro e edição | Nome, leitura, telefone, observação | Preenche e grava | Endereço, situação de crédito, campo de idioma |
+| Cadastro e edição | Nome, telefone, observação | Preenche e grava | Endereço, situação de crédito, campo de idioma |
 
-O aviso de duplicata (RN-02-011) manda nome, leitura e telefone ao servidor **no corpo do pedido,
+O aviso de duplicata (RN-02-011) manda nome e telefone ao servidor **no corpo do pedido,
 nunca na trilha**: dado pessoal em endereço fica em registro de proxy, e a LACUNA-001 está aberta.
 
 A tela **Início** de `telas-e-navegacao.md` mostra shaken vencendo e OS abertas, e depende do
