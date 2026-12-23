@@ -1,6 +1,6 @@
 /**
- * Todo texto da interface em português (RG-008). É este arquivo que define as chaves: o
- * dicionário japonês, quando existir, será obrigado pelo tipo a ter exatamente as mesmas.
+ * Todo texto da interface em português (RG-008). É este arquivo que define as chaves: outro
+ * dicionário, se um idioma voltar (ADR-0022), é obrigado pelo tipo a ter exatamente as mesmas.
  */
 export const dicionarioPt = {
   // [PREMISSA: o produto ainda não tem nome (LACUNA-010); o título da aba descreve o que ele é]

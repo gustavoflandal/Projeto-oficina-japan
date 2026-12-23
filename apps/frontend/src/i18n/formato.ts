@@ -6,7 +6,7 @@
  */
 import { exigirIdioma, type Idioma } from './idioma';
 
-const SEPARADOR_DE_MILHAR: Readonly<Record<Idioma, string>> = { pt: '.', ja: ',' };
+const SEPARADOR_DE_MILHAR: Readonly<Record<Idioma, string>> = { pt: '.' };
 
 /**
  * RG-002 e RG-003 [INVIOLÁVEL]: iene é inteiro e não tem centavo.
@@ -39,7 +39,6 @@ const partesEmJst = new Intl.DateTimeFormat('en-US', {
 
 const ORDEM_DA_DATA: Readonly<Record<Idioma, (dia: string, mes: string, ano: string) => string>> = {
   pt: (dia, mes, ano) => `${dia}/${mes}/${ano}`,
-  ja: (dia, mes, ano) => `${ano}/${mes}/${dia}`,
 };
 
 /**

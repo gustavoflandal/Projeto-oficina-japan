@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { dicionarioPt, type ChaveDeTexto } from './dicionario-pt';
-import { exigirIdioma, idiomaDaApi } from './idioma';
-import { comNumero, idiomaDasTelas, t, textosEm } from './textos';
+import { ETIQUETA_DO_IDIOMA, exigirIdioma, idiomaDaApi, IDIOMAS } from './idioma';
+import { comNumero, IDIOMA_DA_INTERFACE, t, textosEm } from './textos';
 
 describe('texto por chave (RG-008)', () => {
   test('devolve o texto do dicionário', () => {
@@ -40,33 +40,47 @@ describe('texto por chave (RG-008)', () => {
   });
 });
 
-describe('idioma por usuário (ADR-0007)', () => {
-  test('a API fala pt-BR e ja; a interface, pt e ja', () => {
-    expect(idiomaDaApi('pt-BR')).toBe('pt');
-    expect(idiomaDaApi('ja')).toBe('ja');
+describe('idioma da interface (ADR-0022: só português; a máquina de i18n fica)', () => {
+  test('a interface tem um idioma, e é português', () => {
+    expect(IDIOMAS).toEqual(['pt']);
+    expect(ETIQUETA_DO_IDIOMA).toEqual({ pt: 'pt-BR' });
+    expect(IDIOMA_DA_INTERFACE).toBe('pt');
   });
 
-  test.each(['pt', 'en', '', 'JA', null, undefined, 1, {}])(
+  test('a API fala pt-BR; a interface, pt', () => {
+    expect(idiomaDaApi('pt-BR')).toBe('pt');
+  });
+
+  test('`ja` gravado no banco não é idioma desconhecido: quem o tem lê em português', () => {
+    // As colunas de idioma ficaram no banco e a API ainda devolve o que está nelas. Se `ja`
+    // virasse nulo aqui, a entrada e a leitura da sessão responderiam "indisponível" para sempre
+    // a quem tem japonês gravado.
+    expect(idiomaDaApi('ja')).toBe('pt');
+  });
+
+  test.each(['pt', 'en', '', 'JA', 'ja-JP', ' ja', null, undefined, 1, {}])(
     'idioma que a API não conhece (%s) não vira idioma nenhum',
     (valor) => {
       expect(idiomaDaApi(valor)).toBeNull();
     },
   );
 
-  test('idioma fora da lista lança', () => {
+  test('idioma fora da lista lança — e `ja` agora está fora dela', () => {
     expect(() => exigirIdioma('en' as never)).toThrow();
+    expect(() => exigirIdioma('ja' as never)).toThrow();
     expect(() => textosEm('en' as never)).toThrow();
+    expect(() => textosEm('ja' as never)).toThrow();
     expect(() => textosEm('toString' as never)).toThrow();
   });
 
-  test('sem dicionário japonês, o usuário de japonês vê a tela inteira em português', () => {
-    expect(idiomaDasTelas('pt')).toBe('pt');
-    expect(idiomaDasTelas('ja')).toBe('pt');
-    const emJapones = textosEm('ja');
-    for (const chave of Object.keys(dicionarioPt) as ChaveDeTexto[]) {
-      expect(emJapones(chave)).toBe(dicionarioPt[chave]);
+  test('todo idioma da lista tem dicionário inteiro: nenhum fica pela metade', () => {
+    for (const idioma of IDIOMAS) {
+      const textos = textosEm(idioma);
+      for (const chave of Object.keys(dicionarioPt) as ChaveDeTexto[]) {
+        expect(textos(chave).trim(), `${idioma}: ${chave}`).not.toBe('');
+      }
+      expect(() => textos('chave.que.nao.existe' as ChaveDeTexto)).toThrow();
     }
-    expect(() => emJapones('chave.que.nao.existe' as ChaveDeTexto)).toThrow();
   });
 });
 

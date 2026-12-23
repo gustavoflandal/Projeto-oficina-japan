@@ -34,7 +34,9 @@ describe('ler a sessão: idioma, papel e quando ela termina de vez', () => {
 
   test.each([
     ['pt-BR', 'dono', 'pt', 'dono'],
-    ['ja', 'mecanico', 'ja', 'mecanico'],
+    ['pt-BR', 'mecanico', 'pt', 'mecanico'],
+    // ADR-0022: a interface em japonês saiu; quem ainda tem `ja` gravado lê em português.
+    ['ja', 'mecanico', 'pt', 'mecanico'],
   ] as const)('idioma %s e papel %s', async (idioma, papel, idiomaDaTela, papelDaTela) => {
     expect(
       await lerCom(() => json(200, { idioma, papel, terminaEmSegundos: 43_200, id: 'x' })),
@@ -47,14 +49,14 @@ describe('ler a sessão: idioma, papel e quando ela termina de vez', () => {
   });
 
   test.each([
-    ['papel que a tela não conhece', { idioma: 'ja', papel: 'gerente', terminaEmSegundos: 60 }],
-    ['papel em outra caixa', { idioma: 'ja', papel: 'DONO', terminaEmSegundos: 60 }],
-    ['sem papel', { idioma: 'ja', terminaEmSegundos: 60 }],
+    ['papel que a tela não conhece', { idioma: 'pt-BR', papel: 'gerente', terminaEmSegundos: 60 }],
+    ['papel em outra caixa', { idioma: 'pt-BR', papel: 'DONO', terminaEmSegundos: 60 }],
+    ['sem papel', { idioma: 'pt-BR', terminaEmSegundos: 60 }],
     ['idioma desconhecido', { idioma: 'en', papel: 'dono', terminaEmSegundos: 60 }],
-    ['sem prazo', { idioma: 'ja', papel: 'dono' }],
-    ['prazo quebrado', { idioma: 'ja', papel: 'dono', terminaEmSegundos: 1.5 }],
-    ['prazo negativo', { idioma: 'ja', papel: 'dono', terminaEmSegundos: -1 }],
-    ['prazo em texto', { idioma: 'ja', papel: 'dono', terminaEmSegundos: '60' }],
+    ['sem prazo', { idioma: 'pt-BR', papel: 'dono' }],
+    ['prazo quebrado', { idioma: 'pt-BR', papel: 'dono', terminaEmSegundos: 1.5 }],
+    ['prazo negativo', { idioma: 'pt-BR', papel: 'dono', terminaEmSegundos: -1 }],
+    ['prazo em texto', { idioma: 'pt-BR', papel: 'dono', terminaEmSegundos: '60' }],
     ['nulo', null],
   ])('%s: indisponível — a tela nunca adivinha um papel', async (_caso, corpo) => {
     expect(await lerCom(() => json(200, corpo))).toStrictEqual({ situacao: 'INDISPONIVEL' });
@@ -62,7 +64,7 @@ describe('ler a sessão: idioma, papel e quando ela termina de vez', () => {
 
   test('prazo zero é sessão que já terminou', async () => {
     expect(
-      await lerCom(() => json(200, { idioma: 'ja', papel: 'dono', terminaEmSegundos: 0 })),
+      await lerCom(() => json(200, { idioma: 'pt-BR', papel: 'dono', terminaEmSegundos: 0 })),
     ).toStrictEqual({ situacao: 'ENCERRADA' });
   });
 
@@ -97,14 +99,14 @@ describe('abrir a sessão numa aba que não sabe nada: renova e lê', () => {
   test('renovada e lida: o prazo do token, o fim da sessão, o idioma e o papel', async () => {
     const { pedidos, resultado } = abrirCom({
       [RENOVAR]: () => json(200, { expiraEmSegundos: 900 }),
-      [LER]: () => json(200, { idioma: 'ja', papel: 'mecanico', terminaEmSegundos: 3600 }),
+      [LER]: () => json(200, { idioma: 'pt-BR', papel: 'mecanico', terminaEmSegundos: 3600 }),
     });
     expect(await resultado).toStrictEqual({
       situacao: 'ABERTA',
       sessao: {
         expiraEm: AGORA + 900_000,
         terminaEm: AGORA + 3_600_000,
-        idioma: 'ja',
+        idioma: 'pt',
         papel: 'mecanico',
       },
     });

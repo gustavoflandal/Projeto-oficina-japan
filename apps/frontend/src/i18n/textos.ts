@@ -8,26 +8,17 @@ import { dicionarioPt, type ChaveDeTexto, type Dicionario } from './dicionario-p
 import { exigirIdioma, type Idioma } from './idioma';
 
 /**
- * ADR-0007: o português entra inteiro na v1 e o japonês das telas vem na fase seguinte. Quando
- * vier, é um arquivo `dicionario-ja.ts` do tipo `Dicionario` — o tipo recusa chave a menos — e
- * uma linha aqui. Até lá não há texto japonês nenhum: nada de tradução automática.
+ * ADR-0022: a interface em japonês saiu, e só o português fica. Um idioma novo é um dicionário do
+ * tipo `Dicionario` — o tipo recusa chave a menos — e uma linha aqui. O tipo desta tabela não
+ * aceita idioma sem dicionário: não existe tela metade em cada idioma.
  */
-const DICIONARIOS: Readonly<Record<Idioma, Dicionario | null>> = { pt: dicionarioPt, ja: null };
+const DICIONARIOS: Readonly<Record<Idioma, Dicionario>> = { pt: dicionarioPt };
 
-/** O único idioma com todas as telas na v1, e o de quem ainda não entrou. */
-export const IDIOMA_COM_TODAS_AS_TELAS: Idioma = 'pt';
-
-/**
- * O idioma em que as telas saem para um usuário. Quem escolheu um idioma ainda sem dicionário
- * vê a tela inteira em português; nunca metade em cada idioma, nunca chave a chave.
- */
-export function idiomaDasTelas(idioma: Idioma): Idioma {
-  return DICIONARIOS[exigirIdioma(idioma)] === null ? IDIOMA_COM_TODAS_AS_TELAS : idioma;
-}
+/** O idioma de quem ainda não entrou, e o do atributo `lang` da página. */
+export const IDIOMA_DA_INTERFACE: Idioma = 'pt';
 
 export function textosEm(idioma: Idioma): (chave: ChaveDeTexto) => string {
-  const dicionario = DICIONARIOS[idiomaDasTelas(idioma)];
-  if (dicionario === null) throw new Error('Não há dicionário completo para nenhuma tela');
+  const dicionario = DICIONARIOS[exigirIdioma(idioma)];
   return (chave) => {
     // hasOwn: `toString` e `constructor` existem em todo objeto e não são texto de tela.
     if (!Object.hasOwn(dicionario, chave)) {
@@ -38,7 +29,7 @@ export function textosEm(idioma: Idioma): (chave: ChaveDeTexto) => string {
 }
 
 /** Texto para quem ainda não entrou: sem usuário, não há idioma de usuário. */
-export const t = textosEm(IDIOMA_COM_TODAS_AS_TELAS);
+export const t = textosEm(IDIOMA_DA_INTERFACE);
 
 /** O lugar do número num texto do dicionário. Um por texto. */
 const LUGAR_DO_NUMERO = '{n}';

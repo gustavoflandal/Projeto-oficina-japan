@@ -7,13 +7,13 @@
  */
 import type { ReactElement } from 'react';
 import { ETIQUETA_DO_IDIOMA } from '../i18n/idioma';
-import { IDIOMA_COM_TODAS_AS_TELAS, t } from '../i18n/textos';
+import { IDIOMA_DA_INTERFACE, t } from '../i18n/textos';
 import { AvisoDePagina, SAIDA_DO_AVISO } from './aviso-de-pagina';
 import './globals.css';
 
 export default function FalhaNaoTratada({ reset }: { reset: () => void }): ReactElement {
   return (
-    <html lang={ETIQUETA_DO_IDIOMA[IDIOMA_COM_TODAS_AS_TELAS]}>
+    <html lang={ETIQUETA_DO_IDIOMA[IDIOMA_DA_INTERFACE]}>
       <body className="font-sans text-tinta antialiased">
         <AvisoDePagina titulo={t('falha.titulo')}>
           <button type="button" className={SAIDA_DO_AVISO} onClick={reset}>

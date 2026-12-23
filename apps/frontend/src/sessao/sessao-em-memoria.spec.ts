@@ -55,7 +55,7 @@ describe('o que a aba sabe da sessão: só o prazo e o idioma, na memória', () 
 
   test('uma entrada nova substitui a anterior', () => {
     guardarSessao(sessao);
-    const outra: Sessao = { expiraEm: AGORA + 1_800_000, idioma: 'ja' };
+    const outra: Sessao = { expiraEm: AGORA + 1_800_000, idioma: 'pt' };
     guardarSessao(outra);
     expect(sessaoVigente(AGORA)).toEqual(outra);
   });

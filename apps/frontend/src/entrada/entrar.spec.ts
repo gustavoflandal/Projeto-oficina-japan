@@ -72,10 +72,20 @@ describe('entrar', () => {
   });
 
   test('entrada aceita vira sessão com o instante de vencimento e o idioma do usuário', async () => {
+    const resultado = await entrarCom(() => json(200, { expiraEmSegundos: 900, idioma: 'pt-BR' }));
+    expect(resultado).toStrictEqual({
+      situacao: 'ENTROU',
+      sessao: { expiraEm: AGORA + 900_000, idioma: 'pt' },
+    });
+  });
+
+  test('usuário com japonês gravado no banco ENTRA, e lê em português (ADR-0022)', async () => {
+    // A interface em japonês saiu, mas a coluna de idioma ficou e a API ainda devolve `ja` para
+    // quem o tem gravado. Tratar isso como idioma desconhecido deixaria essa pessoa do lado de fora.
     const resultado = await entrarCom(() => json(200, { expiraEmSegundos: 900, idioma: 'ja' }));
     expect(resultado).toStrictEqual({
       situacao: 'ENTROU',
-      sessao: { expiraEm: AGORA + 900_000, idioma: 'ja' },
+      sessao: { expiraEm: AGORA + 900_000, idioma: 'pt' },
     });
   });
 
@@ -89,11 +99,11 @@ describe('entrar', () => {
       // A sessão mora no cookie HttpOnly. O campo antigo não é lido, nem para validar: com ele ou
       // sem ele, o resultado é o mesmo, e o valor não aparece em lugar nenhum do que a tela recebe.
       const resultado = await entrarCom(() =>
-        json(200, { tokenDeAcesso, expiraEmSegundos: 900, idioma: 'ja' }),
+        json(200, { tokenDeAcesso, expiraEmSegundos: 900, idioma: 'pt-BR' }),
       );
       expect(resultado).toStrictEqual({
         situacao: 'ENTROU',
-        sessao: { expiraEm: AGORA + 900_000, idioma: 'ja' },
+        sessao: { expiraEm: AGORA + 900_000, idioma: 'pt' },
       });
       expect(JSON.stringify(resultado)).not.toContain('token');
     },
