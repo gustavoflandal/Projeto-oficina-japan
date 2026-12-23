@@ -636,6 +636,27 @@ o teste fixa a data para não depender do dia em que roda.
 > 7. **Sem botão de apagar.** E a lista que falha mostra "Tentar de novo", não cartão branco vazio.
 > 8. **`pnpm lint` na raiz**, e ensaio no Chrome contra a API e o PostgreSQL reais, como as duas
 >    tarefas anteriores.
+>
+> **Acrescentado em 23/12/2026, depois da Task 8:**
+>
+> 9. **ADR-0027 (Aceito): o mecânico não vê o cliente arquivado na lista de veículos.** A API já
+>    resolve — para quem não é dono vem `cliente {id: null, nome: null, arquivado: true}`. A tela
+>    **mostra em texto** que o cliente está arquivado, pela `RG-008` (nada fixo no código) e pela
+>    `RG-011` (nunca só cor). **Ao abrir o veículo** o nome vem, para os dois papéis. A coluna do dono
+>    tem, portanto, **dois estados** para o mecânico. Não invente máscara na tela: ela já vem pronta.
+> 10. **`RG-002` de ponta a ponta é desta tarefa, e tem armadilha medida.** A API só aceita número
+>    JSON, e trata `null` como "limpar". Medido na revisão da Task 8: `Number('82000,5')` vira `NaN`,
+>    que o JSON grava como `null`, e o `PATCH` **apagaria a quilometragem respondendo 200**. Teclado
+>    brasileiro e planilha produzem `82.000,5` o tempo todo. **A conversão de texto em número é
+>    requisito desta tarefa**, com teste: vírgula decimal, ponto de milhar, campo vazio, espaço, e
+>    texto que não é número — nenhum deles pode virar `null` por acidente. Limpar de propósito é outra
+>    coisa, e tem de ser explícito.
+> 11. **LACUNA-023 — achar veículo arquivado para desarquivar.** O parâmetro `arquivados` em
+>    `/veiculos` foi deixado **livre** de propósito para isto (hoje dá 400); a busca por nome de
+>    cliente arquivado usa `cliente_arquivado=incluir`. Se a tela precisar do filtro, **pare e
+>    pergunte**: é decisão do dono, e a lacuna descreve as opções.
+> 12. **Os veículos de um cliente** vêm de `GET /veiculos?cliente=<id>`, criada na Task 8 — **não**
+>    de `?busca=<nome>`, que erra com homônimo e esbarra no teto de 200.
 
 **Arquivos:**
 - Criar: `apps/frontend/src/app/veiculos/page.tsx`, `lista-de-veiculos.tsx`, `ficha-do-veiculo.tsx`, `formulario-de-veiculo.tsx`
