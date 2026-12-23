@@ -51,14 +51,12 @@ const CLIENTE_DE: Readonly<Record<string, string>> = {
  * índice único da placa só segura a RN-03-003 se for sobre o que ela devolve.
  */
 const INSERIR_CLIENTE = `insert into oficina.cliente
-    (id, empresa_id, nome, nome_normalizado, leitura, leitura_normalizada, telefone,
-     telefone_normalizado)
-  values ($1, $2, $3, $4, $5, $6, $7, $8)`;
+    (id, empresa_id, nome, nome_normalizado, telefone, telefone_normalizado)
+  values ($1, $2, $3, $4, $5, $6)`;
 function cliente(
   id: string,
   empresaId: string,
   nome: string,
-  leitura: string | null = null,
   telefone: string | null = null,
 ): [string, unknown[]] {
   return [
@@ -68,8 +66,6 @@ function cliente(
       empresaId,
       nome,
       normalizarTexto(nome),
-      leitura,
-      leitura === null ? null : normalizarTexto(leitura),
       telefone,
       telefone === null ? null : normalizarTelefone(telefone),
     ],
@@ -222,9 +218,9 @@ beforeAll(async () => {
     [OFICINA_A, OFICINA_B],
   );
   for (const [sql, valores] of [
-    cliente(CLIENTE_DA_A, OFICINA_A, 'Gustavo Silva', null, '090-1234-5678'),
-    cliente(OUTRO_CLIENTE_DA_A, OFICINA_A, '鈴木一郎', 'すずき いちろう'),
-    cliente(CLIENTE_DA_B, OFICINA_B, '山田太郎', 'ヤマダタロウ', '(03) 1234ー5678'),
+    cliente(CLIENTE_DA_A, OFICINA_A, 'Gustavo Silva', '090-1234-5678'),
+    cliente(OUTRO_CLIENTE_DA_A, OFICINA_A, '鈴木一郎'),
+    cliente(CLIENTE_DA_B, OFICINA_B, '山田太郎', '(03) 1234ー5678'),
     veiculo(VEICULO_DA_A, OFICINA_A, CLIENTE_DA_A, '品川 300 あ 12-34'),
     veiculo(VEICULO_DA_B, OFICINA_B, CLIENTE_DA_B, '袖ヶ浦 300 さ 56-78'),
   ]) {
@@ -1316,8 +1312,6 @@ describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
       empresa_id: 'uuid NO',
       nome: 'text NO',
       nome_normalizado: 'text NO',
-      leitura: 'text YES',
-      leitura_normalizada: 'text YES',
       telefone: 'text YES',
       telefone_normalizado: 'text YES',
       observacao: 'text YES',
@@ -1370,13 +1364,8 @@ describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
     ['nome só de espaço de largura total (RN-02-002)', `nome = '\u3000'`],
     ['nome cuja forma normalizada é vazia (RN-02-002)', `nome = 'ー', nome_normalizado = ''`],
     [
-      'leitura cuja forma normalizada é vazia (RN-02-003)',
-      `leitura = 'ー', leitura_normalizada = ''`,
-    ],
-    ['leitura sem a forma normalizada', `leitura = 'ヤマダ', leitura_normalizada = null`],
-    [
-      'forma normalizada de leitura que não existe',
-      `leitura = null, leitura_normalizada = 'ヤマダ'`,
+      'telefone cuja forma normalizada é vazia (RN-02-006, migração 0005)',
+      `telefone = 'ー', telefone_normalizado = ''`,
     ],
     ['telefone sem a forma normalizada', `telefone = '090', telefone_normalizado = null`],
     [
@@ -1410,14 +1399,13 @@ describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
         order by 1`,
     );
     expect(rows).toEqual([
-      { coluna: 'cliente.leitura_normalizada', ordenacao: 'C' },
       { coluna: 'cliente.nome_normalizado', ordenacao: 'C' },
       { coluna: 'cliente.telefone_normalizado', ordenacao: 'C' },
       { coluna: 'veiculo.placa_normalizada', ordenacao: 'C' },
     ]);
   });
 
-  test('há índice de busca por oficina em nome, leitura e telefone normalizados', async () => {
+  test('há índice de busca por oficina em nome e telefone normalizados, e nenhum de leitura (ADR-0022)', async () => {
     const { rows } = await admin.query<{ colunas: string[] }>(
       `select (select array_agg(a.attname::text order by k.ord)
                  from unnest(i.indkey::int2[]) with ordinality k(num, ord)
@@ -1426,7 +1414,6 @@ describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
         where i.indrelid = 'oficina.cliente'::regclass and not i.indisunique`,
     );
     expect(rows.map((linha) => linha.colunas.join(', ')).sort()).toEqual([
-      'empresa_id, leitura_normalizada',
       'empresa_id, nome_normalizado',
       'empresa_id, telefone_normalizado',
     ]);

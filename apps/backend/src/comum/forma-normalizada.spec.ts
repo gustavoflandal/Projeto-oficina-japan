@@ -2,7 +2,6 @@ import {
   normalizarPlaca,
   normalizarTelefone,
   normalizarTexto,
-  pareceLeitura,
   parecePlacaJaponesa,
 } from './forma-normalizada';
 
@@ -74,64 +73,6 @@ describe('normalizarPlaca (RN-03-003)', () => {
 
   it('descarta o prolongador também quando não separa dígitos', () => {
     expect(normalizarPlaca('品川300あー12')).toBe('品川300あ12');
-  });
-});
-
-describe('pareceLeitura (RN-02-003)', () => {
-  it.each([
-    ['ヤマダタロウ', true],
-    ['グスタボ・シルバ', true],
-    ['ヤマダ タロウ', true],
-    ['やまだ\u3000たろう', true],
-    ['ﾔﾏﾀﾞ･ﾀﾛｰ', true],
-    ['カ\u3099ク', true], // kana com sinal de sonoridade decomposto
-    ['みすゞ', true],
-    ['山田', false],
-    ['ヤマダ太郎', false],
-    ['Gustavo', false],
-    ['Ｇｕｓｔａｖｏ', false],
-    ['ヤマダ1', false],
-    ['', false],
-    [' \u3000 ', false],
-  ])('%s → %s', (entrada, esperado) => {
-    expect(pareceLeitura(entrada)).toBe(esperado);
-  });
-
-  /**
-   * RN-02-003: leitura cuja forma normalizada fica vazia não é leitura de nada. A recusa mora na
-   * função: quem a chama não precisa lembrar de uma segunda conferência.
-   */
-  it.each([
-    ['prolongador', 'ー'],
-    ['dois pontos do meio', '・・'],
-    ['prolongador de meia largura', 'ｰ'],
-    ['ponto de meia largura', '･'],
-    ['separadores e espaços', ' ー ・\u3000ｰ '],
-  ])('recusa leitura só de separadores: %s', (_caso, entrada) => {
-    expect(normalizarTexto(entrada)).toBe('');
-    expect(pareceLeitura(entrada)).toBe(false);
-  });
-
-  it('separador junto de kana continua leitura', () => {
-    expect(pareceLeitura('ー・ア')).toBe(true);
-    expect(pareceLeitura('ユー')).toBe(true);
-  });
-
-  /** A promessa que o chamador recebe: leitura aceita tem forma normalizada para gravar e ordenar. */
-  it('toda leitura aceita tem forma normalizada não vazia, caractere a caractere da classe', () => {
-    const faixas: [number, number][] = [
-      [0x3041, 0x3096],
-      [0x3099, 0x309e],
-      [0x30a1, 0x30fe],
-      [0xff65, 0xff9f],
-    ];
-    for (const [inicio, fim] of faixas) {
-      for (let codigo = inicio; codigo <= fim; codigo += 1) {
-        const texto = String.fromCharCode(codigo);
-        if (pareceLeitura(texto)) expect(normalizarTexto(texto), texto).not.toBe('');
-        else expect(normalizarTexto(texto), texto).toBe('');
-      }
-    }
   });
 });
 
@@ -342,51 +283,6 @@ describe('invisível sai da forma normalizada (DOC-03 §4)', () => {
     expect(/^\p{L}$/u.test('\u3164')).toBe(true);
     expect(normalizarTexto('山\u3164田')).not.toBe('山田');
   });
-
-  it('leitura só de invisíveis não é leitura', () => {
-    expect(pareceLeitura('\u200B')).toBe(false);
-    expect(pareceLeitura('\u200B\uFE0F')).toBe(false);
-  });
-
-  /**
-   * RN-02-003: a escrita da leitura é conferida DEPOIS de removido o invisível, pela mesma
-   * definição da busca. Quem cola a leitura de uma página traz largura zero junto, e recusar com
-   * "aceita só kana" um texto que parece só kana não ajuda ninguém a consertar.
-   */
-  it.each([
-    ['largura zero no meio', 'ヤマダ\u200Bタロウ'],
-    ['largura zero nas pontas', '\u200Bやまだ\u200B'],
-    ['hífen suave e juntor de palavra', 'ヤマ\u00ADダ\u2060'],
-    ['seletor de variação', 'ヤマダ\uFE0F'],
-    ['seletor do plano 14', 'ヤマダ\u{E0100}'],
-    ['largura zero entre a base e o dakuten', 'か\u200B\u3099く'],
-    ['meia largura com largura zero', 'ﾔﾏ\u200Bﾀﾞ'],
-  ])('leitura em kana com invisível é aceita: %s', (_caso, leitura) => {
-    expect(pareceLeitura(leitura)).toBe(true);
-    expect(normalizarTexto(leitura)).not.toBe('');
-  });
-
-  it.each([
-    ['kanji', '山\u200B田'],
-    ['latino', 'Yama\u200Bda'],
-    ['kana com kanji', 'ヤマダ\u200B太郎'],
-    ['invisível que é letra, e fica (U+3164)', 'ヤマダ\u3164'],
-  ])('o invisível não faz passar o que não é kana: %s', (_caso, leitura) => {
-    expect(pareceLeitura(leitura)).toBe(false);
-  });
-
-  it.each([
-    ['só largura zero', '\u200B'],
-    ['invisíveis e separadores', '\u200Bー\uFE0F・'],
-    ['invisíveis e espaço', ' \u2060\u3000\u200D '],
-  ])(
-    'leitura que fica vazia depois da remoção é recusada, com forma vazia: %s',
-    (_caso, leitura) => {
-      expect(pareceLeitura(leitura)).toBe(false);
-      // É por esta forma vazia que o chamador escolhe "só separador", e não "só kana".
-      expect(normalizarTexto(leitura)).toBe('');
-    },
-  );
 });
 
 /**
@@ -398,11 +294,11 @@ describe('entrada que o normalizador não previu', () => {
   const longoKanji = '山'.repeat(10_000);
 
   it.each([
-    // caso, entrada, texto, telefone, placa, parece leitura, parece placa
-    ['texto vazio', '', '', '', '', false, false],
-    ['só espaço de largura total', '\u3000', '', '', '', false, false],
-    ['curinga %', '%', '%', '%', '%', false, false],
-    ['curinga _', '_', '_', '_', '_', false, false],
+    // caso, entrada, texto, telefone, placa, parece placa
+    ['texto vazio', '', '', '', '', false],
+    ['só espaço de largura total', '\u3000', '', '', '', false],
+    ['curinga %', '%', '%', '%', '%', false],
+    ['curinga _', '_', '_', '_', '_', false],
     [
       '10 000 latinos',
       longoLatino,
@@ -410,19 +306,17 @@ describe('entrada que o normalizador não previu', () => {
       'A'.repeat(10_000),
       'A'.repeat(10_000),
       false,
-      false,
     ],
-    ['10 000 kanji', longoKanji, longoKanji, longoKanji, longoKanji, false, false],
-    ['só pontos', '・・', '', '', '', false, false],
-    ['só hífen', '-', '', '', '', false, false],
-    ['só prolongador', 'ー', '', '', '', false, false],
-    ['só separadores e espaços', ' \u2015 ・\u3000\u2212 ', '', '', '', false, false],
-    ['só parênteses', '()', '()', '', '()', false, false],
-  ])('%s', (_caso, entrada, texto, telefone, placa, leitura, placaJaponesa) => {
+    ['10 000 kanji', longoKanji, longoKanji, longoKanji, longoKanji, false],
+    ['só pontos', '・・', '', '', '', false],
+    ['só hífen', '-', '', '', '', false],
+    ['só prolongador', 'ー', '', '', '', false],
+    ['só separadores e espaços', ' \u2015 ・\u3000\u2212 ', '', '', '', false],
+    ['só parênteses', '()', '()', '', '()', false],
+  ])('%s', (_caso, entrada, texto, telefone, placa, placaJaponesa) => {
     expect(normalizarTexto(entrada)).toBe(texto);
     expect(normalizarTelefone(entrada)).toBe(telefone);
     expect(normalizarPlaca(entrada)).toBe(placa);
-    expect(pareceLeitura(entrada)).toBe(leitura);
     expect(parecePlacaJaponesa(entrada)).toBe(placaJaponesa);
   });
 });

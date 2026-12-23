@@ -923,11 +923,12 @@ describe('Migrações reais sobre banco que já tem oficina, usuário, auditoria
     // Até a 0004, que cria cliente e veículo sobre o que a 0002 e a 0003 deixaram gravado.
     await aplicarMigracoes(comoDonoComum, { pasta: pastaAte('0004') });
     expect(await linhasSemeadas()).toEqual(antes);
-    // Semeadura com as colunas da 0004.
+    // Semeadura com as colunas da 0004 — inclusive a leitura, que a 0006 retira (ADR-0022).
     await comDado.query(
       `insert into oficina.cliente (id, empresa_id, nome, nome_normalizado, telefone,
-                                    telefone_normalizado)
-       values ($2, $1, 'Gustavo Silva', 'GUSTAVOSILVA', '090-1234-5678', '09012345678')`,
+                                    telefone_normalizado, leitura, leitura_normalizada)
+       values ($2, $1, 'Gustavo Silva', 'GUSTAVOSILVA', '090-1234-5678', '09012345678',
+               'グスタボ・シルバ', 'グスタボシルバ')`,
       [OFICINA, CLIENTE],
     );
     await comDado.query(
@@ -947,6 +948,98 @@ describe('Migrações reais sobre banco que já tem oficina, usuário, auditoria
     expect(await linhasSemeadasDaOficina()).toEqual(daOficinaAntes);
     // E o banco ficou em dia: aplicar de novo não tem o que fazer.
     expect(await aplicarMigracoes(comoDonoComum, opcoes)).toEqual([]);
+  });
+
+  /**
+   * Migração 0006 (ADR-0022): a leitura em kana sai do cadastro. O teste acima a aplicou, como
+   * dono comum e sem contexto de oficina, sobre um cliente que TINHA leitura gravada: retirar
+   * coluna não lê linha, então a política não entra no caminho. O cliente fica; a leitura dele se
+   * perde, e é isso que a decisão aceita.
+   */
+  test('a 0006 retirou a leitura do cliente já gravado: as colunas, o índice e as restrições saem, e o resto da linha fica', async () => {
+    const colunas = await comDado.query<{ coluna: string }>(
+      `select attname::text as coluna from pg_attribute
+        where attrelid = 'oficina.cliente'::regclass and attnum > 0 and not attisdropped
+        order by attnum`,
+    );
+    expect(colunas.rows.map((linha) => linha.coluna)).toEqual([
+      'id',
+      'empresa_id',
+      'nome',
+      'nome_normalizado',
+      'telefone',
+      'telefone_normalizado',
+      'observacao',
+      'arquivado',
+      'criado_em',
+      'alterado_em',
+    ]);
+    const sobras = await comDado.query(
+      `select conname::text as nome from pg_constraint
+        where conrelid = 'oficina.cliente'::regclass and conname like '%leitura%'
+       union all
+       select indexrelid::regclass::text from pg_index
+        where indrelid = 'oficina.cliente'::regclass and indexrelid::regclass::text like '%leitura%'`,
+    );
+    expect(sobras.rows).toEqual([]);
+    const gravado = await comDado.query('select * from oficina.cliente where id = $1', [CLIENTE]);
+    expect(gravado.rows).toEqual([
+      expect.objectContaining({
+        id: CLIENTE,
+        empresa_id: OFICINA,
+        nome: 'Gustavo Silva',
+        nome_normalizado: 'GUSTAVOSILVA',
+        telefone: '090-1234-5678',
+        telefone_normalizado: '09012345678',
+        arquivado: false,
+      }),
+    ]);
+    expect(Object.keys(gravado.rows[0] as object)).not.toContain('leitura');
+    // O veículo, que referencia o cliente pela chave composta, continua ligado.
+    const veiculo = await comDado.query('select cliente_id from oficina.veiculo where id = $1', [
+      VEICULO,
+    ]);
+    expect(veiculo.rows).toEqual([{ cliente_id: CLIENTE }]);
+  });
+
+  /** ADR-0022: o que é do país fica, e as colunas de idioma ficam no banco, sem uso. */
+  test('a 0006 não tocou no que fica: idioma, placa com a forma normalizada, shaken e os pisos', async () => {
+    const { rows } = await comDado.query<{ coluna: string }>(
+      `select c.relname || '.' || a.attname as coluna
+         from pg_attribute a join pg_class c on c.oid = a.attrelid
+        where (a.attrelid, a.attname::text) in (
+                ('plataforma.empresa'::regclass, 'idioma_padrao'),
+                ('plataforma.usuario'::regclass, 'idioma'),
+                ('oficina.veiculo'::regclass, 'placa'),
+                ('oficina.veiculo'::regclass, 'placa_normalizada'),
+                ('oficina.veiculo'::regclass, 'vencimento_shaken'))
+          and not a.attisdropped
+        order by 1`,
+    );
+    expect(rows.map((linha) => linha.coluna)).toEqual([
+      'empresa.idioma_padrao',
+      'usuario.idioma',
+      'veiculo.placa',
+      'veiculo.placa_normalizada',
+      'veiculo.vencimento_shaken',
+    ]);
+    const pisos = await comDado.query<{ nome: string }>(
+      `select conname::text as nome from pg_constraint
+        where conrelid = 'oficina.cliente'::regclass and contype = 'c' order by 1`,
+    );
+    expect(pisos.rows.map((linha) => linha.nome)).toEqual([
+      'cliente_nome_normalizado_preenchido',
+      'cliente_nome_preenchido',
+      'cliente_telefone_com_forma_normalizada',
+      'cliente_telefone_normalizado_preenchido',
+    ]);
+    const placa = await comDado.query(
+      'select placa, placa_normalizada from oficina.veiculo where id = $1',
+      [VEICULO],
+    );
+    expect(placa.rows).toEqual([
+      { placa: '品川 300 あ 12-34', placa_normalizada: '品川300あ1234' },
+    ]);
   });
 
   /**

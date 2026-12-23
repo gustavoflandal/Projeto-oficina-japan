@@ -47,13 +47,12 @@ import { ClienteService, ListaDeClientes } from './cliente.service';
 const opcional = z.string().nullable().optional();
 const corpoDoCliente = z.strictObject({
   nome: z.string().optional(),
-  leitura: opcional,
   telefone: opcional,
   observacao: opcional,
 });
 
 /** O que está sendo digitado no cadastro, para o aviso de duplicata. Estrito também. */
-const corpoDoAviso = z.strictObject({ nome: opcional, leitura: opcional, telefone: opcional });
+const corpoDoAviso = z.strictObject({ nome: opcional, telefone: opcional });
 
 function lerCorpo<T>(esquema: z.ZodType<T>, requisicao: Request, corpo: unknown): T {
   // ADR-0021: corpo só em JSON, conferido antes de olhar o corpo.
@@ -93,7 +92,7 @@ export class ClienteController {
   }
 
   /**
-   * `?busca=` procura por nome, leitura e telefone. Sem ela, ou vazia, a lista inteira, até o teto
+   * `?busca=` procura por nome e telefone. Sem ela, ou vazia, a lista inteira, até o teto
    * (RN-02-012).
    *
    * `?arquivados=incluir` PEDE os arquivados junto (RN-02-013 [INVIOLÁVEL]). É pedido, não
@@ -113,7 +112,7 @@ export class ClienteController {
 
   /**
    * O aviso de duplicata do cadastro (RN-02-011), com o que está sendo digitado. É leitura, e é
-   * POST: nome, leitura e telefone vão no CORPO, nunca na trilha — dado pessoal em endereço fica em
+   * POST: nome e telefone vão no CORPO, nunca na trilha — dado pessoal em endereço fica em
    * registro de proxy (DOC-02 §6, LACUNA-001). O que vier na trilha não é lido. Não grava nada.
    */
   @Post('parecidos')
@@ -127,7 +126,6 @@ export class ClienteController {
     const digitado = lerCorpo(corpoDoAviso, requisicao, corpo);
     return this.clientes.parecidos(contexto, {
       nome: digitado.nome ?? undefined,
-      leitura: digitado.leitura ?? undefined,
       telefone: digitado.telefone ?? undefined,
     });
   }

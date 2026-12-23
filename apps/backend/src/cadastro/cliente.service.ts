@@ -2,7 +2,7 @@
  * Regras do cadastro de cliente (DOC-02). Valida, normaliza e grava, sempre dentro da unidade de
  * trabalho, com o contexto de oficina que veio da sessão (RN-02-001 [INVIOLÁVEL]).
  *
- * A forma normalizada de nome, leitura e telefone é calculada AQUI, por comum/forma-normalizada, e
+ * A forma normalizada de nome e de telefone é calculada AQUI, por comum/forma-normalizada, e
  * gravada junto do texto: o banco não a refaz (migração 0004). Texto e forma são sempre gravados
  * juntos, na mesma instrução.
  *
@@ -22,13 +22,13 @@
  * ponha conferência de papel nesses dois: é a lista que a tem.
  *
  * LACUNA-001: a auditoria é só de inclusão, e dado pessoal gravado nela não sai mais. Por isso a
- * auditoria daqui diz QUE campos mudaram, nunca o conteúdo: sem nome, leitura, telefone nem
+ * auditoria daqui diz QUE campos mudaram, nunca o conteúdo: sem nome, telefone nem
  * observação. `[PREMISSA: auditoria sem dado pessoal até a LACUNA-001 fechar]`
  */
 import { BadRequestException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { ContextoDeEmpresa, UnidadeDeTrabalho } from '../banco/unidade-de-trabalho';
 import { ErroDeNegocio } from '../comum/erro';
-import { normalizarTelefone, normalizarTexto, pareceLeitura } from '../comum/forma-normalizada';
+import { normalizarTelefone, normalizarTexto } from '../comum/forma-normalizada';
 import { ehPapel, papelSatisfaz } from '../seguranca/declaracoes';
 import {
   ClienteDaLista,
@@ -44,7 +44,6 @@ import {
 /** O que vem da tela. Ausente: não informado. Nulo ou só espaço: sem valor. */
 export interface EntradaDeCliente {
   readonly nome?: string;
-  readonly leitura?: string | null;
   readonly telefone?: string | null;
   readonly observacao?: string | null;
 }
@@ -52,7 +51,6 @@ export interface EntradaDeCliente {
 /** O que está sendo digitado no cadastro, para o aviso de duplicata (RN-02-011). */
 export interface Digitado {
   readonly nome?: string;
-  readonly leitura?: string;
   readonly telefone?: string;
 }
 
@@ -75,10 +73,10 @@ function comTeto(linhas: ClienteDaLista[]): ListaDeClientes {
 
 /**
  * Teto de cada campo, em caracteres. `[PREMISSA: os números não estão no DOC-02]`. O teto em si
- * não é opcional: nome, leitura e telefone normalizados são chave de índice, e o PostgreSQL recusa
+ * não é opcional: nome e telefone normalizados são chave de índice, e o PostgreSQL recusa
  * chave acima de um terço de página — sem teto, texto grande demais sairia como erro cru do banco.
  */
-export const LIMITES = { nome: 200, leitura: 200, telefone: 50, observacao: 2000 } as const;
+export const LIMITES = { nome: 200, telefone: 50, observacao: 2000 } as const;
 
 /**
  * A forma normalizada pode ser MAIOR que o digitado: o NFKC expande (`㈱` vira `(株)`; U+FDFA vira
@@ -129,18 +127,6 @@ function validarNome(nome: string | null | undefined): { nome: string; normaliza
   return { nome, normalizado };
 }
 
-/** RN-02-003. Quem decide se é leitura é `pareceLeitura`; aqui só se escolhe o código da recusa. */
-function validarLeitura(leitura: string | null): { leitura: string; normalizada: string } | null {
-  if (leitura === null) return null;
-  const normalizada = normalizarTexto(leitura);
-  exigirFormato('leitura', leitura, normalizada);
-  if (!pareceLeitura(leitura)) {
-    const codigo = normalizada === '' ? 'CLI_LEITURA_SO_SEPARADOR' : 'CLI_LEITURA_SO_KANA';
-    throw new ErroDeNegocio(codigo, 'RN-02-003', { campo: 'leitura' });
-  }
-  return { leitura, normalizada };
-}
-
 /**
  * DOC-02 §3: guardado como digitado. A forma normalizada é só para comparar. RN-02-006: telefone
  * cuja forma normalizada fica vazia — só separadores, só parênteses — não disca e não se procura.
@@ -164,18 +150,14 @@ function validarObservacao(observacao: string | null): string | null {
 
 function montarDados(campos: {
   nome: string | null | undefined;
-  leitura: string | null;
   telefone: string | null;
   observacao: string | null;
 }): DadosDoCliente {
   const nome = validarNome(campos.nome);
-  const leitura = validarLeitura(campos.leitura);
   const telefone = validarTelefone(campos.telefone);
   return {
     nome: nome.nome,
     nomeNormalizado: nome.normalizado,
-    leitura: leitura?.leitura ?? null,
-    leituraNormalizada: leitura?.normalizada ?? null,
     telefone: telefone?.telefone ?? null,
     telefoneNormalizado: telefone?.normalizado ?? null,
     observacao: validarObservacao(campos.observacao),
@@ -206,7 +188,7 @@ function exigirId(id: unknown): asserts id is string {
   if (typeof id !== 'string' || !UUID.test(id)) throw naoEncontrado();
 }
 
-const CAMPOS_EDITAVEIS = ['nome', 'leitura', 'telefone', 'observacao'] as const;
+const CAMPOS_EDITAVEIS = ['nome', 'telefone', 'observacao'] as const;
 
 @Injectable()
 export class ClienteService {
@@ -219,7 +201,6 @@ export class ClienteService {
   criar(contexto: ContextoDeEmpresa, entrada: EntradaDeCliente): Promise<FichaDoCliente> {
     const dados = montarDados({
       nome: limpar(entrada.nome),
-      leitura: limpar(entrada.leitura) ?? null,
       telefone: limpar(entrada.telefone) ?? null,
       observacao: limpar(entrada.observacao) ?? null,
     });
@@ -252,14 +233,12 @@ export class ClienteService {
       if (gravado === null) throw naoEncontrado();
       const pedido = {
         nome: limpar(entrada.nome),
-        leitura: limpar(entrada.leitura),
         telefone: limpar(entrada.telefone),
         observacao: limpar(entrada.observacao),
       };
       const novo = {
         // Nome informado e vazio continua vazio, para a regra recusar; só o ausente herda.
         nome: entrada.nome === undefined ? gravado.nome : pedido.nome,
-        leitura: pedido.leitura === undefined ? gravado.leitura : pedido.leitura,
         telefone: pedido.telefone === undefined ? gravado.telefone : pedido.telefone,
         observacao: pedido.observacao === undefined ? gravado.observacao : pedido.observacao,
       };
@@ -292,10 +271,10 @@ export class ClienteService {
   }
 
   /**
-   * A lista do balcão. Com `busca`, só quem tem o termo no nome, na leitura (RN-02-004) ou no
+   * A lista do balcão. Com `busca`, só quem tem o termo no nome (RN-02-004) ou no
    * telefone (RN-02-006), pela forma normalizada. Termo cuja forma fica vazia é busca ausente
    * (RN-02-004a), e isso é decidido forma a forma: `()` é texto e não é telefone, então procura só
-   * no nome e na leitura.
+   * no nome.
    *
    * RN-02-012: no máximo `LIMITE_DA_LISTA`, com a notícia de corte.
    *
@@ -331,14 +310,9 @@ export class ClienteService {
   parecidos(contexto: ContextoDeEmpresa, digitado: Digitado): Promise<ListaDeClientes> {
     const formas: FormasDigitadas = {
       nome: formaDoTermo(digitado.nome, normalizarTexto),
-      leitura: formaDoTermo(digitado.leitura, normalizarTexto),
       telefone: formaDoTermo(digitado.telefone, normalizarTelefone),
     };
-    if (
-      formas.nome === undefined &&
-      formas.leitura === undefined &&
-      formas.telefone === undefined
-    ) {
+    if (formas.nome === undefined && formas.telefone === undefined) {
       return Promise.resolve(comTeto([]));
     }
     return this.unidade.emTransacao(contexto, async (conexao, transacao) =>

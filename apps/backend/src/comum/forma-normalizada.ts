@@ -25,12 +25,6 @@ const KE_PEQUENO = /\u30F6/g;
 const KE_GRANDE = '\u30B1';
 
 /**
- * O que a leitura de um nome aceita: hiragana, katakana de meia e de largura total, `ー`, `・` e
- * espaço. As faixas incluem as marcas de repetição (`ゝ`, `ヽ`) e os sinais de sonoridade.
- */
-const SO_KANA = /^[\u3041-\u3096\u3099-\u309E\u30A1-\u30FE\uFF65-\uFF9F\s]+$/;
-
-/**
  * Região (qualquer coisa que não seja algarismo nem letra latina), classificação, a posição do uso
  * (letra latina, ou hiragana que não seja `お`, `し`, `へ` ou `ん`) e de um a quatro algarismos.
  * Erra para o lado de aceitar. Fonte no DOC-03 §4.
@@ -72,7 +66,12 @@ function normalizarBase(texto: string): string {
     .toUpperCase();
 }
 
-/** Nome e leitura: hiragana e katakana são igualados. */
+/**
+ * Nome: hiragana e katakana são igualados. Fica depois do ADR-0022, que tirou a leitura em kana do
+ * cadastro: o nome aceita qualquer escrita, a dobra custa nada, e quem digita `やまだ` acha quem foi
+ * gravado como `ヤマダ`. Largura total, invisível e separador não são sobre o cliente ser japonês:
+ * são sobre o teclado e sobre texto colado.
+ */
 export function normalizarTexto(texto: string): string {
   return normalizarBase(texto)
     .replace(HIRAGANA, (kana) => String.fromCharCode(kana.charCodeAt(0) + DISTANCIA_ATE_O_KATAKANA))
@@ -86,24 +85,6 @@ export function normalizarTelefone(texto: string): string {
 /** Na placa o kana é identificador: hiragana e katakana continuam diferentes. */
 export function normalizarPlaca(texto: string): string {
   return normalizarBase(texto).replace(KE_PEQUENO, KE_GRANDE);
-}
-
-/**
- * RN-02-003: só kana, e com forma normalizada não vazia.
- *
- * A escrita é conferida DEPOIS de removido o invisível, pela mesma definição da forma normalizada
- * (DOC-03 §4): leitura colada de uma página traz largura zero junto, e a busca já a acha sem ele.
- * A remoção só tira; o que sobra tem de ser kana — invisível não faz kanji passar.
- *
- * Leitura só de separadores (`ー`, `・・`) ou só de invisíveis passa na classe de caracteres, ou
- * nem tem caractere, e não é leitura de nada: não tem o que procurar nem por onde ordenar
- * (RN-02-005). A recusa mora aqui para o chamador não precisar de uma segunda conferência; leitura
- * aceita por esta função tem forma normalizada para gravar. Quem recusa e quer dizer o porquê
- * olha a forma normalizada: vazia é "só separador"; não vazia é "só kana".
- */
-export function pareceLeitura(texto: string): boolean {
-  const semInvisivel = texto.replace(INVISIVEIS, '');
-  return SO_KANA.test(semInvisivel.normalize('NFC')) && normalizarTexto(texto) !== '';
 }
 
 /** Serve para avisar, nunca para recusar a placa (RN-03-005). */

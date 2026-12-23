@@ -27,11 +27,7 @@ import { montarAplicacao } from '../../src/aplicacao';
 import { UnidadeDeTrabalho } from '../../src/banco/unidade-de-trabalho';
 import { ClienteRepositorio } from '../../src/cadastro/cliente.repositorio';
 import { ClienteService } from '../../src/cadastro/cliente.service';
-import {
-  normalizarTelefone,
-  normalizarTexto,
-  pareceLeitura,
-} from '../../src/comum/forma-normalizada';
+import { normalizarTelefone, normalizarTexto } from '../../src/comum/forma-normalizada';
 import { carregarConfiguracao, Configuracao } from '../../src/config/configuracao';
 import { POOL_BANCO } from '../../src/infra/infra.module';
 import type { Papel } from '../../src/seguranca/declaracoes';
@@ -103,7 +99,6 @@ function chamar(
 interface Ficha {
   id: string;
   nome: string;
-  leitura: string | null;
   telefone: string | null;
   observacao: string | null;
   arquivado: boolean;
@@ -112,7 +107,6 @@ interface Ficha {
 interface Item {
   id: string;
   nome: string;
-  leitura: string | null;
   telefone: string | null;
   veiculos: number;
   arquivado: boolean;
@@ -338,14 +332,6 @@ describe('Premissas do teste', () => {
 
 describe('DOC-02 §5 — cenários', () => {
   // RN-02-004
-  test('achar cliente japonês digitando hiragana', async () => {
-    const oficina = await oficinaNova();
-    await cadastrar(oficina.dono, { nome: '山田太郎', leitura: 'ヤマダタロウ' });
-    await cadastrar(oficina.dono, { nome: '鈴木一郎', leitura: 'スズキイチロウ' });
-    expect(nomes(await listar(oficina.dono, 'やまだ'))).toEqual(['山田太郎']);
-  });
-
-  // RN-02-004
   test('achar cliente brasileiro por trecho do nome', async () => {
     const oficina = await oficinaNova();
     await cadastrar(oficina.dono, { nome: 'Gustavo Silva' });
@@ -375,69 +361,6 @@ describe('DOC-02 §5 — cenários', () => {
     expect(await contarClientes(oficina.id)).toBe(0);
   });
 
-  // RN-02-003
-  test('recusar leitura escrita em kanji', async () => {
-    const oficina = await oficinaNova();
-    const resposta = await chamar('post', '/clientes', oficina.dono, {
-      corpo: { nome: '山田太郎', leitura: '山田' },
-    });
-    expect(resposta.status).toBe(422);
-    // O código diz o porquê: a leitura aceita só kana.
-    expect(resposta.body).toEqual(erro('CLI_LEITURA_SO_KANA', 'leitura'));
-    expect(requisitoDaRecusa((resposta.body as { correlacao: string }).correlacao)).toBe(
-      'RN-02-003',
-    );
-    expect(await contarClientes(oficina.id)).toBe(0);
-  });
-
-  // RN-02-003
-  test('recusar leitura que é só separador', async () => {
-    const oficina = await oficinaNova();
-    const resposta = await chamar('post', '/clientes', oficina.dono, {
-      corpo: { nome: '山田太郎', leitura: 'ー' },
-    });
-    expect(resposta.status).toBe(422);
-    expect(resposta.body).toEqual(erro('CLI_LEITURA_SO_SEPARADOR', 'leitura'));
-    expect(await contarClientes(oficina.id)).toBe(0);
-  });
-
-  // RN-02-003
-  test('aceitar leitura de nome estrangeiro com separador', async () => {
-    const oficina = await oficinaNova();
-    const resposta = await chamar('post', '/clientes', oficina.dono, {
-      corpo: { nome: 'Gustavo Silva', leitura: 'グスタボ・シルバ' },
-    });
-    expect(resposta.status).toBe(201);
-    expect(resposta.body).toEqual({
-      id: expect.any(String),
-      nome: 'Gustavo Silva',
-      leitura: 'グスタボ・シルバ',
-      telefone: null,
-      observacao: null,
-      arquivado: false,
-      veiculos: 0,
-    });
-    const linha = await linhaDe((resposta.body as Ficha).id);
-    expect(linha).toMatchObject({
-      empresa_id: oficina.id,
-      nome: 'Gustavo Silva',
-      nome_normalizado: 'GUSTAVOSILVA',
-      leitura: 'グスタボ・シルバ',
-      leitura_normalizada: 'グスタボシルバ',
-      telefone: null,
-      telefone_normalizado: null,
-      arquivado: false,
-    });
-  });
-
-  // RN-02-005
-  test('ordenar pela leitura quando ela existe', async () => {
-    const oficina = await oficinaNova();
-    await cadastrar(oficina.dono, { nome: '山田太郎', leitura: 'ヤマダタロウ' });
-    await cadastrar(oficina.dono, { nome: '鈴木一郎', leitura: 'スズキイチロウ' });
-    expect(nomes(await listar(oficina.dono))).toEqual(['鈴木一郎', '山田太郎']);
-  });
-
   // RN-02-006
   test('achar cliente pelo telefone digitado de outro jeito', async () => {
     const oficina = await oficinaNova();
@@ -450,7 +373,7 @@ describe('DOC-02 §5 — cenários', () => {
   test('busca que vira vazia não casa a oficina inteira', async () => {
     const oficina = await oficinaNova();
     await cadastrar(oficina.dono, { nome: 'Gustavo Silva', telefone: '090-1234-5678' });
-    await cadastrar(oficina.dono, { nome: '山田太郎', leitura: 'ヤマダタロウ' });
+    await cadastrar(oficina.dono, { nome: '山田太郎' });
     await cadastrar(oficina.dono, { nome: 'ユー・リー' });
     const semBusca = await listar(oficina.dono);
     expect(semBusca).toHaveLength(3);
@@ -458,11 +381,8 @@ describe('DOC-02 §5 — cenários', () => {
     expect(await listar(oficina.dono, 'ー')).toEqual(semBusca);
     // E nenhum aviso de duplicata aparece, em campo nenhum.
     expect(await parecidos(oficina.dono, { nome: 'ー' })).toEqual([]);
-    expect(await parecidos(oficina.dono, { leitura: 'ー' })).toEqual([]);
     expect(await parecidos(oficina.dono, { telefone: 'ー' })).toEqual([]);
-    expect(await parecidos(oficina.dono, { nome: 'ー', leitura: 'ー', telefone: 'ー' })).toEqual(
-      [],
-    );
+    expect(await parecidos(oficina.dono, { nome: 'ー', telefone: 'ー' })).toEqual([]);
   });
 
   // RN-02-011
@@ -478,7 +398,6 @@ describe('DOC-02 §5 — cenários', () => {
       {
         id: existente.id,
         nome: 'Gustavo Silva',
-        leitura: null,
         telefone: '090-1234-5678',
         veiculos: 0,
         arquivado: false,
@@ -526,7 +445,6 @@ describe('DOC-02 §5 — cenários', () => {
       {
         id: cliente.id,
         nome: 'Gustavo Silva',
-        leitura: null,
         telefone: null,
         veiculos: 0,
         arquivado: true,
@@ -571,7 +489,6 @@ describe('DOC-02 §5 — cenários', () => {
     expect(ficha.body).toEqual({
       id: cliente.id,
       nome: 'Gustavo Silva',
-      leitura: null,
       telefone: '090-1234-5678',
       observacao: null,
       arquivado: true,
@@ -741,11 +658,10 @@ describe('Busca: curinga é caractere comum', () => {
   ];
   /**
    * A busca olha três colunas, e o curinga tem de ser caractere comum nas três. Estes clientes têm
-   * leitura e telefone e nenhum caractere especial no nome: se o termo virasse padrão em qualquer
+   * telefone e nenhum caractere especial no nome: se o termo virasse padrão em qualquer
    * das duas colunas, `%` os traria todos.
    */
   const COM_OUTROS_CAMPOS: Corpo[] = [
-    { nome: 'Com Leitura', leitura: 'ヤマダ' },
     { nome: 'Fone Comum', telefone: '090-1234' },
     { nome: 'Fone P', telefone: '5%5' },
     { nome: 'Fone S', telefone: '5_5' },
@@ -778,7 +694,7 @@ describe('Busca: curinga é caractere comum', () => {
     ['s_lva', []],
     ['100%', ['Algodão 100% puro']],
     ['100_', []],
-    // No telefone e na leitura também: cada um casa só o seu.
+    // No telefone também: cada um casa só o seu.
     ['5%5', ['Fone P']],
     ['5_5', ['Fone S']],
     ['5\\5', ['Fone B']],
@@ -786,9 +702,6 @@ describe('Busca: curinga é caractere comum', () => {
     ['_5', ['Fone S']],
     ['090%', []],
     ['0_0', []],
-    ['ヤ%', []],
-    ['ヤ_ダ', []],
-    ['ヤマダ', ['Com Leitura']],
     // Largura total: o NFKC traz para a forma comum, e continua caractere, não curinga.
     ['％', COM_PERCENTUAL],
     ['＿', COM_SUBLINHADO],
@@ -825,9 +738,6 @@ describe('Busca: curinga é caractere comum', () => {
       expect(await parecidos(oficina.dono, { nome: digitado }), digitado).toEqual([]);
       expect(await parecidos(oficina.dono, { telefone: digitado }), digitado).toEqual([]);
     }
-    for (const digitado of ['ヤ%', 'ヤ_ダ', '%', '_']) {
-      expect(await parecidos(oficina.dono, { leitura: digitado }), digitado).toEqual([]);
-    }
     // Igualdade exata: cada telefone casa só o seu.
     expect(nomes(await parecidos(oficina.dono, { telefone: '5_5' }))).toEqual(['Fone S']);
     expect(nomes(await parecidos(oficina.dono, { telefone: '5%5' }))).toEqual(['Fone P']);
@@ -854,7 +764,7 @@ describe('Busca: curinga é caractere comum', () => {
       expect(resposta.status, cru).toBe(400);
       expect(JSON.parse(resposta.corpo), cru).toEqual(DADO_INVALIDO);
     }
-    for (const campo of ['nome', 'leitura', 'telefone']) {
+    for (const campo of ['nome', 'telefone']) {
       const aviso = await chamar('post', '/clientes/parecidos', oficina.dono, {
         corpo: { [campo]: 'a\u0000b' },
       });
@@ -888,7 +798,6 @@ describe('Busca: termo que normaliza para vazio (RN-02-004a)', () => {
     await cadastrar(oficina.dono, { nome: 'Gustavo Silva', telefone: '090-1234-5678' });
     await cadastrar(oficina.dono, {
       nome: '山田太郎',
-      leitura: 'ヤマダタロウ',
       telefone: '(080) 1',
     });
     await cadastrar(oficina.dono, { nome: 'Sem Telefone' });
@@ -898,7 +807,7 @@ describe('Busca: termo que normaliza para vazio (RN-02-004a)', () => {
 
   /**
    * Migração 0005: o piso que faltava. A rota recusa telefone de forma normalizada vazia
-   * (RN-02-006), e o banco prende o que a aplicação pode esquecer — como já prendia nome, leitura
+   * (RN-02-006), e o banco prende o que a aplicação pode esquecer — como já prendia nome
    * e placa. Sem o piso, "igual a vazio" casaria toda linha assim.
    */
   test('o banco recusa telefone com forma normalizada vazia, venha de onde vier', async () => {
@@ -962,11 +871,8 @@ describe('Busca: termo que normaliza para vazio (RN-02-004a)', () => {
     expect(normalizarTexto(termo)).toBe('');
     expect(await listar(oficina.dono, termo)).toEqual(semBusca);
     expect(await parecidos(oficina.dono, { nome: termo })).toEqual([]);
-    expect(await parecidos(oficina.dono, { leitura: termo })).toEqual([]);
     expect(await parecidos(oficina.dono, { telefone: termo })).toEqual([]);
-    expect(await parecidos(oficina.dono, { nome: termo, leitura: termo, telefone: termo })).toEqual(
-      [],
-    );
+    expect(await parecidos(oficina.dono, { nome: termo, telefone: termo })).toEqual([]);
   });
 
   /**
@@ -990,9 +896,9 @@ describe('Busca: termo que normaliza para vazio (RN-02-004a)', () => {
   });
 
   test('campo vazio não apaga o filtro do campo preenchido', async () => {
-    expect(
-      nomes(await parecidos(oficina.dono, { nome: 'ー', leitura: '', telefone: '09012345678' })),
-    ).toEqual(['Gustavo Silva']);
+    expect(nomes(await parecidos(oficina.dono, { nome: 'ー', telefone: '09012345678' }))).toEqual([
+      'Gustavo Silva',
+    ]);
   });
 
   /** A segunda linha de defesa: o repositório não monta filtro com termo vazio, venha de onde vier. */
@@ -1011,7 +917,7 @@ describe('Busca: termo que normaliza para vazio (RN-02-004a)', () => {
         ),
       ).rejects.toThrow(/termo vazio/);
     }
-    for (const digitado of [{ nome: '' }, { leitura: '' }, { telefone: '' }]) {
+    for (const digitado of [{ nome: '' }, { telefone: '' }]) {
       await expect(
         unidade.emTransacao(contexto, (conexao) =>
           repositorio.parecidos(conexao, oficina.id, digitado, 10),
@@ -1035,7 +941,6 @@ describe('Caractere invisível no cadastro e na busca', () => {
     // Nome copiado de página: vem com largura zero no meio e seletor de variação no kanji.
     await cadastrar(oficina.dono, {
       nome: `山${ZWSP}田 太郎`,
-      leitura: 'ヤマダタロウ',
       telefone: `090${ZWSP}-1234\u00AD-5678`,
     });
     await cadastrar(oficina.dono, { nome: `葛${SELETOR}西 一郎` });
@@ -1096,9 +1001,7 @@ describe('Caractere invisível no cadastro e na busca', () => {
     expect(semBusca).toHaveLength(3);
     for (const termo of [ZWSP, `${ZWSP}\uFE0F\u00AD`, `\u2060 ${SELETOR}`, '\uFEFF']) {
       expect(await listar(oficina.dono, termo)).toEqual(semBusca);
-      expect(
-        await parecidos(oficina.dono, { nome: termo, leitura: termo, telefone: termo }),
-      ).toEqual([]);
+      expect(await parecidos(oficina.dono, { nome: termo, telefone: termo })).toEqual([]);
     }
   });
 
@@ -1137,54 +1040,6 @@ describe('Caractere invisível no cadastro e na busca', () => {
     expect(await contarClientes(oficina.id)).toBe(antes);
   });
 
-  // RN-02-003: a escrita da leitura é conferida depois de removido o invisível.
-  test.each([
-    ['largura zero no meio', `スズキ${ZWSP}ハナコ`, 'スズキハナコ'],
-    ['seletor de variação e hífen suave', 'すずき\uFE0F\u00ADはなこ', 'スズキハナコ'],
-  ])(
-    'leitura em kana com invisível (%s) é aceita, gravada como veio e achada',
-    async (_c, leitura, forma) => {
-      const outra = await oficinaNova();
-      const gravado = await cadastrar(outra.mecanico, { nome: '鈴木 花子', leitura });
-      expect(gravado.leitura).toBe(leitura);
-      expect(await linhaDe(gravado.id)).toMatchObject({ leitura, leitura_normalizada: forma });
-      expect(nomes(await listar(outra.dono, 'すずきはなこ'))).toEqual(['鈴木 花子']);
-      expect(nomes(await parecidos(outra.dono, { leitura: 'スズキ ハナコ' }))).toEqual([
-        '鈴木 花子',
-      ]);
-    },
-  );
-
-  /** A ordem das duas recusas: vazia depois da remoção é "só separador", nunca "só kana". */
-  test.each([[ZWSP], [`${ZWSP}\uFE0F`], [`${ZWSP}ー`], [`\u2060 ・${SELETOR}`]])(
-    'leitura que fica vazia depois da remoção (%j) é recusada como só separador',
-    async (leitura) => {
-      for (const [verbo, trilha] of [
-        ['post', '/clientes'],
-        ['patch', `/clientes/${(await listar(oficina.dono, '鈴木'))[0]!.id}`],
-      ] as const) {
-        const resposta = await chamar(verbo, trilha, oficina.dono, {
-          corpo: { nome: '山田太郎', leitura },
-        });
-        expect(resposta.status, verbo).toBe(422);
-        expect(resposta.body, verbo).toEqual(erro('CLI_LEITURA_SO_SEPARADOR', 'leitura'));
-      }
-      expect(await contarClientes(oficina.id)).toBe(3);
-    },
-  );
-
-  test.each([
-    ['kanji', `山${ZWSP}田`],
-    ['latino', `Yama${ZWSP}da`],
-  ])('o invisível não faz passar leitura em %s: continua "só kana"', async (_caso, leitura) => {
-    const resposta = await chamar('post', '/clientes', oficina.dono, {
-      corpo: { nome: '山田太郎', leitura },
-    });
-    expect(resposta.status).toBe(422);
-    expect(resposta.body).toEqual(erro('CLI_LEITURA_SO_KANA', 'leitura'));
-    expect(await contarClientes(oficina.id)).toBe(3);
-  });
-
   test('a edição para nome só de invisíveis também é recusada, e nada muda', async () => {
     const [cliente] = await listar(oficina.dono, '鈴木');
     const antes = await linhaDe(cliente!.id);
@@ -1200,40 +1055,50 @@ describe('Caractere invisível no cadastro e na busca', () => {
 // Busca e ordenação: o caminho certo além dos cenários (RN-02-004, 005, 006)
 // ---------------------------------------------------------------------------
 
-describe('Busca por nome, leitura e telefone', () => {
+describe('Busca por nome e telefone', () => {
   let oficina: Oficina;
 
   beforeAll(async () => {
     oficina = await oficinaNova();
     await cadastrar(oficina.dono, {
       nome: '山田太郎',
-      leitura: 'ヤマダタロウ',
       telefone: '(090) 1234-5678',
     });
-    await cadastrar(oficina.dono, { nome: '鈴木一郎', leitura: 'すずき　いちろう' });
-    await cadastrar(oficina.dono, { nome: 'Gustavo Silva', leitura: 'ｸﾞｽﾀﾎﾞ･ｼﾙﾊﾞ' });
+    await cadastrar(oficina.dono, { nome: '鈴木一郎' });
+    await cadastrar(oficina.dono, { nome: 'Gustavo Silva' });
     await cadastrar(oficina.dono, { nome: 'ana', telefone: '０８０ー１１１１ー２２２２' });
     await cadastrar(oficina.dono, { nome: 'Bruno' });
-    await cadastrar(oficina.dono, { nome: '阿部', leitura: 'あべ' });
+    await cadastrar(oficina.dono, { nome: '阿部' });
+    await cadastrar(oficina.dono, { nome: 'ヤマダ モータース' });
+    // A observação cita outro cliente: a busca é só no nome, e não pode achar este por ela.
+    await cadastrar(oficina.dono, { nome: 'Carlos', observacao: 'indicado pelo Gustavo Silva' });
   });
 
   test.each([
-    // RN-02-004: trecho, no nome e na leitura, pela forma normalizada.
-    ['やまだ', ['山田太郎']],
-    ['ヤマダ', ['山田太郎']],
-    ['ﾔﾏﾀﾞ', ['山田太郎']],
-    ['たろう', ['山田太郎']],
+    // RN-02-004: trecho do NOME, pela forma normalizada. Não há outro campo de texto na busca.
     ['太郎', ['山田太郎']],
-    ['スズキ', ['鈴木一郎']],
-    ['すずきいち', ['鈴木一郎']],
-    ['ぐすたぼ', ['Gustavo Silva']],
-    ['グスタボシルバ', ['Gustavo Silva']],
+    ['山田', ['山田太郎']],
     ['GUSTAVO', ['Gustavo Silva']],
+    ['silva', ['Gustavo Silva']],
+    // Largura total é do teclado, não do cliente (ADR-0022): continua igualada.
     ['ｇｕｓｔａｖｏ　ｓｉｌｖａ', ['Gustavo Silva']],
+    ['ＳＩＬＶＡ', ['Gustavo Silva']],
     ['tavo sil', ['Gustavo Silva']],
     ['AN', ['ana']],
     ['n', ['ana', 'Bruno']],
     ['não existe', []],
+    // Só no nome: o que está na observação não é procurado.
+    ['indicado', []],
+    ['carlos', ['Carlos']],
+    // A normalização do nome continua inteira: hiragana, katakana e meia largura são o mesmo.
+    ['やまだ', ['ヤマダ モータース']],
+    ['ヤマダ', ['ヤマダ モータース']],
+    ['ﾔﾏﾀﾞ', ['ヤマダ モータース']],
+    ['モタス', ['ヤマダ モータース']],
+    // E não há leitura por trás do nome: kana não acha quem está gravado em kanji.
+    ['たろう', []],
+    ['スズキ', []],
+    ['ぐすたぼ', []],
     // RN-02-006: telefone pela forma normalizada, sem parênteses.
     ['09012345678', ['山田太郎']],
     ['090-1234-5678', ['山田太郎']],
@@ -1247,24 +1112,40 @@ describe('Busca por nome, leitura e telefone', () => {
     expect(nomes(await listar(oficina.dono, busca)).sort()).toEqual([...esperado].sort());
   });
 
-  // RN-02-005: leitura quando existe, nome quando não; binário sobre a forma normalizada.
-  test('a lista ordena pela leitura normalizada, e pelo nome normalizado quando não há leitura', async () => {
+  // RN-02-005: pela forma normalizada do nome, em binário.
+  test('a lista ordena pela forma normalizada do nome', async () => {
     const lista = await listar(oficina.dono);
-    // ANA < BRUNO < アベ < グスタボシルバ < スズキイチロウ < ヤマダタロウ
-    expect(nomes(lista)).toEqual(['ana', 'Bruno', '阿部', 'Gustavo Silva', '鈴木一郎', '山田太郎']);
+    // ANA < BRUNO < CARLOS < GUSTAVOSILVA < ヤマダモタス (U+30E4) < 山 (U+5C71) < 鈴 (U+9234) < 阿 (U+963F)
+    expect(nomes(lista)).toEqual([
+      'ana',
+      'Bruno',
+      'Carlos',
+      'Gustavo Silva',
+      'ヤマダ モータース',
+      '山田太郎',
+      '鈴木一郎',
+      '阿部',
+    ]);
     // A resposta da lista: o que a tela mostra (DOC-02 §6) e o identificador para abrir a ficha.
     expect(lista[0]).toEqual({
       id: expect.any(String),
       nome: 'ana',
-      leitura: null,
       telefone: '０８０ー１１１１ー２２２２',
       veiculos: 0,
       arquivado: false,
     });
   });
 
+  test('a ordem é a da forma normalizada, e não a do texto como foi digitado', async () => {
+    const outra = await oficinaNova();
+    // Digitado, "ｚ" (largura total, U+FF5A) viria depois de tudo, e "やまだ" (hiragana) antes de
+    // "ヤマグチ" (katakana). Pela forma normalizada: Z < ヤマグチ < ヤマダ.
+    for (const nome of ['やまだ', 'ヤマグチ', 'ｚ']) await cadastrar(outra.dono, { nome });
+    expect(nomes(await listar(outra.dono))).toEqual(['ｚ', 'ヤマグチ', 'やまだ']);
+  });
+
   test('o resultado da busca sai na mesma ordem da lista', async () => {
-    expect(nomes(await listar(oficina.dono, 'a'))).toEqual(['ana', 'Gustavo Silva']);
+    expect(nomes(await listar(oficina.dono, 'a'))).toEqual(['ana', 'Carlos', 'Gustavo Silva']);
     expect(nomes(await listar(oficina.dono, '0'))).toEqual(['ana', '山田太郎']);
   });
 
@@ -1279,7 +1160,7 @@ describe('Busca por nome, leitura e telefone', () => {
   test('nunca se ordena por texto vazio: toda linha tem chave de ordenação preenchida', async () => {
     const { rows } = await admin.query(
       `select count(*)::int as n from oficina.cliente
-        where coalesce(leitura_normalizada, nome_normalizado) = ''`,
+        where nome_normalizado = ''`,
     );
     expect(rows).toEqual([{ n: 0 }]);
   });
@@ -1296,7 +1177,6 @@ describe('Aviso de duplicata (RN-02-011)', () => {
     oficina = await oficinaNova();
     await cadastrar(oficina.dono, {
       nome: '山田太郎',
-      leitura: 'ヤマダタロウ',
       telefone: '090-1234-5678',
     });
     await cadastrar(oficina.dono, { nome: 'Gustavo Silva', telefone: '080-1111-2222' });
@@ -1307,18 +1187,16 @@ describe('Aviso de duplicata (RN-02-011)', () => {
     [{ nome: 'gustavo  silva' }, ['Gustavo Silva']],
     [{ nome: 'ＧＵＳＴＡＶＯ ＳＩＬＶＡ' }, ['Gustavo Silva']],
     [{ nome: '山田太郎' }, ['山田太郎']],
-    [{ leitura: 'やまだ たろう' }, ['山田太郎']],
     [{ telefone: '09012345678' }, ['山田太郎']],
     [{ telefone: '(090) 1234 5678' }, ['山田太郎']],
-    // Nome digitado em kana casa a leitura de quem já existe, e vice-versa.
-    [{ nome: 'やまだたろう' }, ['山田太郎']],
+    // Não há leitura por trás do nome: o nome em kana não casa quem está gravado em kanji.
+    [{ nome: 'やまだたろう' }, []],
     // Um campo de cada cliente: aparecem os dois.
     [{ nome: 'Gustavo Silva', telefone: '090-1234-5678' }, ['Gustavo Silva', '山田太郎']],
     // É a forma inteira que casa, não um trecho: aviso de duplicata não é busca.
     [{ nome: 'Gustavo' }, []],
     [{ nome: 'Silva' }, []],
     [{ telefone: '090' }, []],
-    [{ leitura: 'やまだ' }, []],
     // Telefone não casa nome, nem nome casa telefone.
     [{ nome: '09012345678' }, []],
     [{ telefone: 'Gustavo Silva' }, []],
@@ -1328,10 +1206,9 @@ describe('Aviso de duplicata (RN-02-011)', () => {
     );
   });
 
-  test('é aviso, não bloqueio: o mesmo nome, a mesma leitura e o mesmo telefone entram de novo', async () => {
+  test('é aviso, não bloqueio: o mesmo nome e o mesmo telefone entram de novo', async () => {
     const repetido = await cadastrar(oficina.mecanico, {
       nome: '山田太郎',
-      leitura: 'ヤマダタロウ',
       telefone: '090-1234-5678',
     });
     expect(
@@ -1354,7 +1231,6 @@ describe('Arquivado não reaparece pela porta dos fundos (RN-02-008)', () => {
     oficina = await oficinaNova();
     arquivado = await cadastrar(oficina.dono, {
       nome: '山田太郎',
-      leitura: 'ヤマダタロウ',
       telefone: '090-1234-5678',
     });
     ativo = await cadastrar(oficina.dono, { nome: 'Gustavo Silva', telefone: '080-1111-2222' });
@@ -1370,7 +1246,7 @@ describe('Arquivado não reaparece pela porta dos fundos (RN-02-008)', () => {
     expect(nomes(await listar(oficina.mecanico))).toEqual(['Gustavo Silva']);
   });
 
-  test.each([['山田'], ['やまだ'], ['ヤマダタロウ'], ['09012345678'], ['090'], ['太郎']])(
+  test.each([['山田'], ['09012345678'], ['090'], ['太郎']])(
     'não aparece na busca por %s',
     async (busca) => {
       expect(await listar(oficina.dono, busca)).toEqual([]);
@@ -1384,10 +1260,8 @@ describe('Arquivado não reaparece pela porta dos fundos (RN-02-008)', () => {
 
   test.each([
     [{ nome: '山田太郎' }],
-    [{ leitura: 'ヤマダタロウ' }],
-    [{ nome: 'やまだたろう' }],
     [{ telefone: '090-1234-5678' }],
-    [{ nome: '山田太郎', leitura: 'ヤマダタロウ', telefone: '09012345678' }],
+    [{ nome: '山田太郎', telefone: '09012345678' }],
   ])('não aparece no aviso de duplicata para %j', async (digitado) => {
     expect(await parecidos(oficina.dono, digitado as Record<string, string>)).toEqual([]);
   });
@@ -1397,7 +1271,6 @@ describe('Arquivado não reaparece pela porta dos fundos (RN-02-008)', () => {
       {
         id: ativo.id,
         nome: 'Gustavo Silva',
-        leitura: null,
         telefone: '080-1111-2222',
         veiculos: 2,
         arquivado: false,
@@ -1434,7 +1307,6 @@ describe('Arquivado não reaparece pela porta dos fundos (RN-02-008)', () => {
     expect(resposta.body).toEqual({
       id: arquivado.id,
       nome: '山田太郎',
-      leitura: 'ヤマダタロウ',
       telefone: '090-1234-5678',
       observacao: null,
       arquivado: true,
@@ -1494,12 +1366,11 @@ describe('Arquivados só para o dono (RN-02-013)', () => {
     oficina = await oficinaNova();
     arquivado = await cadastrar(oficina.dono, {
       nome: '山田太郎',
-      leitura: 'ヤマダタロウ',
       telefone: '090-1234-5678',
       observacao: 'cliente antigo',
     });
-    await cadastrar(oficina.dono, { nome: 'Gustavo Silva', leitura: 'グスタボ' });
-    await cadastrar(oficina.dono, { nome: '渡辺', leitura: 'ワタナベ' });
+    await cadastrar(oficina.dono, { nome: 'Gustavo Silva' });
+    await cadastrar(oficina.dono, { nome: '渡辺' });
     await arquivar(oficina.dono, arquivado.id);
   });
 
@@ -1512,14 +1383,13 @@ describe('Arquivados só para o dono (RN-02-013)', () => {
     ]);
   });
 
-  test.each([['山田'], ['やまだ'], ['09012345678']])(
+  test.each([['山田'], ['09012345678']])(
     'o dono, pedindo, acha o arquivado procurando por %s',
     async (busca) => {
       expect(await listarComArquivados(oficina.dono, busca)).toEqual([
         {
           id: arquivado.id,
           nome: '山田太郎',
-          leitura: 'ヤマダタロウ',
           telefone: '090-1234-5678',
           veiculos: 0,
           arquivado: true,
@@ -1579,7 +1449,6 @@ describe('Arquivados só para o dono (RN-02-013)', () => {
     expect(resposta.body).toEqual({
       id: arquivado.id,
       nome: '山田太郎',
-      leitura: 'ヤマダタロウ',
       telefone: '090-1234-5678',
       observacao: 'cliente antigo',
       arquivado: true,
@@ -1592,7 +1461,7 @@ describe('Arquivados só para o dono (RN-02-013)', () => {
 
   test('o mecânico edita o arquivado com as regras de sempre, e ele continua arquivado e fora da lista', async () => {
     const recusada = await chamar('patch', `/clientes/${arquivado.id}`, oficina.mecanico, {
-      corpo: { leitura: '山田' },
+      corpo: { nome: 'ー' },
     });
     expect(recusada.status).toBe(422);
     const aceita = await chamar('patch', `/clientes/${arquivado.id}`, oficina.mecanico, {
@@ -2094,13 +1963,12 @@ describe('Isolamento entre oficinas (RN-02-001)', () => {
   test('uma oficina não lista, não procura e não é avisada de cliente de outra', async () => {
     const a = await oficinaNova();
     const b = await oficinaNova();
-    await cadastrar(a.dono, { nome: 'Gustavo Silva', leitura: 'グスタボ', telefone: '090-1' });
+    await cadastrar(a.dono, { nome: 'Gustavo Silva', telefone: '090-1' });
     await cadastrar(b.dono, { nome: '山田太郎' });
     expect(nomes(await listar(b.dono))).toEqual(['山田太郎']);
     expect(await listar(b.dono, 'silva')).toEqual([]);
     expect(await listar(b.dono, '0901')).toEqual([]);
     expect(await parecidos(b.dono, { nome: 'Gustavo Silva' })).toEqual([]);
-    expect(await parecidos(b.dono, { leitura: 'グスタボ' })).toEqual([]);
     expect(await parecidos(b.dono, { telefone: '090-1' })).toEqual([]);
     expect(nomes(await listar(a.dono))).toEqual(['Gustavo Silva']);
   });
@@ -2202,7 +2070,7 @@ describe('Toda consulta de cliente vai como texto, dentro da unidade de trabalho
     const espiao = vi.spyOn(Client.prototype, 'query');
     await cadastrar(oficina.dono, { nome: marca, telefone: marca, observacao: marca });
     await listar(oficina.dono, marca);
-    await parecidos(oficina.dono, { nome: marca, leitura: 'ア', telefone: marca });
+    await parecidos(oficina.dono, { nome: marca, telefone: marca });
     const textos = espiao.mock.calls.map((argumentos) => String(argumentos[0]));
     espiao.mockRestore();
     expect(textos.some((texto) => /oficina\.cliente/.test(texto))).toBe(true);
@@ -2332,81 +2200,6 @@ describe('Nome (RN-02-002)', () => {
     expect(resposta.status).toBe(400);
     expect(resposta.body).toEqual(DADO_INVALIDO);
     expect(await contarClientes(oficina.id)).toBe(antes);
-  });
-});
-
-describe('Leitura (RN-02-003)', () => {
-  let oficina: Oficina;
-  beforeAll(async () => {
-    oficina = await oficinaNova();
-  });
-
-  test.each([
-    ['hiragana', 'やまだ たろう', 'ヤマダタロウ'],
-    ['katakana', 'ヤマダタロウ', 'ヤマダタロウ'],
-    ['katakana de meia largura', 'ﾔﾏﾀﾞ･ﾀﾛｰ', 'ヤマダタロ'],
-    ['prolongador e ponto', 'ユー・リー', 'ユリ'],
-    ['espaço de largura total no meio', 'やまだ\u3000たろう', 'ヤマダタロウ'],
-  ])('aceita %s e grava como foi digitada', async (_caso, leitura, normalizada) => {
-    const gravado = await cadastrar(oficina.dono, { nome: '山田太郎', leitura });
-    expect(gravado.leitura).toBe(leitura);
-    expect(await linhaDe(gravado.id)).toMatchObject({ leitura, leitura_normalizada: normalizada });
-  });
-
-  test.each([
-    ['kanji', '山田'],
-    ['kana com kanji', 'ヤマダ太郎'],
-    ['latino', 'Yamada'],
-    ['latino de largura total', 'Ｙａｍａｄａ'],
-    ['algarismo', 'ヤマダ1'],
-    ['hífen latino, que não é o prolongador', 'ユ-リ-'],
-    ['pontuação', 'ヤマダ、タロウ'],
-  ])('recusa %s: só kana', async (_caso, leitura) => {
-    expect(pareceLeitura(leitura)).toBe(false);
-    const resposta = await chamar('post', '/clientes', oficina.dono, {
-      corpo: { nome: '山田太郎', leitura },
-    });
-    expect(resposta.status).toBe(422);
-    expect(resposta.body).toEqual(erro('CLI_LEITURA_SO_KANA', 'leitura'));
-  });
-
-  test.each([['ー'], ['・・'], ['ー ・　ー'], ['ｰ'], ['･']])(
-    'recusa leitura %s: só separador',
-    async (leitura) => {
-      const resposta = await chamar('post', '/clientes', oficina.dono, {
-        corpo: { nome: '山田太郎', leitura },
-      });
-      expect(resposta.status).toBe(422);
-      expect(resposta.body).toEqual(erro('CLI_LEITURA_SO_SEPARADOR', 'leitura'));
-      expect(requisitoDaRecusa((resposta.body as { correlacao: string }).correlacao)).toBe(
-        'RN-02-003',
-      );
-    },
-  );
-
-  test.each([
-    ['ausente', {}],
-    ['nula', { leitura: null }],
-    ['vazia', { leitura: '' }],
-    ['só espaço', { leitura: ' \u3000 ' }],
-  ])(
-    'leitura %s é leitura não informada: grava nula, com a forma normalizada nula',
-    async (_c, parte) => {
-      const gravado = await cadastrar(oficina.dono, { nome: 'Gustavo Silva', ...parte });
-      expect(gravado.leitura).toBeNull();
-      expect(await linhaDe(gravado.id)).toMatchObject({ leitura: null, leitura_normalizada: null });
-    },
-  );
-
-  test.each([
-    ['201 caracteres', 'あ'.repeat(201)],
-    ['byte nulo', 'やま\u0000だ'],
-    ['não é texto', 123],
-  ])('recusa leitura fora do limite: %s', async (_caso, leitura) => {
-    const resposta = await chamar('post', '/clientes', oficina.dono, {
-      corpo: { nome: '山田太郎', leitura },
-    });
-    expect(resposta.status).toBe(400);
   });
 });
 
@@ -2561,6 +2354,73 @@ describe('Corpo do pedido', () => {
 });
 
 // ---------------------------------------------------------------------------
+// ADR-0022: o campo de leitura em kana saiu do cadastro
+// ---------------------------------------------------------------------------
+
+describe('O campo de leitura não existe mais (ADR-0022)', () => {
+  let oficina: Oficina;
+  let cliente: Ficha;
+  beforeAll(async () => {
+    oficina = await oficinaNova();
+    cliente = await cadastrar(oficina.dono, { nome: '山田太郎', telefone: '090-1234-5678' });
+  });
+
+  test.each([['ヤマダタロウ'], [''], [null]])(
+    'cadastro, edição e aviso recusam o campo leitura (%j): é campo desconhecido, e não ignorado',
+    async (leitura) => {
+      const pedidos = [
+        ['post', '/clientes', { nome: 'Gustavo Silva', leitura }],
+        ['patch', `/clientes/${cliente.id}`, { leitura }],
+        ['post', '/clientes/parecidos', { nome: '山田太郎', leitura }],
+      ] as const;
+      for (const [verbo, trilha, corpo] of pedidos) {
+        const resposta = await chamar(verbo, trilha, oficina.dono, { corpo });
+        expect(resposta.status, `${verbo} ${trilha}`).toBe(400);
+        expect(resposta.body).toEqual(DADO_INVALIDO);
+      }
+      expect(await contarClientes(oficina.id)).toBe(1);
+    },
+  );
+
+  test('nenhuma resposta traz leitura: ficha, lista, aviso, cadastro e edição', async () => {
+    const respostas = [
+      await chamar('get', `/clientes/${cliente.id}`, oficina.dono),
+      await chamar('get', '/clientes', oficina.dono),
+      await chamar('post', '/clientes/parecidos', oficina.dono, { corpo: { nome: '山田太郎' } }),
+      await chamar('patch', `/clientes/${cliente.id}`, oficina.dono, {
+        corpo: { observacao: 'x' },
+      }),
+    ];
+    for (const resposta of respostas) {
+      expect(resposta.status).toBeLessThan(300);
+      expect(JSON.stringify(resposta.body)).not.toMatch(/leitura/i);
+    }
+  });
+
+  test('a tabela não tem mais as colunas, e a linha gravada pela rota não as cita', async () => {
+    expect(Object.keys(await linhaDe(cliente.id)).sort()).toEqual(
+      [
+        'alterado_em',
+        'arquivado',
+        'criado_em',
+        'empresa_id',
+        'id',
+        'nome',
+        'nome_normalizado',
+        'observacao',
+        'telefone',
+        'telefone_normalizado',
+      ].sort(),
+    );
+  });
+
+  test('o cliente japonês continua cadastrável e achável pelo nome como foi escrito', async () => {
+    expect(nomes(await listar(oficina.dono, '山田'))).toEqual(['山田太郎']);
+    expect(nomes(await parecidos(oficina.dono, { nome: '山田 太郎' }))).toEqual(['山田太郎']);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Edição (RN-02-010) com as mesmas regras do cadastro
 // ---------------------------------------------------------------------------
 
@@ -2573,7 +2433,6 @@ describe('Edição', () => {
   const novo = () =>
     cadastrar(oficina.dono, {
       nome: '山田太郎',
-      leitura: 'ヤマダタロウ',
       telefone: '090-1234-5678',
       observacao: 'cliente antigo',
     });
@@ -2587,7 +2446,6 @@ describe('Edição', () => {
     expect(resposta.body).toEqual({
       id: cliente.id,
       nome: 'Yamada Tarō',
-      leitura: 'ヤマダタロウ',
       telefone: '080 1111 2222',
       observacao: 'cliente antigo',
       arquivado: false,
@@ -2596,7 +2454,6 @@ describe('Edição', () => {
     expect(await linhaDe(cliente.id)).toMatchObject({
       nome: 'Yamada Tarō',
       nome_normalizado: normalizarTexto('Yamada Tarō'),
-      leitura_normalizada: 'ヤマダタロウ',
       telefone_normalizado: '08011112222',
     });
     // A busca passa a achar pelo novo, e não mais pelo antigo.
@@ -2608,40 +2465,32 @@ describe('Edição', () => {
     ['nulo', null],
     ['vazio', ''],
     ['só espaço', ' \u3000'],
-  ])(
-    'leitura, telefone e observação %s limpam o campo e a forma normalizada',
-    async (_c, valor) => {
-      const cliente = await novo();
-      const resposta = await editar(cliente.id, {
-        leitura: valor,
-        telefone: valor,
-        observacao: valor,
-      });
-      expect(resposta.status).toBe(200);
-      expect(await linhaDe(cliente.id)).toMatchObject({
-        nome: '山田太郎',
-        leitura: null,
-        leitura_normalizada: null,
-        telefone: null,
-        telefone_normalizado: null,
-        observacao: null,
-      });
-    },
-  );
+  ])('telefone e observação %s limpam o campo e a forma normalizada', async (_c, valor) => {
+    const cliente = await novo();
+    const resposta = await editar(cliente.id, {
+      telefone: valor,
+      observacao: valor,
+    });
+    expect(resposta.status).toBe(200);
+    expect(await linhaDe(cliente.id)).toMatchObject({
+      nome: '山田太郎',
+      telefone: null,
+      telefone_normalizado: null,
+      observacao: null,
+    });
+  });
 
   test.each([
     [{ nome: '\u3000' }, 422, 'CLI_NOME_OBRIGATORIO', 'nome'],
     [{ nome: '' }, 422, 'CLI_NOME_OBRIGATORIO', 'nome'],
     [{ nome: 'ー' }, 422, 'CLI_NOME_SO_SEPARADOR', 'nome'],
-    [{ leitura: '山田' }, 422, 'CLI_LEITURA_SO_KANA', 'leitura'],
-    [{ leitura: 'ー' }, 422, 'CLI_LEITURA_SO_SEPARADOR', 'leitura'],
     [{ telefone: 'ー' }, 422, 'CLI_TELEFONE_SO_SEPARADOR', 'telefone'],
     [{ telefone: '()' }, 422, 'CLI_TELEFONE_SO_SEPARADOR', 'telefone'],
     [{ nome: null }, 400, 'API_DADO_INVALIDO', undefined],
     [{ nome: 'a'.repeat(201) }, 400, 'API_DADO_INVALIDO', undefined],
     [{ telefone: '090\u0000' }, 400, 'API_DADO_INVALIDO', undefined],
     // Um campo certo não carrega o errado: nada é gravado.
-    [{ telefone: '080-1', leitura: 'Yamada' }, 422, 'CLI_LEITURA_SO_KANA', 'leitura'],
+    [{ telefone: '080-1', nome: 'ー' }, 422, 'CLI_NOME_SO_SEPARADOR', 'nome'],
   ])(
     'a edição %j é recusada como no cadastro, e nada muda',
     async (corpo, status, codigo, campo) => {
@@ -2672,14 +2521,14 @@ describe('Edição', () => {
     const respostas = await Promise.all([
       editar(cliente.id, { telefone: '080-1' }),
       editar(cliente.id, { observacao: 'nova' }, oficina.dono),
-      editar(cliente.id, { leitura: 'やまだ' }),
+      editar(cliente.id, { nome: 'Yamada' }),
     ]);
     expect(respostas.map((resposta) => resposta.status)).toEqual([200, 200, 200]);
     expect(await linhaDe(cliente.id)).toMatchObject({
+      nome: 'Yamada',
+      nome_normalizado: 'YAMADA',
       telefone: '080-1',
       observacao: 'nova',
-      leitura: 'やまだ',
-      leitura_normalizada: 'ヤマダ',
     });
   });
 });
@@ -2693,7 +2542,6 @@ describe('Auditoria do cadastro de cliente', () => {
     const oficina = await oficinaNova();
     const cliente = await cadastrar(oficina.mecanico, {
       nome: 'Gustavo Silva',
-      leitura: 'グスタボ',
       telefone: '090-1234-5678',
       observacao: 'observação reservada',
     });
@@ -2773,11 +2621,11 @@ describe('Auditoria do cadastro de cliente', () => {
     const cliente = await cadastrar(oficina.dono, { nome: 'Gustavo Silva' });
     const ficha = await chamar('get', `/clientes/${cliente.id}`, oficina.dono);
     expect(Object.keys(ficha.body as object).sort()).toEqual(
-      ['arquivado', 'id', 'leitura', 'nome', 'observacao', 'telefone', 'veiculos'].sort(),
+      ['arquivado', 'id', 'nome', 'observacao', 'telefone', 'veiculos'].sort(),
     );
     const lista = await listar(oficina.dono);
     expect(Object.keys(lista[0]!).sort()).toEqual(
-      ['arquivado', 'id', 'leitura', 'nome', 'telefone', 'veiculos'].sort(),
+      ['arquivado', 'id', 'nome', 'telefone', 'veiculos'].sort(),
     );
     // RG-002: a contagem é inteiro, e não texto do bigint.
     expect(lista[0]!.veiculos).toBe(0);
