@@ -22,8 +22,7 @@ mesclada na `main` pelo PR #2.
 
 **CAD-1A encerrada** em 23/12/2026 na branch `sessao/cad-1`: forma normalizada, papel do usuário,
 guarda lendo o papel no banco, sessão em cookie com saída, migrações `0003`–`0006`, backend e telas
-de cliente. Relatório em `docs/relatorios/SESSAO-CAD-1A-relatorio.md`. **A CAD-1B** — backend e telas
-de veículo, as tarefas 8 e 9 — continua na mesma branch.
+de cliente. Relatório em `docs/relatorios/SESSAO-CAD-1A-relatorio.md`. **A CAD-1B** — backend e telas de veículo, as tarefas 8 e 9 — correu na branch `sessao/cad-1b`, a partir da `main`.
 
 Os **ADR-0024, 0025 e 0026**, sobre a sessão, foram **afirmados pelo dono em 23/12/2026**. Com isso o
 furo entre oficinas da revisão da CAD-1A (aba esquecida gravando na oficina de quem entrou) está
