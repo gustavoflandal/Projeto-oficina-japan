@@ -1227,9 +1227,10 @@ describe('Sair: expira o cookie de sessão neste navegador — e só isso (CAD-1
     expect(cookiesDa(resposta)).toEqual([`${SAIDA}; Secure`]);
   });
 
-  test('o navegador que saiu fica SEM cookie, e é por isso — e só por isso — que o pedido seguinte é recusado', async () => {
-    // Um navegador de verdade no que importa aqui: guarda o cookie que recebe e apaga o que
-    // mandam apagar.
+  test('depois de sair NENHUM TOKEN vai no pedido, e é por isso — e só por isso — que o pedido seguinte é recusado', async () => {
+    // Um cliente que guarda o cookie que recebe e o manda de volta, como navegador. NÃO é navegador
+    // num ponto, e ele é afirmado mais abaixo: com `Max-Age=0` o pote deste cliente não apaga o
+    // cookie, fica com o nome e o valor vazio.
     const navegador = request.agent(servidor());
     const entrada = await navegador
       .post('/autenticacao/entrar')
@@ -1253,7 +1254,8 @@ describe('Sair: expira o cookie de sessão neste navegador — e só isso (CAD-1
 
     expect((await navegador.post('/autenticacao/sair').set(marca).send()).status).toBe(204);
 
-    // Depois de sair: o mesmo navegador não manda cookie nenhum, e a recusa é a de quem não tem.
+    // Depois de sair: o mesmo cliente não manda token nenhum — o cookie segue com o valor VAZIO —,
+    // e a recusa é a de quem não tem sessão.
     const depois = await navegador.post('/ensaio/protegida').set(marca).send({});
     expect(depois.status).toBe(401);
     expect(depois.body).toEqual({ codigo: 'SEG_NAO_AUTENTICADO', correlacao: expect.any(String) });
@@ -1266,7 +1268,7 @@ describe('Sair: expira o cookie de sessão neste navegador — e só isso (CAD-1
 
     // O LIMITE, afirmado para ninguém contar com o contrário: a sessão não tem registro no
     // servidor, então sair não invalida o token. Quem o copiou antes ainda entra com ele, até
-    // vencer. A recusa acima veio da AUSÊNCIA do cookie, não de o token ter morrido.
+    // vencer. A recusa acima veio de NÃO HAVER TOKEN no cookie, não de o token ter morrido.
     expect((await chamarRotaProtegida({ token })).status).toBe(201);
   });
 
