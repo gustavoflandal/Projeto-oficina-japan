@@ -26,6 +26,7 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 | ~~LACUNA-018~~ **Fechada pelo ADR-0021** em 22/12/2026, **só quanto a onde a sessão mora**. O item de política de conteúdo saiu para a LACUNA-020 | Onde a sessão do navegador mora. Hoje o token fica só na memória da aba, porque a API entrega o token no corpo e não há renovação nem revogação. Guardá-lo fora do alcance de script pede cookie `HttpOnly` emitido pelo servidor. Ver o detalhe abaixo | Primeira tela depois da entrada | Aberta |
 
 | LACUNA-021 | Como acrescentar chave estrangeira composta a tabela já povoada e com `FORCE ROW LEVEL SECURITY`. Medido na CAD-1: `ADD FOREIGN KEY` falha para o dono comum, e validar oficina por oficina dentro de contexto produz restrição **falsamente** dada por validada. O caminho que funciona desliga o `FORCE` das duas tabelas pelo tempo da validação. Atinge o `[DEBITO]` da `0002:145`, que a `0002` não pode mais editar | Pagar o débito da chave composta da auditoria, que depende da LACUNA-001 | Aberta |
+| LACUNA-022 | Nome de cliente viaja em `?busca=` na chamada do servidor do frontend para a API. Cadeia de registro de acesso costuma gravar a linha de consulta inteira, então o nome do cliente da oficina pode acabar em log que ninguém decidiu guardar. Medido na CAD-1 Task 7 | Decidir o registro de acesso, junto com a LACUNA-001 (APPI) | Aberta |
 | LACUNA-020 | Política de conteúdo (`Content-Security-Policy` para script) no frontend. Hoje a página só é proibida de ser embutida. Era um item do detalhe da LACUNA-018 e **não foi decidido** quando ela fechou: separado em 22/12/2026 para não ficar dado por resolvido | Defesa em profundidade contra script injetado. Não bloqueia a construção; importa antes de dado real, porque o cookie `HttpOnly` protege o token e não protege o que um script faça em nome da sessão aberta | Aberta |
 | LACUNA-019 | Se o telefone basta como contato do cliente da oficina, ou se o aviso de shaken vai precisar de outro canal gravado no cadastro (LINE, email) | Cadastro de cliente completo e aviso de shaken (DOC-06) | Aberta |
 
@@ -131,3 +132,30 @@ Precisa de decisão do dono do projeto, junto com a LACUNA-017, sobre pelo menos
   e de tipo de conteúdo entra junto com a decisão do cookie. `[DEBITO]` marcado em
   `apps/frontend/src/servidor/repassar-entrada.ts` (apurado em 21/12/2026, revisão ampla da
   fundação).
+
+
+## LACUNA-022 — O nome do cliente na linha de consulta
+
+A busca de clientes viaja como `GET /clientes?busca=<termo>` entre o servidor do frontend e a API.
+O termo é, na vida real, o nome de um cliente da oficina.
+
+Linha de consulta é a parte do endereço que quase toda camada grava sem perguntar: servidor de
+aplicação, proxy reverso, balanceador, provedor de hospedagem. O corpo de um `POST`, não.
+
+Isto não é furo de isolamento — a RLS continua inteira, e a chamada é de processo a processo dentro
+da hospedagem. É **dado pessoal em lugar que ninguém decidiu**, e a decisão de onde o log vive e
+quanto tempo dura ainda não existe: é a LACUNA-001 (APPI).
+
+Opções, para quando a LACUNA-001 fechar:
+
+- **Deixar como está** e decidir no registro de acesso que a linha de consulta não é gravada. Mais
+  barato, e põe a regra num lugar só.
+- **Trocar a busca para `POST`** com o termo no corpo. Resolve na origem, custa a semântica de
+  leitura: a rota deixa de ser idempotente e some de qualquer cache.
+- **Mandar o termo em cabeçalho.** Resolve e mantém o método, mas é incomum o bastante para
+  surpreender quem vier depois.
+
+Minha inclinação é a primeira, porque a regra do log precisa existir de todo jeito — mas o dono do
+projeto decide junto com a APPI, não antes.
+
+Apurado em 22/12/2026, na Task 7 da CAD-1.
