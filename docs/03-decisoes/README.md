@@ -3,7 +3,7 @@
 Um arquivo por decisão, no modelo de `docs/_modelos/adr-modelo.md`. Decisão não registrada não
 vale. ADR não se apaga: substitui-se.
 
-Último número usado: **0026**.
+Último número usado: **0027**.
 
 | ADR | Decisão | Estado |
 | --- | --- | --- |
@@ -33,6 +33,7 @@ vale. ADR não se apaga: substitui-se.
 | 0024 | Rota de leitura da sessão atual | Aceita |
 | 0025 | Sair da sessão: o que faz e o que não faz | Aceita |
 | 0026 | A marca da sessão viaja no pedido | Aceita |
+| 0027 | Arquivado: o mecânico vê ao abrir o veículo, não na lista | Aceita |
 
 ## Leitura a confirmar
 
