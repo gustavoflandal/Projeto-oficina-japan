@@ -655,6 +655,35 @@ O relatório registra o resultado na LACUNA-021, que **continua aberta** para o 
 
 ### Task 5: Migração 0009 e o backend do veículo
 
+> **Reescrita em 24/12/2026, depois da medição da Task 4.** Os passos abaixo supunham `ALTER TABLE ADD
+> FOREIGN KEY` simples. **Isso não funciona.** Onde divergirem deste bloco, vale este bloco.
+>
+> 1. **A chave entra pelo ADR-0034, afirmado pelo dono:** desligar o `FORCE` das **duas** tabelas,
+>    acrescentar a chave e **religar**, tudo numa transação só, sem contexto. A Task 4 mediu que sem
+>    contexto o `ADD` falha com `42704` **mesmo com as duas tabelas vazias**, porque a política entra na
+>    consulta de validação antes de haver linha para ler. `NOT VALID` continua **proibido**, e foi medido
+>    como idêntico ao `ADD` direto.
+> 2. **Prove que o contrato acusa se o religar sumir.** O ADR-0034 exige isso de quem o usa: plante o
+>    defeito — migração que desliga e confirma sem religar — e mostre o teste do contrato de tabelas
+>    caindo por `relforcerowsecurity`. Sem essa prova, o remédio depende de alguém lembrar.
+> 3. **Nenhum teste afirma só o código `42704`.** A Task 4 mediu que ele vira `22P02` em conexão
+>    reaproveitada, conforme o estado da conexão. Afirme o comportamento, não o número sozinho.
+> 4. **`resolverTrio` é chamado uma vez por transação, sempre na mesma posição.** Dois trios numa
+>    transação abrem travamento em cruz. Quem perde a corrida espera **a transação inteira** de quem
+>    ganhou — e se quem ganhou cair por placa repetida, quem esperava cria a marca. **Afirme isso de ponta
+>    a ponta.**
+> 5. **Deixe a exceção subir até a unidade de trabalho.** A Task 3 provou que o desfazer funciona *quando
+>    a exceção sobe*; engoli-la aqui desfaz essa garantia. É obrigação nomeada desta tarefa.
+> 6. **O bloco "povoado" de `migracoes.spec.ts` tem um veículo semeado**, e a `0009` vai bater nele. É o
+>    Foco de revisão 2: a migração sobre dado existente **não converte texto nenhum** — falha alto, com
+>    nome, e a tabela intacta.
+> 7. `[DEBITO da Task 2, vence aqui]` **reforçar o piso da placa na `0004`** com largura total
+>    (U+FF01–FF5E) e kana de meia largura (U+FF61–FF9F). A `0004` **já foi aplicada**, então é migração
+>    nova — e esta é a que existe. Provar que `スズキ` e placa legítima em kana continuam entrando.
+> 8. **Trocar o modelo de um veículo que já tem motorização** é o Foco de revisão 1, achado na
+>    autorrevisão do plano: a chave do veículo para a motorização carrega o modelo, então "não era Fit,
+>    era N-BOX" vira erro 500 se ninguém tratar.
+
 > **Portão:** a Task 4 terminou em "siga".
 >
 > **Heranças que esta tarefa carrega:**
