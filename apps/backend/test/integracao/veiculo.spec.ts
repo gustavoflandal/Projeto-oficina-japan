@@ -26,7 +26,12 @@ import request from 'supertest';
 import { AplicacaoModule } from '../../src/aplicacao.module';
 import { montarAplicacao } from '../../src/aplicacao';
 import { ClienteRepositorio } from '../../src/cadastro/cliente.repositorio';
-import { MarcasEModelosService } from '../../src/cadastro/marcas-e-modelos.service';
+import { MarcasEModelosRepositorio } from '../../src/cadastro/marcas-e-modelos.repositorio';
+import {
+  MarcasEModelosService,
+  TENTATIVAS_DE_ACHAR_OU_CRIAR,
+} from '../../src/cadastro/marcas-e-modelos.service';
+import { Transacao } from '../../src/banco/unidade-de-trabalho';
 import { VeiculoRepositorio } from '../../src/cadastro/veiculo.repositorio';
 import { carregarConfiguracao, Configuracao } from '../../src/config/configuracao';
 import { POOL_BANCO } from '../../src/infra/infra.module';
@@ -2132,6 +2137,136 @@ describe('Marca, modelo e motorização no cadastro: o que a resposta leva e o q
     }
     expect(await retrato()).toEqual(antes);
   });
+});
+
+/**
+ * O teto do laço de `acharOuCriar` estourando NO MEIO de uma gravação de veículo, pela rota.
+ *
+ * É o caso em que "nenhum `catch` entre `resolverTrio` e a unidade de trabalho" carrega a garantia
+ * SOZINHO. Na placa repetida quem desfaz é o PostgreSQL: a transação fica abortada pelo `23505`, e
+ * nada dela confirmaria nem com a exceção engolida. Aqui o que sobe é um erro do próprio código,
+ * com a transação SÃ e a marca e a auditoria dela já gravadas — se algo o engolir, a unidade de
+ * trabalho confirma, e a marca fica no catálogo sem veículo nenhum.
+ *
+ * O adversário é o da Task 3 (marcas-e-modelos.spec.ts): o banco, o índice e o SQL são os reais, e
+ * o que se injeta é só o MOMENTO. Antes de cada gravação de modelo, um ocupante toma a forma "VIEWT"
+ * na própria conexão do pedido; antes da releitura seguinte, ele é renomeado e a libera — o que o
+ * renomear da Task 6 vai poder fazer. Repetido a cada volta, o laço esgota as voltas.
+ */
+describe('Teto do laço de achar-ou-criar estourando no meio da gravação do veículo', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Devolve quantas gravações de modelo foram tentadas e o que foi auditado no caminho. */
+  function adversarioDoModelo(): { gravacoes: () => number; auditadas: () => string[] } {
+    const repositorio = aplicacao.get(MarcasEModelosRepositorio);
+    const criar = repositorio.criarSeNaoExistir.bind(repositorio);
+    const achar = repositorio.acharPelaForma.bind(repositorio);
+    const auditar = vi.spyOn(Transacao.prototype, 'auditar');
+    let gravacoes = 0;
+    let ocupante: string | null = null;
+    vi.spyOn(repositorio, 'criarSeNaoExistir').mockImplementation(async (...args) => {
+      const [conexao, empresaId, nivel, marcaId] = args;
+      if (nivel === 'modelo') {
+        gravacoes += 1;
+        const { rows } = await conexao.query<{ id: string }>(
+          `insert into oficina.modelo (empresa_id, marca_id, nome, nome_normalizado)
+           values ($1, $2, 'Viewt do vencedor', 'VIEWT') returning id`,
+          [empresaId, marcaId],
+        );
+        ocupante = rows[0]!.id;
+      }
+      return criar(...args);
+    });
+    vi.spyOn(repositorio, 'acharPelaForma').mockImplementation(async (...args) => {
+      const [conexao, , nivel] = args;
+      if (nivel === 'modelo' && ocupante !== null) {
+        await conexao.query(
+          `update oficina.modelo set nome = 'Renomeado', nome_normalizado = $2 where id = $1`,
+          [ocupante, `RENOMEADO${gravacoes}`],
+        );
+        ocupante = null;
+      }
+      return achar(...args);
+    });
+    return {
+      gravacoes: () => gravacoes,
+      auditadas: () => auditar.mock.calls.map(([registro]) => registro.entidade),
+    };
+  }
+
+  test.each([
+    ['no cadastro', 'post'],
+    ['na edição', 'patch'],
+  ] as const)(
+    '%s: a rota responde 500 com o código genérico, e nada fica — nem veículo, nem marca, nem modelo, nem motorização, nem auditoria',
+    async (_onde, verbo) => {
+      const oficina = await oficinaNova();
+      const clienteId = await clienteNovo(oficina);
+      const existente = await cadastrar(oficina.dono, { placa: 'TT 1', clienteId, ano: 2010 });
+      const antes = await retrato();
+      const errosAntes = registroDeExecucao.length;
+
+      const espia = adversarioDoModelo();
+      const resposta = await chamar(
+        verbo,
+        verbo === 'post' ? '/veiculos' : `/veiculos/${existente.id}`,
+        oficina.mecanico,
+        {
+          placa: 'TT 2',
+          clienteId,
+          marca: 'Mitsuoka',
+          modelo: 'Viewt',
+          motorizacao: '1.3',
+          ano: 2015,
+        },
+      );
+      vi.restoreAllMocks();
+
+      // O laço deu as cinco voltas, e ANTES de estourar a marca tinha sido criada e auditada na
+      // mesma transação: havia o que desfazer, e a transação não estava abortada pelo banco.
+      expect(espia.gravacoes()).toBe(TENTATIVAS_DE_ACHAR_OU_CRIAR);
+      expect(espia.auditadas()).toEqual(['oficina.marca']);
+
+      // Nada foi gravado: as quatro tabelas inteiras e a contagem da auditoria, como antes. Vem
+      // antes da resposta de propósito: se algo engolir o erro, o que este caso mostra é a marca
+      // que ficou no catálogo sem veículo, e não só um código de resposta trocado.
+      expect(await retrato()).toEqual(antes);
+      expect(await catalogoDe(oficina.id)).toEqual({
+        marcas: ['Toyota'],
+        modelos: ['Toyota/Corolla'],
+        motorizacoes: [],
+      });
+      // O que a rota devolve: falha de servidor, com o código genérico e a correlação. Sem o texto
+      // do erro, sem nome de marca ou de modelo, sem nome de tabela.
+      expect(resposta.status).toBe(500);
+      expect(resposta.body).toEqual(erro('API_ERRO_INTERNO'));
+      expect(resposta.text).not.toMatch(/voltas|índice|Mitsuoka|Viewt|oficina\./);
+      // E a falha é barulhenta onde tem de ser: o registro de execução diz o que foi.
+      expect(registroDeExecucao.slice(errosAntes).join('\n')).toMatch(
+        /modelo: em 5 voltas o índice único recusou a gravação/,
+      );
+
+      expect(await contar(oficina.id)).toBe(1);
+      expect(await abrir(oficina.dono, existente.id)).toMatchObject({
+        placa: 'TT 1',
+        marca: 'Toyota',
+        modelo: 'Corolla',
+        ano: 2010,
+      });
+
+      // O controle: sem o adversário, o mesmo pedido grava — a falha era do teto, e não do pedido.
+      const depois = await chamar(
+        verbo,
+        verbo === 'post' ? '/veiculos' : `/veiculos/${existente.id}`,
+        oficina.mecanico,
+        { placa: 'TT 2', clienteId, marca: 'Mitsuoka', modelo: 'Viewt', motorizacao: '1.3' },
+      );
+      expect([200, 201]).toContain(depois.status);
+      expect((await catalogoDe(oficina.id)).motorizacoes).toEqual(['Mitsuoka/Viewt/1.3']);
+    },
+  );
 });
 
 /**
