@@ -65,9 +65,24 @@ tabela de oficina, não só para esta.
 - A **proibição 2** do `CLAUDE.md` continua inteira: isto não é `USING (true)` nem `IS NULL OR`. É o
   `FORCE` desligado e religado na mesma transação, com a política intacta o tempo todo.
 
+## O que este caminho NÃO protege — medido na CAD-2A Task 5
+
+**A chave composta não confere linha com coluna nula.** Medido ao plantar o defeito: com a coluna da
+chave anulável, a migração entrou **sobre tabela povoada**, pelo caminho deste ADR, com as chaves
+**validadas de verdade** — porque não havia o que conferir nas linhas antigas.
+
+Ou seja: este caminho garante que a validação **não mente**. Ele **não** garante que a tabela estava no
+estado que a migração supõe. Migração que dependa de a tabela estar vazia, ou de as colunas estarem
+preenchidas, **precisa da sua própria guarda** — e a guarda é a única coisa entre ela e a perda calada
+do dado antigo.
+
 ## O que esta decisão exige de quem a usar
 
 1. Desligar, acrescentar e religar **na mesma transação**, sem contexto.
 2. **Defeito plantado** mostrando que o contrato de tabelas acusa a ausência do religar.
 3. Não afirmar em teste **só** o código de erro `42704`: a Task 4 mediu que ele vira `22P02` em conexão
    reaproveitada, conforme o estado da conexão.
+4. **Emenda de 24/12/2026, da Task 5:** a migração traz, no fim, um bloco que **falha se o `FORCE` não
+   estiver de volta** nas tabelas que ela desligou. Assim o `COMMIT` se torna impossível em produção, em
+   vez de o esquecimento ser pego depois por teste. O item 2 continua valendo — os dois juntos, porque o
+   bloco protege a migração que o tem, e o contrato protege as que esquecerem o bloco.
