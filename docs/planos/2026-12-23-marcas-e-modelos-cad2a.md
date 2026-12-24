@@ -235,7 +235,7 @@ fixa o que existe, para ninguém "consertar" os limites depois.
 
 - [ ] **Passo 3: implementar**
 
-A vírgula (`,` e `，`) vira ponto **antes** de `normalizarTexto`, que é chamada, não copiada. A
+A vírgula vira ponto **depois** de `normalizarTexto`, que é chamada, não copiada. (Corrigido em 23/12/2026: o passo dizia **antes** e trocava também `，`. O `NFKC` dobra `︐` e `﹐` em `,`, então trocar antes deixava essas formas escaparem; trocar depois pega todas e o padrão só precisa da vírgula ASCII. Ver o DOC-10 §4.1.) A
 função mora ao lado das outras formas, no mesmo arquivo.
 
 - [ ] **Passo 4: rodar e ver passar** — mesmo comando. Esperado: PASSA, zero pulados.

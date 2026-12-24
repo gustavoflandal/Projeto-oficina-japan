@@ -249,10 +249,19 @@ caractere invisível, espaço, separador por classe (DOC-03 §4), maiúscula e a
 e katakana. Disso sai, sem regra nova, que "N-BOX", "N BOX", "NBOX" e "Ｎ－ＢＯＸ" são um modelo só, e
 "CR-V" e "CRV" também.
 
-**A motorização tem um passo a mais, e só ela:** antes de `normalizarTexto`, a vírgula (`,` e a de
-largura total `，`) vira ponto. Brasileiro escreve "1,5" e "1.5" para o mesmo motor, e sem isso o
-mesmo motor entra duas vezes no mesmo modelo. O passo mora no mesmo arquivo, ao lado das outras
-formas, e compõe `normalizarTexto` — não a copia.
+**A motorização tem um passo a mais, e só ela:** **depois** de `normalizarTexto`, a vírgula vira
+ponto. Brasileiro escreve "1,5" e "1.5" para o mesmo motor, e sem isso o mesmo motor entra duas vezes
+no mesmo modelo. O passo mora no mesmo arquivo, ao lado das outras formas, e compõe `normalizarTexto`
+— não a copia.
+
+> **Corrigido em 23/12/2026, na Task 1 da CAD-2A.** Este parágrafo dizia **antes** de `normalizarTexto`,
+> e mandava trocar `,` e a de largura total `，`. Medido na implementação: o `NFKC` que `normalizarTexto`
+> aplica **dobra em `,` as formas de compatibilidade** `︐` (U+FE10) e `﹐` (U+FE50), que teclado japonês
+> produz. Trocando **antes**, essas formas escapam da troca e viram `,` depois — `1︐5` ficaria `1,5` em
+> vez de `1.5`, que é o duplicado que a regra existe para evitar. Trocando **depois**, o `NFKC` as dobra
+> primeiro e a troca as pega. A ordem nova cobre tudo o que a antiga cobria **e mais**, e o padrão passa
+> a precisar só da vírgula ASCII, porque `，` já virou `,` no caminho. A intenção da regra não mudou;
+> mudou a ordem, que a especificação não deveria ter fixado.
 
 Como nas demais tabelas, quem calcula a forma é a **aplicação**; o banco guarda, com ordenação `"C"`,
 indexa e garante a unicidade. As linhas da base chegam por migração com a forma já calculada pela
@@ -305,7 +314,7 @@ uma. Tabela nova sem esse teste é tabela não entregue.
 | RN-10-003 | Veículo, documento e qualquer referência futura apontam **só para linha da oficina**, nunca para a base. Escolher uma sugestão que veio da base **cria a linha na oficina** (adoção), com o nome como a base o escreve; a marca da base é adotada junto quando o modelo adotado é dela. | `[INVIOLÁVEL]` |
 | RN-10-004 | Toda chave estrangeira entre tabelas deste módulo, e do veículo para elas, **carrega a oficina**: modelo → marca, motorização → modelo, veículo → modelo, documento → marca ou modelo, conteúdo → documento. A do veículo para a motorização carrega **também o modelo**, de modo que o banco recuse veículo de um modelo com motorização de outro. A conferência de chave estrangeira não passa pela RLS; sem a oficina na chave, uma linha de uma oficina se ligaria a linha de outra sem política nenhuma ser violada. | `[INVIOLÁVEL]` |
 | RN-10-005 | Não se repete, comparado pela forma normalizada: marca dentro da oficina; modelo dentro da marca; motorização dentro do modelo. Na base, marca; e modelo dentro da marca. **Quem garante é índice único no banco**, inteiro e não parcial — o nome de linha arquivada continua ocupado. Conferência em aplicação antes de gravar não é a garantia e não a substitui. | `[INVIOLÁVEL]` |
-| RN-10-006 | A forma normalizada é a de `normalizarTexto`, reusada; a da motorização troca antes a vírgula por ponto (§4.1). O nome é gravado e exibido como foi digitado; a forma normalizada serve para comparar e procurar, nunca para exibir. | comum |
+| RN-10-006 | A forma normalizada é a de `normalizarTexto`, reusada; a da motorização troca a vírgula por ponto **depois** dela (§4.1, com o motivo medido). O nome é gravado e exibido como foi digitado; a forma normalizada serve para comparar e procurar, nunca para exibir. | comum |
 | RN-10-007 | Nome é obrigatório e não fica vazio depois de retirados os espaços das pontas, inclusive o de largura total. É recusado também quando a **forma normalizada** fica vazia — "-" ou "・・" não nomeiam modelo nenhum e entrariam no índice único como texto vazio. Teto de 60 caracteres para marca e modelo e de 40 para motorização. O banco tem o piso das duas recusas. | comum |
 | RN-10-008 | **A lista sugere e nunca bloqueia.** Marca, modelo ou motorização que não exista é criada na hora, na própria gravação do veículo, por qualquer papel, sem tela à parte e sem pedir confirmação. Não existe resposta "modelo não cadastrado". | `[INVIOLÁVEL]` |
 | RN-10-009 | Gravar um nome que **já existe** na oficina, escrito de outro jeito, não cria linha nem é recusado: o veículo se liga à linha que existe, e a tela passa a mostrar o nome como estava gravado. | comum |
