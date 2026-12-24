@@ -15,6 +15,15 @@
  *    então soltos. Quem conferisse em aplicação e gravasse cairia aqui;
  * 2. o que uma oficina fez não muda o que a outra recebe (foco de revisão 4, RN-10-011);
  * 3. arquivado não volta pela porta dos fundos da sugestão (foco de revisão 5).
+ *
+ * A tela do dono (Task 6) é exercitada pelas rotas, e os veículos que ela conta são cadastrados
+ * pela rota do veículo. Dela este arquivo tem de provar:
+ * 4. só o dono renomeia, arquiva e desarquiva, e o arquivado não sai do banco para o mecânico —
+ *    nem na lista, nem pelo identificador, nem pela contagem (foco de revisão 5);
+ * 5. renomear repetido é recusado pelo índice, com dois renomeares ao mesmo tempo;
+ * 6. o laço de `acharOuCriar` contra o renomear da rota do dono, nos três níveis, com a espera
+ *    vista no servidor (`pg_blocking_pids`), e o que acontece com a base quando a marca muda de
+ *    nome.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -28,6 +37,7 @@ import {
   UnidadeDeTrabalho,
 } from '../../src/banco/unidade-de-trabalho';
 import {
+  LIMITE_DA_LISTA_DE_MODELOS,
   LIMITES_DE_NOME,
   MarcasEModelosService,
   TENTATIVAS_DE_ACHAR_OU_CRIAR,
@@ -44,6 +54,7 @@ import { POOL_BANCO } from '../../src/infra/infra.module';
 import type { Papel } from '../../src/seguranca/declaracoes';
 import { emitirTokenDeAcesso } from '../../src/seguranca/token';
 import { BancoMigrado, criarBancoMigrado } from './apoio/banco-migrado';
+import { cabecalhoDaMarca } from './apoio/marca-de-sessao';
 import { derrubarPapeisDescartaveis, nomeDePapelDescartavel } from './apoio/papeis-de-teste';
 import { HASH_DE_TESTE, semearOficina } from './apoio/semeadura';
 
@@ -1569,7 +1580,1591 @@ describe('GET /marcas-e-modelos/sugestoes — papel, sessão e forma do pedido',
       );
     // Lista literal de propósito: rota nova neste controlador quebra este caso e pede o teste
     // de papel dela.
-    expect(rotas).toEqual(['get /marcas-e-modelos/sugestoes']);
+    expect(rotas.sort()).toEqual([
+      'get /marcas-e-modelos',
+      'get /marcas-e-modelos/modelos/:id',
+      'get /marcas-e-modelos/sugestoes',
+      'patch /marcas-e-modelos/:nivel/:id',
+      'post /marcas-e-modelos/:nivel/:id/arquivar',
+      'post /marcas-e-modelos/:nivel/:id/desarquivar',
+    ]);
+    // RN-10-019 [INVIOLÁVEL]: nenhum método de apagar, e nenhum caminho que soe como apagar.
+    expect(rotas.filter((rota) => /^delete |apag|exclu|remov|delet/i.test(rota))).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A tela do dono: listar, abrir modelo, renomear, arquivar (RN-10-017 a 019, Task 6)
+// ---------------------------------------------------------------------------
+
+type Verbo = 'get' | 'post' | 'patch' | 'delete';
+type Corpo = Record<string, unknown>;
+
+function chamar(verbo: Verbo, trilha: string, sessao: string, corpo?: unknown) {
+  const pedido = request(aplicacao.getHttpServer())[verbo](trilha).set('Cookie', sessao);
+  if (verbo !== 'get') void pedido.set(cabecalhoDaMarca(sessao, SEGREDO_DO_TOKEN));
+  return corpo === undefined ? pedido : pedido.send(corpo as object);
+}
+
+/** O pedido do supertest só sai quando alguém o espera: isto o põe a caminho já. */
+function disparar(pedido: ReturnType<typeof chamar>): Promise<request.Response> {
+  const resposta = pedido.then((r) => r);
+  resposta.catch(() => undefined);
+  return resposta;
+}
+
+const ROTA: Record<Nivel, string> = {
+  marca: 'marcas',
+  modelo: 'modelos',
+  motorizacao: 'motorizacoes',
+};
+const TRES_NIVEIS: readonly Nivel[] = ['marca', 'modelo', 'motorizacao'];
+type Acao = 'arquivar' | 'desarquivar';
+
+const renomear = (sessao: string, nivel: Nivel, id: string, nome: unknown) =>
+  chamar('patch', `/marcas-e-modelos/${ROTA[nivel]}/${id}`, sessao, { nome });
+const mudar = (sessao: string, nivel: Nivel, id: string, acao: Acao) =>
+  chamar('post', `/marcas-e-modelos/${ROTA[nivel]}/${id}/${acao}`, sessao);
+
+/** Renomeia pela rota do dono e exige o 200. */
+async function renomeado(oficina: Oficina, nivel: Nivel, id: string, nome: string): Promise<Corpo> {
+  const resposta = await renomear(oficina.dono, nivel, id, nome);
+  expect(resposta.status, JSON.stringify(resposta.body)).toBe(200);
+  return resposta.body as Corpo;
+}
+
+/** Arquiva ou desarquiva pela rota do dono e exige o 200. */
+async function mudado(oficina: Oficina, nivel: Nivel, id: string, acao: Acao): Promise<Corpo> {
+  const resposta = await mudar(oficina.dono, nivel, id, acao);
+  expect(resposta.status, JSON.stringify(resposta.body)).toBe(200);
+  return resposta.body as Corpo;
+}
+
+interface ModeloNaLista {
+  id: string;
+  nome: string;
+  arquivado: boolean;
+  veiculos: number;
+}
+interface MarcaNaLista {
+  id: string;
+  nome: string;
+  arquivado: boolean;
+  modelos: ModeloNaLista[];
+}
+interface CorpoDaLista {
+  marcas: MarcaNaLista[];
+  cortada: boolean;
+}
+interface CorpoDoModelo extends ModeloNaLista {
+  marca: { id: string; nome: string; arquivado: boolean };
+  motorizacoes: { id: string; nome: string; arquivado: boolean }[];
+}
+
+const INCLUIR = '?arquivados=incluir';
+
+async function listaDe(sessao: string, consulta = ''): Promise<CorpoDaLista> {
+  const resposta = await chamar('get', `/marcas-e-modelos${consulta}`, sessao);
+  expect(resposta.status, JSON.stringify(resposta.body)).toBe(200);
+  return resposta.body as CorpoDaLista;
+}
+
+/** Marca e modelos como texto curto: "Toyota[Corolla:1, Probox(arq):0]". */
+const resumo = (lista: CorpoDaLista): string[] =>
+  lista.marcas.map(
+    (marca) =>
+      `${marca.nome}${marca.arquivado ? '(arq)' : ''}[${marca.modelos
+        .map((m) => `${m.nome}${m.arquivado ? '(arq)' : ''}:${m.veiculos}`)
+        .join(', ')}]`,
+  );
+
+const abrirModelo = (sessao: string, id: string, consulta = '') =>
+  chamar('get', `/marcas-e-modelos/modelos/${id}${consulta}`, sessao);
+
+async function modeloAberto(sessao: string, id: string, consulta = ''): Promise<CorpoDoModelo> {
+  const resposta = await abrirModelo(sessao, id, consulta);
+  expect(resposta.status, JSON.stringify(resposta.body)).toBe(200);
+  return resposta.body as CorpoDoModelo;
+}
+
+/** O corpo sem a correlação, que muda a cada pedido, como texto. */
+const semCorrelacao = (corpo: unknown): string =>
+  JSON.stringify({ ...(corpo as Corpo), correlacao: undefined });
+
+const NAO_ENCONTRADO = { codigo: 'MMO_NAO_ENCONTRADO', correlacao: expect.any(String) };
+const SEM_PERMISSAO = { codigo: 'SEG_SEM_PERMISSAO', correlacao: expect.any(String) };
+
+async function clienteNovo(oficina: Oficina): Promise<string> {
+  const resposta = await chamar('post', '/clientes', oficina.dono, { nome: 'Gustavo Silva' });
+  expect(resposta.status, JSON.stringify(resposta.body)).toBe(201);
+  return (resposta.body as { id: string }).id;
+}
+
+interface FichaDoCarro {
+  id: string;
+  marca: string;
+  modelo: string;
+  motorizacao: string | null;
+  arquivado: boolean;
+}
+
+let placas = 0;
+
+/** Cadastra um veículo pela rota, como o balcão. Por omissão quem grava é o mecânico. */
+async function carroNovo(
+  oficina: Oficina,
+  clienteId: string,
+  trio: { marca: string; modelo: string; motorizacao?: string },
+  sessao: string = oficina.mecanico,
+): Promise<FichaDoCarro> {
+  placas += 1;
+  const resposta = await chamar('post', '/veiculos', sessao, {
+    clienteId,
+    placa: `品川 500 あ ${String(placas).padStart(4, '0')}`,
+    ...trio,
+  });
+  expect(resposta.status, JSON.stringify(resposta.body)).toBe(201);
+  return resposta.body as FichaDoCarro;
+}
+
+async function fichaDoCarro(sessao: string, id: string): Promise<FichaDoCarro> {
+  const resposta = await chamar('get', `/veiculos/${id}`, sessao);
+  expect(resposta.status, JSON.stringify(resposta.body)).toBe(200);
+  return resposta.body as FichaDoCarro;
+}
+
+/** A linha do catálogo com este nome exato, lida por fora da RLS. */
+async function linhaDe(oficina: Oficina, nivel: Nivel, nome: string): Promise<Linha> {
+  const achadas = (await catalogoDe(oficina))[nivel].filter((linha) => linha.nome === nome);
+  expect(achadas, `${nivel} "${nome}"`).toHaveLength(1);
+  return achadas[0]!;
+}
+
+/** Só as auditorias desta ação, na ordem em que foram gravadas. */
+async function auditoriasDe(oficina: Oficina, acao: string): Promise<Record<string, unknown>[]> {
+  const { rows } = await admin.query(
+    `select autor_id, requisito, entidade, entidade_id, acao, antes, depois
+       from plataforma.auditoria where empresa_id = $1 and acao = $2 order by id`,
+    [oficina.id, acao],
+  );
+  return rows;
+}
+
+interface Parado {
+  pid: number;
+  consulta: string;
+  bloqueadores: number[];
+}
+
+/** As sessões da API paradas numa trava, com a instrução em que pararam e quem as segura. */
+async function paradosCom(): Promise<Parado[]> {
+  const { rows } = await admin.query<Parado>(
+    `select pid, query as consulta, pg_blocking_pids(pid) as bloqueadores
+       from pg_stat_activity
+      where datname = current_database() and usename = $1 and wait_event_type = 'Lock'
+      order by pid`,
+    [papelDaApi],
+  );
+  return rows;
+}
+
+/** O único parado cuja instrução casa o padrão. */
+async function paradoEm(padrao: RegExp): Promise<Parado> {
+  const achados = (await paradosCom()).filter((parado) => padrao.test(parado.consulta));
+  expect(achados, String(padrao)).toHaveLength(1);
+  return achados[0]!;
+}
+
+const NA_AUDITORIA = /insert into plataforma\.auditoria/;
+
+/**
+ * Segura a tabela de auditoria contra escrita enquanto o trabalho roda. Uma rota que grava e
+ * audita fica PARADA na auditoria: já gravou, ainda não confirmou. É assim que o teste mantém um
+ * renomear da rota do dono em curso, sem tocar no código dele. `travador` é o processo do
+ * servidor que segura a trava.
+ */
+async function comAuditoriaTravada<T>(trabalho: (travador: number) => Promise<T>): Promise<T> {
+  const conexao = await admin.connect();
+  try {
+    await conexao.query('begin');
+    await conexao.query('lock table plataforma.auditoria in share row exclusive mode');
+    const { rows } = await conexao.query<{ pid: number }>('select pg_backend_pid() as pid');
+    return await trabalho(rows[0]!.pid);
+  } finally {
+    await conexao.query('rollback');
+    conexao.release();
+  }
+}
+
+async function processoDe(conexao: PoolClient): Promise<number> {
+  const { rows } = await conexao.query<{ pid: number }>('select pg_backend_pid() as pid');
+  return rows[0]!.pid;
+}
+
+/** Uma promessa que o teste cumpre quando quer. */
+function adiada(): { promessa: Promise<void>; cumprir: () => void } {
+  let cumprir: () => void = () => undefined;
+  const promessa = new Promise<void>((resolver) => {
+    cumprir = resolver;
+  });
+  return { promessa, cumprir };
+}
+
+/**
+ * Uma oficina com o trio Suzuki / Jimny / 660 já gravado, e o que cada nível precisa para ser
+ * atacado: o identificador do nível de cima e o trio que o balcão digitaria para disputar o nome.
+ */
+interface Alvo {
+  readonly nivel: Nivel;
+  readonly tabela: string;
+  /** O nome em disputa, como o balcão o digita, e a forma dele. */
+  readonly digitado: string;
+  readonly forma: string;
+  /** Como a linha criada pelo balcão fica gravada: com a grafia da base, onde a base tem. */
+  readonly gravado: string;
+  /** Insere, por esta conexão, uma linha com o nome em disputa. */
+  ocupar(conexao: { query: Pool['query'] }, nome: string): Promise<string>;
+  /** O balcão grava o trio que disputa o nome. */
+  disputar(): Promise<TrioResolvido>;
+  idDe(trio: TrioResolvido): string;
+}
+
+async function alvoEm(oficina: Oficina, nivel: Nivel): Promise<Alvo> {
+  // Os níveis de cima do nível atacado já existem e estão confirmados.
+  const base =
+    nivel === 'marca'
+      ? null
+      : await resolver(oficina, 'Suzuki', nivel === 'modelo' ? 'Every' : 'Jimny');
+  const forma = (nome: string): string =>
+    nivel === 'motorizacao' ? normalizarMotorizacao(nome) : normalizarTexto(nome);
+  if (nivel === 'marca') {
+    return {
+      nivel,
+      tabela: 'oficina.marca',
+      digitado: 'suzuki',
+      forma: 'SUZUKI',
+      gravado: 'Suzuki',
+      ocupar: async (conexao, nome) =>
+        (
+          await conexao.query<{ id: string }>(
+            `insert into oficina.marca (empresa_id, nome, nome_normalizado)
+             values ($1, $2, $3) returning id`,
+            [oficina.id, nome, forma(nome)],
+          )
+        ).rows[0]!.id,
+      disputar: () => resolver(oficina, 'suzuki', 'jimny'),
+      idDe: (trio) => trio.marcaId,
+    };
+  }
+  if (nivel === 'modelo') {
+    return {
+      nivel,
+      tabela: 'oficina.modelo',
+      digitado: 'jimny',
+      forma: 'JIMNY',
+      gravado: 'Jimny',
+      ocupar: async (conexao, nome) =>
+        (
+          await conexao.query<{ id: string }>(
+            `insert into oficina.modelo (empresa_id, marca_id, nome, nome_normalizado)
+             values ($1, $2, $3, $4) returning id`,
+            [oficina.id, base!.marcaId, nome, forma(nome)],
+          )
+        ).rows[0]!.id,
+      disputar: () => resolver(oficina, 'suzuki', 'jimny'),
+      idDe: (trio) => trio.modeloId,
+    };
+  }
+  return {
+    nivel,
+    tabela: 'oficina.motorizacao',
+    digitado: '660 turbo',
+    forma: '660TURBO',
+    // A base não tem motorização: nasce como foi digitada.
+    gravado: '660 turbo',
+    ocupar: async (conexao, nome) =>
+      (
+        await conexao.query<{ id: string }>(
+          `insert into oficina.motorizacao (empresa_id, modelo_id, nome, nome_normalizado)
+           values ($1, $2, $3, $4) returning id`,
+          [oficina.id, base!.modeloId, nome, forma(nome)],
+        )
+      ).rows[0]!.id,
+    disputar: () => resolver(oficina, 'suzuki', 'jimny', '660 turbo'),
+    idDe: (trio) => trio.motorizacaoId!,
+  };
+}
+
+describe('A tela do dono — só o dono muda (RN-10-017 [INVIOLÁVEL], ADR-0020)', () => {
+  test('Cenário: mecânico não renomeia modelo', async () => {
+    const oficina = await oficinaNova();
+    const { modeloId } = await resolver(oficina, 'Toyota', 'Corola');
+    const antes = await catalogoDe(oficina);
+    const resposta = await renomear(oficina.mecanico, 'modelo', modeloId, 'Corolla');
+    expect(resposta.status).toBe(403);
+    expect(resposta.body).toEqual(SEM_PERMISSAO);
+    expect(await catalogoDe(oficina)).toEqual(antes);
+    // O controle: o mesmo pedido, do dono, renomeia.
+    expect(await renomeado(oficina, 'modelo', modeloId, 'Corolla')).toEqual({
+      id: modeloId,
+      nome: 'Corolla',
+      arquivado: false,
+    });
+  });
+
+  test('o mecânico é recusado com 403 em cada uma das nove combinações de nível e ação, e nada muda', async () => {
+    const oficina = await oficinaNova();
+    const trio = await resolver(oficina, 'Toyota', 'Corolla', '1.5');
+    const ids: Record<Nivel, string> = {
+      marca: trio.marcaId,
+      modelo: trio.modeloId,
+      motorizacao: trio.motorizacaoId!,
+    };
+    const antes = JSON.stringify([await catalogoDe(oficina), await auditoriaDe(oficina)]);
+    let pedidos = 0;
+    for (const nivel of TRES_NIVEIS) {
+      for (const pedido of [
+        () => renomear(oficina.mecanico, nivel, ids[nivel], 'Outro Nome'),
+        () => mudar(oficina.mecanico, nivel, ids[nivel], 'arquivar'),
+        () => mudar(oficina.mecanico, nivel, ids[nivel], 'desarquivar'),
+      ]) {
+        const resposta = await pedido();
+        expect(resposta.status, `${nivel} ${pedidos}`).toBe(403);
+        expect(resposta.body, `${nivel} ${pedidos}`).toEqual(SEM_PERMISSAO);
+        pedidos += 1;
+      }
+    }
+    expect(pedidos).toBe(9);
+    expect(JSON.stringify([await catalogoDe(oficina), await auditoriaDe(oficina)])).toBe(antes);
+    // A recusa vem antes de qualquer leitura: linha que não existe e nível que não existe dão o
+    // mesmo 403, e o mecânico não aprende nada por ela.
+    for (const trilha of [
+      `/marcas-e-modelos/modelos/${randomUUID()}`,
+      `/marcas-e-modelos/nada/${ids.modelo}`,
+    ]) {
+      const resposta = await chamar('patch', trilha, oficina.mecanico, { nome: 'x' });
+      expect(resposta.status, trilha).toBe(403);
+      expect(resposta.body, trilha).toEqual(SEM_PERMISSAO);
+    }
+    // O controle: as nove, do dono, respondem 200.
+    for (const nivel of TRES_NIVEIS) {
+      await renomeado(oficina, nivel, ids[nivel], `Novo ${nivel}`);
+      await mudado(oficina, nivel, ids[nivel], 'arquivar');
+      await mudado(oficina, nivel, ids[nivel], 'desarquivar');
+    }
+  });
+
+  test('sem cookie é 401 nas cinco rotas, e o dono sem a marca da sessão não grava (ADR-0026)', async () => {
+    const oficina = await oficinaNova();
+    const { modeloId } = await resolver(oficina, 'Toyota', 'Corolla');
+    const servidor = request(aplicacao.getHttpServer());
+    const trilha = `/marcas-e-modelos/modelos/${modeloId}`;
+    for (const pedido of [
+      servidor.get('/marcas-e-modelos'),
+      servidor.get(trilha),
+      servidor.patch(trilha).send({ nome: 'x' }),
+      servidor.post(`${trilha}/arquivar`),
+      servidor.post(`${trilha}/desarquivar`),
+    ]) {
+      expect((await pedido).status).toBe(401);
+    }
+    const semMarca = await servidor.patch(trilha).set('Cookie', oficina.dono).send({ nome: 'x' });
+    expect(semMarca.status).toBe(401);
+    expect(nomes((await catalogoDe(oficina)).modelo)).toEqual(['Corolla']);
+  });
+
+  test('Cenário: não existe apagar modelo — DELETE responde 404, do dono e do mecânico, e a linha fica', async () => {
+    const oficina = await oficinaNova();
+    const trio = await resolver(oficina, 'Toyota', 'Corolla', '1.5');
+    const antes = await catalogoDe(oficina);
+    for (const sessao of [oficina.dono, oficina.mecanico]) {
+      for (const trilha of [
+        `/marcas-e-modelos/marcas/${trio.marcaId}`,
+        `/marcas-e-modelos/modelos/${trio.modeloId}`,
+        `/marcas-e-modelos/motorizacoes/${trio.motorizacaoId}`,
+      ]) {
+        const resposta = await chamar('delete', trilha, sessao);
+        expect(resposta.status, trilha).toBe(404);
+        expect(resposta.body, trilha).toEqual({
+          codigo: 'API_NAO_ENCONTRADO',
+          correlacao: expect.any(String),
+        });
+      }
+    }
+    expect(await catalogoDe(oficina)).toEqual(antes);
+    // O papel com que a API conecta também não tem o privilégio de apagar, em nenhuma das três.
+    const pool = aplicacao.get<Pool>(POOL_BANCO);
+    const { rows } = await pool.query(
+      `select t as tabela, has_table_privilege(current_user, t, 'DELETE') as apaga,
+              has_table_privilege(current_user, t, 'UPDATE') as altera
+         from unnest(array['oficina.marca', 'oficina.modelo', 'oficina.motorizacao']) as t`,
+    );
+    expect(rows).toEqual([
+      { tabela: 'oficina.marca', apaga: false, altera: true },
+      { tabela: 'oficina.modelo', apaga: false, altera: true },
+      { tabela: 'oficina.motorizacao', apaga: false, altera: true },
+    ]);
+  });
+});
+
+describe('A tela do dono — renomear (RN-10-018, RN-10-005 [INVIOLÁVEL])', () => {
+  test('Cenário: renomear para nome que já existe é recusado — "Corola" para "COROLLA"', async () => {
+    const oficina = await oficinaNova();
+    const corola = (await resolver(oficina, 'Toyota', 'Corola')).modeloId;
+    await resolver(oficina, 'Toyota', 'Corolla');
+    const antes = JSON.stringify([await catalogoDe(oficina), await auditoriaDe(oficina)]);
+    const resposta = await renomear(oficina.dono, 'modelo', corola, 'COROLLA');
+    expect(resposta.status).toBe(409);
+    expect(resposta.body).toEqual({
+      codigo: 'MMO_NOME_REPETIDO',
+      campo: 'nome',
+      detalhes: { nivel: 'modelo' },
+      correlacao: expect.any(String),
+    });
+    expect(JSON.stringify([await catalogoDe(oficina), await auditoriaDe(oficina)])).toBe(antes);
+  });
+
+  test('o nível da recusa é o da linha: marca, modelo e motorização — e a vírgula da motorização conta como ponto', async () => {
+    const oficina = await oficinaNova();
+    const a = await resolver(oficina, 'Toyota', 'Corolla', '1.5');
+    const b = await resolver(oficina, 'Honda', 'Fit', '1.3');
+    const outroModelo = (await resolver(oficina, 'Toyota', 'Probox')).modeloId;
+    const outraMotorizacao = (await resolver(oficina, 'Toyota', 'Corolla', '1.8')).motorizacaoId!;
+    for (const [nivel, id, nome] of [
+      ['marca', b.marcaId, 'ＴＯＹＯＴＡ'],
+      ['modelo', outroModelo, 'co-rolla'],
+      ['motorizacao', outraMotorizacao, '1,5'],
+    ] as const) {
+      const resposta = await renomear(oficina.dono, nivel, id, nome);
+      expect(resposta.status, nivel).toBe(409);
+      expect(resposta.body, nivel).toMatchObject({
+        codigo: 'MMO_NOME_REPETIDO',
+        campo: 'nome',
+        detalhes: { nivel },
+      });
+    }
+    expect(a.motorizacaoId).not.toBe(outraMotorizacao);
+  });
+
+  test('renomear só a grafia é aceito: "toyota" vira "Toyota" na mesma linha, e todo veículo dela mostra o nome novo', async () => {
+    const oficina = await oficinaNova();
+    const cliente = await clienteNovo(oficina);
+    const um = await carroNovo(oficina, cliente, { marca: 'toyota', modelo: 'corola' });
+    const dois = await carroNovo(oficina, cliente, { marca: 'TOYOTA', modelo: 'Corola' });
+    expect([um.marca, dois.marca, um.modelo, dois.modelo]).toEqual([
+      'toyota',
+      'toyota',
+      'corola',
+      'corola',
+    ]);
+    const marca = await linhaDe(oficina, 'marca', 'toyota');
+    const modelo = await linhaDe(oficina, 'modelo', 'corola');
+
+    expect(await renomeado(oficina, 'marca', marca.id, 'Toyota')).toEqual({
+      id: marca.id,
+      nome: 'Toyota',
+      arquivado: false,
+    });
+    // A forma muda aqui: "corola" para "Corolla".
+    await renomeado(oficina, 'modelo', modelo.id, 'Corolla');
+
+    const catalogo = await catalogoDe(oficina);
+    expect(catalogo.marca).toEqual([{ ...marca, nome: 'Toyota' }]);
+    expect(catalogo.modelo).toEqual([{ ...modelo, nome: 'Corolla', forma: 'COROLLA' }]);
+    for (const carro of [um, dois]) {
+      for (const sessao of [oficina.dono, oficina.mecanico]) {
+        expect(await fichaDoCarro(sessao, carro.id)).toMatchObject({
+          marca: 'Toyota',
+          modelo: 'Corolla',
+        });
+      }
+    }
+    expect(resumo(await listaDe(oficina.mecanico))).toEqual(['Toyota[Corolla:2]']);
+  });
+
+  test('a auditoria de renomear diz { campos: ["nome"] }, com o requisito e o autor, e não traz nome nenhum (RN-10-035)', async () => {
+    const oficina = await oficinaNova();
+    const trio = await resolver(oficina, 'Zanzibar', 'Quimera', 'Xilofone');
+    await renomeado(oficina, 'marca', trio.marcaId, 'Zimbro');
+    await renomeado(oficina, 'modelo', trio.modeloId, 'Quasar');
+    await renomeado(oficina, 'motorizacao', trio.motorizacaoId!, 'Xerox');
+    expect(await auditoriasDe(oficina, 'EDITAR')).toEqual(
+      [
+        ['oficina.marca', trio.marcaId],
+        ['oficina.modelo', trio.modeloId],
+        ['oficina.motorizacao', trio.motorizacaoId],
+      ].map(([entidade, id]) => ({
+        autor_id: oficina.donoId,
+        requisito: 'RN-10-017',
+        entidade,
+        entidade_id: id,
+        acao: 'EDITAR',
+        antes: null,
+        depois: { campos: ['nome'] },
+      })),
+    );
+    // A linha inteira da auditoria, de todas as ações: nem o nome antigo nem o novo.
+    const { rows } = await admin.query<{ tudo: string }>(
+      `select string_agg(a::text, ' ') as tudo from plataforma.auditoria a where empresa_id = $1`,
+      [oficina.id],
+    );
+    expect(rows[0]!.tudo).not.toMatch(/zanzibar|quimera|xilofone|zimbro|quasar|xerox/i);
+  });
+
+  test('renomear para o nome que a linha já tem responde 200 e não grava nem audita', async () => {
+    const oficina = await oficinaNova();
+    const { marcaId } = await resolver(oficina, 'Toyota', 'Corolla');
+    const antes = await admin.query(`select alterado_em from oficina.marca where id = $1`, [
+      marcaId,
+    ]);
+    expect(await renomeado(oficina, 'marca', marcaId, '  Toyota　')).toEqual({
+      id: marcaId,
+      nome: 'Toyota',
+      arquivado: false,
+    });
+    const depois = await admin.query(`select alterado_em from oficina.marca where id = $1`, [
+      marcaId,
+    ]);
+    expect(depois.rows).toEqual(antes.rows);
+    expect(await auditoriasDe(oficina, 'EDITAR')).toEqual([]);
+  });
+
+  test('renomear para o nome de uma linha ARQUIVADA do mesmo nível é 409: o nome arquivado continua ocupado', async () => {
+    const oficina = await oficinaNova();
+    const velho = await resolver(oficina, 'Toyota', 'Probox', '1.5');
+    const novo = await resolver(oficina, 'Tojota', 'Pro', '1.3');
+    // A motorização que disputa o nome mora no mesmo modelo da arquivada.
+    const irma = (await resolver(oficina, 'Toyota', 'Probox', '1.8')).motorizacaoId!;
+    const irmao = (await resolver(oficina, 'Toyota', 'Pro-bos')).modeloId;
+    await mudado(oficina, 'marca', velho.marcaId, 'arquivar');
+    await mudado(oficina, 'modelo', velho.modeloId, 'arquivar');
+    await mudado(oficina, 'motorizacao', velho.motorizacaoId!, 'arquivar');
+    for (const [nivel, id, nome] of [
+      ['marca', novo.marcaId, 'toyota'],
+      ['modelo', irmao, 'probox'],
+      ['motorizacao', irma, '1.5'],
+    ] as const) {
+      const resposta = await renomear(oficina.dono, nivel, id, nome);
+      expect(resposta.status, nivel).toBe(409);
+      expect(resposta.body, nivel).toMatchObject({ codigo: 'MMO_NOME_REPETIDO' });
+    }
+    // E o arquivado continua arquivado, com o nome dele.
+    expect((await catalogoDe(oficina)).marca.filter((m) => m.arquivado)).toMatchObject([
+      { id: velho.marcaId, nome: 'Toyota' },
+    ]);
+  });
+
+  test('o mesmo nome em OUTRA marca é aceito; nome que só existe em OUTRA OFICINA é aceito, e a resposta é a de um nome inédito', async () => {
+    const a = await oficinaNova();
+    const b = await oficinaNova();
+    const fit = (await resolver(a, 'Honda', 'Fit')).modeloId;
+    await resolver(a, 'Toyota', 'Vitz');
+    // "Vitz" existe na Toyota; na Honda não.
+    expect(await renomeado(a, 'modelo', fit, 'Vitz')).toEqual({
+      id: fit,
+      nome: 'Vitz',
+      arquivado: false,
+    });
+
+    // A B tem a marca "Lancia" e o modelo "Ypsilon" na Honda dela; a A não tem nenhum dos dois.
+    await resolver(b, 'Lancia', 'Delta');
+    await resolver(b, 'Honda', 'Ypsilon');
+    const daB = JSON.stringify(await catalogoDe(b));
+    const marcaDaA = (await linhaDe(a, 'marca', 'Toyota')).id;
+    const forma = (corpo: Corpo, nome: string): string =>
+      JSON.stringify(corpo).replaceAll(nome, 'NOME');
+    // O nome que existe na B e um nome que não existe em lugar nenhum: a mesma resposta.
+    const ocupadoNaB = await renomear(a.dono, 'marca', marcaDaA, 'Lancia');
+    expect(ocupadoNaB.status).toBe(200);
+    const inedito = await renomear(a.dono, 'marca', marcaDaA, 'Inédita');
+    expect(inedito.status).toBe(200);
+    expect(forma(ocupadoNaB.body as Corpo, 'Lancia')).toBe(forma(inedito.body as Corpo, 'Inédita'));
+    const modeloOcupadoNaB = await renomear(a.dono, 'modelo', fit, 'Ypsilon');
+    expect(modeloOcupadoNaB.status).toBe(200);
+    // RG-001: a B não foi tocada.
+    expect(JSON.stringify(await catalogoDe(b))).toBe(daB);
+  });
+
+  test('nome ausente, vazio ou só de espaço é MMO_NOME_OBRIGATORIO; só separador é MMO_NOME_SO_SEPARADOR; o campo é "nome" (RN-10-007)', async () => {
+    const oficina = await oficinaNova();
+    const trio = await resolver(oficina, 'Toyota', 'Corolla', '1.5');
+    const ids: Record<Nivel, string> = {
+      marca: trio.marcaId,
+      modelo: trio.modeloId,
+      motorizacao: trio.motorizacaoId!,
+    };
+    const antes = await catalogoDe(oficina);
+    for (const nivel of TRES_NIVEIS) {
+      const trilha = `/marcas-e-modelos/${ROTA[nivel]}/${ids[nivel]}`;
+      for (const corpo of [{}, { nome: null }, { nome: '' }, { nome: ' 　 ' }]) {
+        const resposta = await chamar('patch', trilha, oficina.dono, corpo);
+        expect(resposta.status, `${nivel} ${JSON.stringify(corpo)}`).toBe(422);
+        expect(resposta.body, nivel).toEqual({
+          codigo: 'MMO_NOME_OBRIGATORIO',
+          campo: 'nome',
+          correlacao: expect.any(String),
+        });
+      }
+      for (const nome of ['-', '・・', ' - ']) {
+        const resposta = await renomear(oficina.dono, nivel, ids[nivel], nome);
+        expect(resposta.status, `${nivel} ${nome}`).toBe(422);
+        expect(resposta.body, nivel).toEqual({
+          codigo: 'MMO_NOME_SO_SEPARADOR',
+          campo: 'nome',
+          correlacao: expect.any(String),
+        });
+      }
+      // No teto passa; um a mais, controle e corpo fora da forma são 400.
+      const teto = LIMITES_DE_NOME[nivel];
+      for (const corpo of [
+        { nome: 'x'.repeat(teto + 1) },
+        { nome: 'a\u0000b' },
+        { nome: 7 },
+        { nome: 'Certo', arquivado: true },
+        { nome: 'Certo', nomeNormalizado: 'OUTRO' },
+        { nome: 'Certo', empresaId: randomUUID() },
+      ]) {
+        const resposta = await chamar('patch', trilha, oficina.dono, corpo);
+        expect(resposta.status, `${nivel} ${JSON.stringify(corpo).slice(0, 40)}`).toBe(400);
+        expect(resposta.body, nivel).toEqual(DADO_INVALIDO);
+      }
+      expect(await catalogoDe(oficina), nivel).toEqual(antes);
+      expect((await renomeado(oficina, nivel, ids[nivel], 'y'.repeat(teto))).nome).toBe(
+        'y'.repeat(teto),
+      );
+      await renomeado(oficina, nivel, ids[nivel], antes[nivel][0]!.nome);
+    }
+  });
+
+  test('linha de outra oficina, linha que não existe, identificador torto e nível que não existe dão o MESMO 404 — nas três ações, e a outra oficina não muda (RG-001)', async () => {
+    const a = await oficinaNova();
+    const b = await oficinaNova();
+    const daB = await resolver(b, 'Toyota', 'Corolla', '1.5');
+    const idsDaB: Record<Nivel, string> = {
+      marca: daB.marcaId,
+      modelo: daB.modeloId,
+      motorizacao: daB.motorizacaoId!,
+    };
+    await resolver(a, 'Honda', 'Fit', '1.3');
+    const antes = JSON.stringify([await catalogoDe(a), await catalogoDe(b), await auditoriaDe(b)]);
+    const corpos = new Set<string>();
+    let pedidos = 0;
+    for (const nivel of TRES_NIVEIS) {
+      for (const id of [idsDaB[nivel], randomUUID(), 'nao-e-uuid']) {
+        for (const resposta of [
+          await renomear(a.dono, nivel, id, 'Tomada'),
+          await mudar(a.dono, nivel, id, 'arquivar'),
+          await mudar(a.dono, nivel, id, 'desarquivar'),
+        ]) {
+          expect(resposta.status, `${nivel} ${id}`).toBe(404);
+          expect(resposta.body, `${nivel} ${id}`).toEqual(NAO_ENCONTRADO);
+          corpos.add(semCorrelacao(resposta.body));
+          pedidos += 1;
+        }
+      }
+    }
+    // Nível que não existe, com identificador de linha que existe NA PRÓPRIA oficina.
+    const daA = (await catalogoDe(a)).modelo[0]!.id;
+    for (const resposta of [
+      await chamar('patch', `/marcas-e-modelos/veiculos/${daA}`, a.dono, { nome: 'x' }),
+      await chamar('post', `/marcas-e-modelos/modelo/${daA}/arquivar`, a.dono),
+      await chamar('post', `/marcas-e-modelos/__proto__/${daA}/desarquivar`, a.dono),
+    ]) {
+      expect(resposta.status).toBe(404);
+      corpos.add(semCorrelacao(resposta.body));
+      pedidos += 1;
+    }
+    expect(pedidos).toBe(30);
+    expect([...corpos]).toEqual(['{"codigo":"MMO_NAO_ENCONTRADO"}']);
+    expect(JSON.stringify([await catalogoDe(a), await catalogoDe(b), await auditoriaDe(b)])).toBe(
+      antes,
+    );
+  });
+});
+
+describe('A tela do dono — renomear em gravação concorrente (RN-10-005 [INVIOLÁVEL])', () => {
+  test.each(TRES_NIVEIS)(
+    'dois renomeares de duas linhas para o MESMO nome novo, ao mesmo tempo: um 200 e um 409 — %s',
+    async (nivel) => {
+      const oficina = await oficinaNova();
+      const alvo = await alvoEm(oficina, nivel);
+      const um = await alvo.ocupar(admin, 'Primeira Linha');
+      const dois = await alvo.ocupar(admin, 'Segunda Linha');
+      // A tabela fica travada contra escrita e livre para leitura: os dois pedidos passam pela
+      // guarda, travam cada um a sua linha, e param JUNTOS na gravação do nome. Quem conferisse
+      // "esse nome existe?" antes de gravar já teria conferido, e visto que não.
+      const respostas = await aoMesmoTempo(alvo.tabela, [
+        () => disparar(renomear(oficina.dono, nivel, um, 'Nome Disputado')),
+        () => disparar(renomear(oficina.dono, nivel, dois, 'nome disputado')),
+      ]);
+      expect(respostas.map((r) => r.status).sort()).toEqual([200, 409]);
+      const recusada = respostas.find((r) => r.status === 409)!;
+      expect(recusada.body).toEqual({
+        codigo: 'MMO_NOME_REPETIDO',
+        campo: 'nome',
+        detalhes: { nivel },
+        correlacao: expect.any(String),
+      });
+      const aceita = respostas.find((r) => r.status === 200)!.body as Corpo;
+      // Uma linha só com a forma, e é a de quem recebeu 200, com a grafia que ele mandou.
+      const comAForma = (await catalogoDe(oficina))[nivel].filter(
+        (linha) => linha.forma === 'NOMEDISPUTADO',
+      );
+      expect(comAForma.map(({ id, nome }) => ({ id, nome }))).toEqual([
+        { id: aceita.id, nome: aceita.nome },
+      ]);
+      // Uma auditoria: a recusada foi desfeita inteira.
+      expect(await auditoriasDe(oficina, 'EDITAR')).toHaveLength(1);
+    },
+  );
+
+  test.each(TRES_NIVEIS)(
+    'renomear EM CURSO ocupando o nome: o balcão que grava o mesmo nome espera por ele e usa a linha renomeada — %s',
+    async (nivel) => {
+      const oficina = await oficinaNova();
+      const alvo = await alvoEm(oficina, nivel);
+      const errada = await alvo.ocupar(admin, 'Nome Errado');
+      let terminou = false;
+      const { resposta, trio } = await comAuditoriaTravada(async () => {
+        // O dono corrige o nome, pela rota. O pedido grava e fica parado na auditoria: o nome
+        // novo está no índice e NÃO está confirmado.
+        const resposta = disparar(renomear(oficina.dono, nivel, errada, alvo.digitado));
+        await esperarParados(1);
+        const renomeando = await paradoEm(NA_AUDITORIA);
+        // O balcão digita o mesmo nome. Não enxerga a linha renomeada, lê "não existe" e grava.
+        const trio = alvo.disputar().finally(() => (terminou = true));
+        trio.catch(() => undefined);
+        await esperarParados(2);
+        const gravando = await paradoEm(new RegExp(`insert into ${alvo.tabela} `));
+        // Está parado na gravação do nome, e quem o segura é o renomear.
+        expect(gravando.bloqueadores).toEqual([renomeando.pid]);
+        expect(terminou).toBe(false);
+        return { resposta, trio };
+      });
+      expect((await resposta).status).toBe(200);
+      expect(alvo.idDe(await trio)).toBe(errada);
+      // Uma linha só com o nome, a renomeada, com a grafia que o DONO mandou.
+      const comAForma = (await catalogoDe(oficina))[nivel].filter((l) => l.forma === alvo.forma);
+      expect(comAForma).toMatchObject([{ id: errada, nome: alvo.digitado }]);
+    },
+  );
+
+  test('o controle: o renomear em curso é DESFEITO, e o balcão que esperava cria a linha ele mesmo', async () => {
+    const oficina = await oficinaNova();
+    const alvo = await alvoEm(oficina, 'modelo');
+    const errada = await alvo.ocupar(admin, 'Nome Errado');
+    const trio = await comTransacaoAberta(oficina, async (dono) => {
+      // O mesmo `update` do renomear, numa transação que o teste segura e desfaz.
+      await dono.query(`update oficina.modelo set nome = $2, nome_normalizado = $3 where id = $1`, [
+        errada,
+        alvo.digitado,
+        alvo.forma,
+      ]);
+      const disputa = alvo.disputar();
+      disputa.catch(() => undefined);
+      await esperarParados(1);
+      expect((await paradoEm(/insert into oficina\.modelo /)).bloqueadores).toEqual([
+        await processoDe(dono),
+      ]);
+      await dono.query('rollback');
+      return disputa;
+    });
+    expect(trio.modeloId).not.toBe(errada);
+    expect(nomes((await catalogoDe(oficina)).modelo).sort()).toEqual([
+      'Every',
+      'Jimny',
+      'Nome Errado',
+    ]);
+  });
+
+  /**
+   * Renomear que MUDA A FORMA muda uma coluna de índice único, e o PostgreSQL o trata como
+   * mudança de chave: ele e quem pendura linha naquela (a conferência de chave estrangeira) se
+   * esperam. O balcão que já tinha lido a linha pelo nome antigo grava nela, e ela sai renomeada.
+   */
+  test.each(TRES_NIVEIS)(
+    'renomear EM CURSO liberando o nome: o balcão que já achou a linha espera o renomear e fica ligado a ela, com o nome novo — %s',
+    async (nivel) => {
+      const oficina = await oficinaNova();
+      const cliente = await clienteNovo(oficina);
+      const inicial = await resolver(oficina, 'Suzuki', 'Jimny', '660');
+      const ids: Record<Nivel, string> = {
+        marca: inicial.marcaId,
+        modelo: inicial.modeloId,
+        motorizacao: inicial.motorizacaoId!,
+      };
+      // O que o balcão grava pendurado na linha que está sendo renomeada: um modelo novo na
+      // marca, uma motorização nova no modelo, um veículo na motorização.
+      const filho = {
+        marca: { marca: 'suzuki', modelo: 'Every' },
+        modelo: { marca: 'suzuki', modelo: 'jimny', motorizacao: '1.3' },
+        motorizacao: { marca: 'suzuki', modelo: 'jimny', motorizacao: '660' },
+      }[nivel];
+      const paraEm = {
+        marca: /insert into oficina\.modelo /,
+        modelo: /insert into oficina\.motorizacao /,
+        motorizacao: /insert into oficina\.veiculo/,
+      }[nivel];
+      const { resposta, carro } = await comAuditoriaTravada(async () => {
+        const resposta = disparar(renomear(oficina.dono, nivel, ids[nivel], 'Nome Novo'));
+        await esperarParados(1);
+        const renomeando = await paradoEm(NA_AUDITORIA);
+        const carro = disparar(
+          chamar('post', '/veiculos', oficina.mecanico, {
+            clienteId: cliente,
+            placa: `品川 300 さ ${nivel}`,
+            ...filho,
+          }),
+        );
+        await esperarParados(2);
+        expect((await paradoEm(paraEm)).bloqueadores).toEqual([renomeando.pid]);
+        return { resposta, carro };
+      });
+      expect((await resposta).status).toBe(200);
+      const gravado = await carro;
+      expect(gravado.status, JSON.stringify(gravado.body)).toBe(201);
+      // O veículo ficou na linha renomeada, e mostra o nome novo.
+      const campo = { marca: 'marca', modelo: 'modelo', motorizacao: 'motorizacao' }[nivel];
+      expect((gravado.body as Corpo)[campo]).toBe('Nome Novo');
+      const catalogo = await catalogoDe(oficina);
+      expect(catalogo[nivel].map((l) => [l.id, l.nome])).toEqual([[ids[nivel], 'Nome Novo']]);
+    },
+  );
+
+  test('renomear só a grafia NÃO é mudança de chave: o balcão pendura modelo na marca sem esperar por ele', async () => {
+    const oficina = await oficinaNova();
+    const { marcaId } = await resolver(oficina, 'suzuki do Zé', 'Jimny');
+    const { resposta, trio } = await comAuditoriaTravada(async (travador) => {
+      const resposta = disparar(renomear(oficina.dono, 'marca', marcaId, 'Suzuki do Zé'));
+      await esperarParados(1);
+      const renomeando = await paradoEm(NA_AUDITORIA);
+      const trio = resolver(oficina, 'SUZUKI DO ZÉ', 'Every');
+      trio.catch(() => undefined);
+      await esperarParados(2);
+      // Os dois estão parados na AUDITORIA, seguros pelo teste: o balcão já gravou o modelo, e
+      // o renomear não aparece entre quem o segura.
+      const parados = await paradosCom();
+      expect(parados.map((p) => NA_AUDITORIA.test(p.consulta))).toEqual([true, true]);
+      for (const parado of parados) expect(parado.bloqueadores).toContain(travador);
+      const balcao = parados.find((p) => p.pid !== renomeando.pid)!;
+      expect(balcao.bloqueadores).not.toContain(renomeando.pid);
+      return { resposta, trio };
+    });
+    expect((await resposta).status).toBe(200);
+    expect((await trio).marcaId).toBe(marcaId);
+    expect(nomes((await catalogoDe(oficina)).marca)).toEqual(['Suzuki do Zé']);
+    expect(nomes((await catalogoDe(oficina)).modelo).sort()).toEqual(['Every', 'Jimny']);
+  });
+
+  test('no outro sentido: com um veículo em gravação pendurando modelo na marca, o renomear que muda a forma espera por ele; o que só muda a grafia, não', async () => {
+    const oficina = await oficinaNova();
+    // "lancia" não é da base: nasce como foi digitada, e há grafia para corrigir.
+    const { marcaId } = await resolver(oficina, 'lancia', 'Delta');
+    expect(nomes((await catalogoDe(oficina)).marca)).toEqual(['lancia']);
+    await comTransacaoAberta(oficina, async (balcao) => {
+      await balcao.query(
+        `insert into oficina.modelo (empresa_id, marca_id, nome, nome_normalizado)
+         values ($1, $2, 'Ypsilon', 'YPSILON')`,
+        [oficina.id, marcaId],
+      );
+      // Só a grafia: termina com a gravação do balcão ainda aberta.
+      await renomeado(oficina, 'marca', marcaId, 'Lancia');
+      expect(nomes((await catalogoDe(oficina)).marca)).toEqual(['Lancia']);
+      // A forma: fica parado, e quem o segura é a transação do balcão.
+      let terminou = false;
+      const resposta = disparar(renomear(oficina.dono, 'marca', marcaId, 'Lancia Motors')).finally(
+        () => (terminou = true),
+      );
+      await esperarParados(1);
+      expect((await paradoEm(/update oficina\.marca set nome/)).bloqueadores).toEqual([
+        await processoDe(balcao),
+      ]);
+      expect(terminou).toBe(false);
+      await balcao.query('commit');
+      expect((await resposta).status).toBe(200);
+    });
+    const catalogo = await catalogoDe(oficina);
+    expect(nomes(catalogo.marca)).toEqual(['Lancia Motors']);
+    expect(catalogo.modelo.map((m) => [m.nome, m.pai]).sort()).toEqual([
+      ['Delta', marcaId],
+      ['Ypsilon', marcaId],
+    ]);
+  });
+});
+
+/**
+ * O laço de `acharOuCriar` contra o renomear DE VERDADE: a linha que ocupava o nome é gravada por
+ * outra transação, e renomeada pela rota do dono, na transação dela, com a auditoria dela.
+ *
+ * O que o espião faz aqui é só SEGURAR quem perdeu, entre a gravação recusada e a releitura, até
+ * o teste soltar — não grava, não renomeia e não muda argumento nem resposta. Entre duas
+ * instruções da mesma transação não há trava do banco em que o teste consiga pará-la.
+ */
+describe('acharOuCriar contra o renomear da rota do dono (RN-10-010, o laço com teto)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Segura a releitura que vem depois de uma gravação recusada neste nível. */
+  function portaoNaReleitura(nivel: Nivel) {
+    const repositorio = aplicacao.get(MarcasEModelosRepositorio);
+    const criar = repositorio.criarSeNaoExistir.bind(repositorio);
+    const achar = repositorio.acharPelaForma.bind(repositorio);
+    const recusou = adiada();
+    const portao = adiada();
+    let gravacoes = 0;
+    let segurar = false;
+    vi.spyOn(repositorio, 'criarSeNaoExistir').mockImplementation(async (...args) => {
+      const criado = await criar(...args);
+      if (args[2] === nivel) {
+        gravacoes += 1;
+        if (criado === null && gravacoes === 1) {
+          segurar = true;
+          recusou.cumprir();
+        }
+      }
+      return criado;
+    });
+    vi.spyOn(repositorio, 'acharPelaForma').mockImplementation(async (...args) => {
+      if (args[2] === nivel && segurar) {
+        segurar = false;
+        await portao.promessa;
+      }
+      return achar(...args);
+    });
+    return { recusou: recusou.promessa, abrir: portao.cumprir, gravacoes: () => gravacoes };
+  }
+
+  /**
+   * Quem ganha grava o nome e não confirma; quem perde fica parado na trava dele (visto no
+   * servidor); quem ganha confirma; `entre` roda com quem perdeu seguro antes da releitura.
+   */
+  async function perderPara(
+    oficina: Oficina,
+    alvo: Alvo,
+    entre: (vencedor: string) => Promise<void>,
+  ): Promise<{ vencedor: string; trio: TrioResolvido; gravacoes: number }> {
+    const espia = portaoNaReleitura(alvo.nivel);
+    return comTransacaoAberta(oficina, async (ganhador) => {
+      const vencedor = await alvo.ocupar(ganhador, alvo.digitado);
+      const disputa = alvo.disputar();
+      disputa.catch(() => undefined);
+      await esperarParados(1);
+      expect((await paradoEm(new RegExp(`insert into ${alvo.tabela} `))).bloqueadores).toEqual([
+        await processoDe(ganhador),
+      ]);
+      await ganhador.query('commit');
+      await espia.recusou;
+      try {
+        await entre(vencedor);
+      } finally {
+        espia.abrir();
+      }
+      return { vencedor, trio: await disputa, gravacoes: espia.gravacoes() };
+    });
+  }
+
+  test.each(TRES_NIVEIS)(
+    'gravação parada na trava do vencedor, DEPOIS o dono renomeia a linha do vencedor pela rota, DEPOIS a releitura: a volta seguinte cria — %s',
+    async (nivel) => {
+      const oficina = await oficinaNova();
+      const alvo = await alvoEm(oficina, nivel);
+      const { vencedor, trio, gravacoes } = await perderPara(oficina, alvo, async (id) => {
+        await renomeado(oficina, nivel, id, 'Renomeada Pelo Dono');
+      });
+      // Duas gravações de quem perdeu: a recusada pelo índice e a que criou.
+      expect(gravacoes).toBe(2);
+      expect(alvo.idDe(trio)).not.toBe(vencedor);
+      const catalogo = (await catalogoDe(oficina))[nivel];
+      expect(catalogo.find((l) => l.id === vencedor)).toMatchObject({
+        nome: 'Renomeada Pelo Dono',
+        forma: 'RENOMEADAPELODONO',
+      });
+      // A linha de quem perdeu nasceu com a forma disputada — e a grafia da base, onde há base.
+      expect(catalogo.filter((l) => l.forma === alvo.forma)).toMatchObject([
+        { id: alvo.idDe(trio), nome: alvo.gravado },
+      ]);
+      // A auditoria: o renomear do dono, e UMA criação neste nível por quem perdeu.
+      expect(await auditoriasDe(oficina, 'EDITAR')).toMatchObject([
+        { entidade: alvo.tabela, entidade_id: vencedor, autor_id: oficina.donoId },
+      ]);
+      const criacoes = (await auditoriasDe(oficina, 'CRIAR')).filter(
+        (a) => a.entidade_id === alvo.idDe(trio),
+      );
+      expect(criacoes).toMatchObject([{ entidade: alvo.tabela, autor_id: oficina.mecanicoId }]);
+    },
+  );
+
+  test.each(TRES_NIVEIS)(
+    'o controle: sem o renomear no meio, quem perdeu relê e usa a linha do vencedor, com uma gravação só — %s',
+    async (nivel) => {
+      const oficina = await oficinaNova();
+      const alvo = await alvoEm(oficina, nivel);
+      const { vencedor, trio, gravacoes } = await perderPara(oficina, alvo, async () => undefined);
+      expect(gravacoes).toBe(1);
+      expect(alvo.idDe(trio)).toBe(vencedor);
+    },
+  );
+
+  test('o dono arquiva a linha do vencedor no meio: quem perdeu relê e usa a linha, e ela continua arquivada (RN-10-019)', async () => {
+    const oficina = await oficinaNova();
+    const alvo = await alvoEm(oficina, 'modelo');
+    const { vencedor, trio, gravacoes } = await perderPara(oficina, alvo, async (id) => {
+      await mudado(oficina, 'modelo', id, 'arquivar');
+    });
+    expect(gravacoes).toBe(1);
+    expect(trio.modeloId).toBe(vencedor);
+    expect((await catalogoDe(oficina)).modelo.find((l) => l.id === vencedor)!.arquivado).toBe(true);
+  });
+
+  /**
+   * O teto, com o renomear de verdade. A cada volta: outra sessão confirma uma linha com o nome
+   * (o que um segundo balcão faria), a gravação de quem chamou é recusada, e o dono renomeia a
+   * linha PELA ROTA antes da releitura. Cinco vezes seguidas.
+   */
+  test.each(['modelo', 'motorizacao'] as const)(
+    'o teto estoura com cinco renomeares do dono em sequência: lança, e nada de quem chamou fica — %s',
+    async (nivel) => {
+      const oficina = await oficinaNova();
+      const alvo = await alvoEm(oficina, nivel);
+      const antes = await catalogoDe(oficina);
+      const repositorio = aplicacao.get(MarcasEModelosRepositorio);
+      const criar = repositorio.criarSeNaoExistir.bind(repositorio);
+      const ocupantes: string[] = [];
+      vi.spyOn(repositorio, 'criarSeNaoExistir').mockImplementation(async (...args) => {
+        if (args[2] !== nivel) return criar(...args);
+        const ocupante = await alvo.ocupar(admin, alvo.digitado);
+        ocupantes.push(ocupante);
+        const criado = await criar(...args);
+        expect(criado).toBeNull();
+        await renomeado(oficina, nivel, ocupante, `Ocupante ${ocupantes.length}`);
+        return criado;
+      });
+      await expect(alvo.disputar()).rejects.toThrow(
+        new RegExp(`${nivel}: em 5 voltas o índice único recusou a gravação`),
+      );
+      expect(ocupantes).toHaveLength(TENTATIVAS_DE_ACHAR_OU_CRIAR);
+      // Ficaram as linhas dos outros, cada uma com o nome que o dono deu; nenhuma com a forma
+      // disputada, e nenhuma criação de quem chamou.
+      const depois = await catalogoDe(oficina);
+      expect(depois[nivel].filter((l) => l.forma === alvo.forma)).toEqual([]);
+      expect(
+        nomes(depois[nivel])
+          .filter((nome) => nome.startsWith('Ocupante'))
+          .sort(),
+      ).toEqual(['Ocupante 1', 'Ocupante 2', 'Ocupante 3', 'Ocupante 4', 'Ocupante 5']);
+      expect(depois[nivel]).toHaveLength(antes[nivel].length + 5);
+      expect(await auditoriasDe(oficina, 'EDITAR')).toHaveLength(5);
+      const criadasAntes = antes.marca.length + antes.modelo.length + antes.motorizacao.length;
+      expect(await auditoriasDe(oficina, 'CRIAR')).toHaveLength(criadasAntes);
+    },
+  );
+});
+
+describe('A tela do dono — renomear e a base (o caso que o ADR-0033 deixou em aberto)', () => {
+  test('renomear a marca para LONGE da base: os modelos da base deixam de ser sugeridos nela, e o nome antigo volta a ser sugerido pela base', async () => {
+    const oficina = await oficinaNova();
+    const cliente = await clienteNovo(oficina);
+    const carro = await carroNovo(oficina, cliente, { marca: 'suzuki', modelo: 'jimny' });
+    expect([carro.marca, carro.modelo]).toEqual(['Suzuki', 'Jimny']);
+    const marca = await linhaDe(oficina, 'marca', 'Suzuki');
+    const s = oficina.mecanico;
+    // Antes: o modelo adotado vem da oficina, e o outro vem da base.
+    expect(await sugeridos(s, { nivel: 'modelo', marca: 'Suzuki' })).toEqual(['Jimny', 'Every']);
+    expect(await sugeridos(s, { nivel: 'marca', termo: 'suz' })).toEqual(['Suzuki']);
+    const baseAntes = await retratoDaBase();
+
+    await renomeado(oficina, 'marca', marca.id, 'Suzuki Motors');
+
+    // O veículo continua na mesma linha, e mostra o nome novo.
+    expect(await fichaDoCarro(s, carro.id)).toMatchObject({
+      marca: 'Suzuki Motors',
+      modelo: 'Jimny',
+    });
+    // Dentro da renomeada só há o que a oficina tem: "Every", da base, não vem mais.
+    expect(await sugeridos(s, { nivel: 'modelo', marca: 'Suzuki Motors' })).toEqual(['Jimny']);
+    // Modelo digitado nela nasce como foi digitado, sem a grafia da base.
+    const every = await resolver(oficina, 'suzuki motors', 'every');
+    expect(every.marcaId).toBe(marca.id);
+    expect(nomes((await catalogoDe(oficina)).modelo)).toEqual(['every', 'Jimny']);
+    // O nome antigo ficou livre na oficina, e a base o sugere de novo, ao lado da renomeada.
+    expect(await sugeridos(s, { nivel: 'marca', termo: 'suz' })).toEqual([
+      'Suzuki Motors',
+      'Suzuki',
+    ]);
+    expect(await sugeridos(s, { nivel: 'modelo', marca: 'Suzuki' })).toEqual(['Every', 'Jimny']);
+    // Quem o escolhe cria uma SEGUNDA marca, com a grafia da base; o veículo fica onde estava.
+    const segunda = await resolver(oficina, 'suzuki', 'jimny');
+    expect(segunda.marcaId).not.toBe(marca.id);
+    const catalogo = await catalogoDe(oficina);
+    expect(catalogo.marca.map((m) => [m.id, m.nome])).toEqual([
+      [segunda.marcaId, 'Suzuki'],
+      [marca.id, 'Suzuki Motors'],
+    ]);
+    expect(resumo(await listaDe(oficina.dono))).toEqual([
+      'Suzuki[Jimny:0]',
+      'Suzuki Motors[every:0, Jimny:1]',
+    ]);
+    expect(await retratoDaBase()).toBe(baseAntes);
+  });
+
+  test('renomear a marca para PERTO da base: ela passa a receber os modelos da base, e fica com a grafia que o dono digitou', async () => {
+    const oficina = await oficinaNova();
+    const { marcaId } = await resolver(oficina, 'Suzuky', 'jimny');
+    const s = oficina.mecanico;
+    // "Suzuky" não é da base: o modelo nasceu como foi digitado, e a base não sugere nada nela.
+    expect(await sugeridos(s, { nivel: 'modelo', marca: 'Suzuky' })).toEqual(['jimny']);
+    expect(await sugeridos(s, { nivel: 'marca', termo: 'suzuk' })).toEqual(['Suzuky', 'Suzuki']);
+
+    // O dono corrige, e escreve em minúsculas. Renomear não adota a grafia da base.
+    expect(await renomeado(oficina, 'marca', marcaId, 'suzuki')).toMatchObject({ nome: 'suzuki' });
+
+    expect(await sugeridos(s, { nivel: 'marca', termo: 'suzuk' })).toEqual(['suzuki']);
+    // O modelo da oficina primeiro; o que falta, da base; "Jimny" da base não repete o "jimny".
+    expect(await sugeridos(s, { nivel: 'modelo', marca: 'Suzuki' })).toEqual(['jimny', 'Every']);
+    // E a adoção volta a valer nela: "every" nasce com a grafia da base.
+    await resolver(oficina, 'SUZUKI', 'every');
+    expect(nomes((await catalogoDe(oficina)).modelo)).toEqual(['Every', 'jimny']);
+  });
+
+  test('renomear um modelo adotado: o nome antigo volta pela base dentro da marca, como segunda linha', async () => {
+    const oficina = await oficinaNova();
+    const { marcaId, modeloId } = await resolver(oficina, 'Suzuki', 'Jimny');
+    await renomeado(oficina, 'modelo', modeloId, 'Jimny Sierra');
+    expect(await sugeridos(oficina.mecanico, { nivel: 'modelo', marca: 'Suzuki' })).toEqual([
+      'Jimny Sierra',
+      'Every',
+      'Jimny',
+    ]);
+    const outro = await resolver(oficina, 'suzuki', 'jimny');
+    expect(outro.marcaId).toBe(marcaId);
+    expect(outro.modeloId).not.toBe(modeloId);
+  });
+
+  test('marca adotada, ARQUIVADA e depois renomeada: o nome antigo volta a ser sugerido pela base, e a renomeada continua arquivada e fora da sugestão', async () => {
+    const oficina = await oficinaNova();
+    const { marcaId } = await resolver(oficina, 'Mitsuoka', 'Viewt');
+    await mudado(oficina, 'marca', marcaId, 'arquivar');
+    const s = oficina.mecanico;
+    expect(await sugeridos(s, { nivel: 'marca', termo: 'mitsu' })).toEqual([]);
+    expect(await renomeado(oficina, 'marca', marcaId, 'Mitsuoka Antiga')).toEqual({
+      id: marcaId,
+      nome: 'Mitsuoka Antiga',
+      arquivado: true,
+    });
+    expect(await sugeridos(s, { nivel: 'marca', termo: 'mitsu' })).toEqual(['Mitsuoka']);
+  });
+});
+
+describe('A tela do dono — arquivar e desarquivar (RN-10-019 [INVIOLÁVEL])', () => {
+  test.each(TRES_NIVEIS)(
+    'arquivar tira da sugestão e não solta nada; repetir é 200 e uma auditoria só; desarquivar devolve à sugestão — %s',
+    async (nivel) => {
+      const oficina = await oficinaNova();
+      const cliente = await clienteNovo(oficina);
+      const carro = await carroNovo(oficina, cliente, {
+        marca: 'Lancia',
+        modelo: 'Delta',
+        motorizacao: '2.0 turbo',
+      });
+      const nome = { marca: 'Lancia', modelo: 'Delta', motorizacao: '2.0 turbo' }[nivel];
+      const linha = await linhaDe(oficina, nivel, nome);
+      const consultas: Record<Nivel, Consulta> = {
+        marca: { nivel },
+        modelo: { nivel, marca: 'Lancia' },
+        motorizacao: { nivel, marca: 'Lancia', modelo: 'Delta' },
+      };
+      const consulta = consultas[nivel];
+      expect(await sugeridos(oficina.mecanico, consulta)).toEqual(
+        nivel === 'marca' ? [nome, ...MARCAS_DA_BASE] : [nome],
+      );
+      const veiculoAntes = await admin.query(
+        `select modelo_id, motorizacao_id, arquivado from oficina.veiculo where id = $1`,
+        [carro.id],
+      );
+
+      const arquivada = { id: linha.id, nome, arquivado: true };
+      expect(await mudado(oficina, nivel, linha.id, 'arquivar')).toEqual(arquivada);
+      expect(await mudado(oficina, nivel, linha.id, 'arquivar')).toEqual(arquivada);
+
+      // Saiu da sugestão, para os dois papéis.
+      for (const sessao of [oficina.dono, oficina.mecanico]) {
+        expect(await sugeridos(sessao, consulta)).not.toContain(nome);
+      }
+      // Não soltou nada: o veículo aponta para as mesmas linhas e mostra os mesmos nomes; os
+      // outros níveis não foram arquivados junto.
+      const veiculoDepois = await admin.query(
+        `select modelo_id, motorizacao_id, arquivado from oficina.veiculo where id = $1`,
+        [carro.id],
+      );
+      expect(veiculoDepois.rows).toEqual(veiculoAntes.rows);
+      for (const sessao of [oficina.dono, oficina.mecanico]) {
+        expect(await fichaDoCarro(sessao, carro.id)).toMatchObject({
+          marca: 'Lancia',
+          modelo: 'Delta',
+          motorizacao: '2.0 turbo',
+          arquivado: false,
+        });
+      }
+      const catalogo = await catalogoDe(oficina);
+      expect(TRES_NIVEIS.map((n) => catalogo[n].map((l) => l.arquivado))).toEqual(
+        TRES_NIVEIS.map((n) => [n === nivel]),
+      );
+
+      expect(await mudado(oficina, nivel, linha.id, 'desarquivar')).toEqual({
+        ...arquivada,
+        arquivado: false,
+      });
+      expect(await mudado(oficina, nivel, linha.id, 'desarquivar')).toMatchObject({
+        arquivado: false,
+      });
+      expect(await sugeridos(oficina.mecanico, consulta)).toContain(nome);
+
+      const entidade = `oficina.${nivel}`;
+      expect(await auditoriasDe(oficina, 'ARQUIVAR')).toEqual([
+        {
+          autor_id: oficina.donoId,
+          requisito: 'RN-10-019',
+          entidade,
+          entidade_id: linha.id,
+          acao: 'ARQUIVAR',
+          antes: { arquivado: false },
+          depois: { arquivado: true },
+        },
+      ]);
+      expect(await auditoriasDe(oficina, 'DESARQUIVAR')).toEqual([
+        {
+          autor_id: oficina.donoId,
+          requisito: 'RN-10-019',
+          entidade,
+          entidade_id: linha.id,
+          acao: 'DESARQUIVAR',
+          antes: { arquivado: true },
+          depois: { arquivado: false },
+        },
+      ]);
+    },
+  );
+
+  test.each(TRES_NIVEIS)(
+    'dois pedidos de arquivar a MESMA linha ao mesmo tempo: os dois 200, e uma auditoria só — %s',
+    async (nivel) => {
+      const oficina = await oficinaNova();
+      const alvo = await alvoEm(oficina, nivel);
+      const id = await alvo.ocupar(admin, 'Linha Disputada');
+      // Um trava a linha e para na gravação, seguro pela trava da tabela; o outro para na linha,
+      // seguro pelo primeiro. Solta a tabela: o segundo lê a linha JÁ arquivada, e não regrava.
+      const respostas = await aoMesmoTempo(alvo.tabela, [
+        () => disparar(mudar(oficina.dono, nivel, id, 'arquivar')),
+        () => disparar(mudar(oficina.dono, nivel, id, 'arquivar')),
+      ]);
+      expect(respostas.map((r) => [r.status, r.body])).toEqual(
+        [1, 2].map(() => [200, { id, nome: 'Linha Disputada', arquivado: true }]),
+      );
+      expect(await auditoriasDe(oficina, 'ARQUIVAR')).toHaveLength(1);
+    },
+  );
+
+  test('arquivar a marca não arquiva os modelos dela: desarquivar devolve a marca e os modelos como estavam', async () => {
+    const oficina = await oficinaNova();
+    const corolla = await resolver(oficina, 'Toyota', 'Corolla');
+    const probox = await resolver(oficina, 'Toyota', 'Probox');
+    await mudado(oficina, 'modelo', probox.modeloId, 'arquivar');
+    const antes = resumo(await listaDe(oficina.dono, INCLUIR));
+    expect(antes).toEqual(['Toyota[Corolla:0, Probox(arq):0]']);
+
+    await mudado(oficina, 'marca', corolla.marcaId, 'arquivar');
+    expect((await catalogoDe(oficina)).modelo.map((m) => [m.nome, m.arquivado])).toEqual([
+      ['Corolla', false],
+      ['Probox', true],
+    ]);
+    expect(resumo(await listaDe(oficina.dono, INCLUIR))).toEqual([
+      'Toyota(arq)[Corolla:0, Probox(arq):0]',
+    ]);
+    await mudado(oficina, 'marca', corolla.marcaId, 'desarquivar');
+    expect(resumo(await listaDe(oficina.dono, INCLUIR))).toEqual(antes);
+    expect(await sugeridos(oficina.mecanico, { nivel: 'modelo', marca: 'Toyota' })).toEqual([
+      'Corolla',
+    ]);
+  });
+});
+
+describe('A tela do dono — a lista e o modelo aberto (foco de revisão 5, ADR-0028)', () => {
+  /**
+   * Toyota (ativa): Corolla com dois veículos, um deles arquivado; Probox arquivado, com um
+   * veículo. Daihatsu ARQUIVADA: Hijet ativo, com um veículo. Honda (ativa): Fit, sem veículo.
+   * No Corolla, a motorização "1.5" ativa e a "1.8" arquivada; no Probox, a "1.3".
+   */
+  async function cenario() {
+    const oficina = await oficinaNova();
+    const cliente = await clienteNovo(oficina);
+    await carroNovo(oficina, cliente, { marca: 'Toyota', modelo: 'Corolla', motorizacao: '1.5' });
+    const baixado = await carroNovo(oficina, cliente, {
+      marca: 'Toyota',
+      modelo: 'Corolla',
+      motorizacao: '1.8',
+    });
+    await carroNovo(oficina, cliente, { marca: 'Toyota', modelo: 'Probox', motorizacao: '1.3' });
+    await carroNovo(oficina, cliente, { marca: 'Daihatsu', modelo: 'Hijet' });
+    await resolver(oficina, 'Honda', 'Fit');
+    const arquivarCarro = await chamar('post', `/veiculos/${baixado.id}/arquivar`, oficina.dono);
+    expect(arquivarCarro.status).toBe(200);
+    const ids = {
+      corolla: (await linhaDe(oficina, 'modelo', 'Corolla')).id,
+      probox: (await linhaDe(oficina, 'modelo', 'Probox')).id,
+      hijet: (await linhaDe(oficina, 'modelo', 'Hijet')).id,
+      daihatsu: (await linhaDe(oficina, 'marca', 'Daihatsu')).id,
+      toyota: (await linhaDe(oficina, 'marca', 'Toyota')).id,
+      m18: (await linhaDe(oficina, 'motorizacao', '1.8')).id,
+      m15: (await linhaDe(oficina, 'motorizacao', '1.5')).id,
+    };
+    await mudado(oficina, 'modelo', ids.probox, 'arquivar');
+    await mudado(oficina, 'marca', ids.daihatsu, 'arquivar');
+    await mudado(oficina, 'motorizacao', ids.m18, 'arquivar');
+    return { oficina, ids };
+  }
+
+  test('a resposta da lista tem a forma do contrato, e nada além: sem forma normalizada, sem oficina, sem datas', async () => {
+    const { oficina, ids } = await cenario();
+    const resposta = await chamar('get', '/marcas-e-modelos', oficina.dono);
+    expect(resposta.status).toBe(200);
+    const honda = await linhaDe(oficina, 'marca', 'Honda');
+    const fit = await linhaDe(oficina, 'modelo', 'Fit');
+    expect(resposta.text).toBe(
+      JSON.stringify({
+        marcas: [
+          {
+            id: honda.id,
+            nome: 'Honda',
+            arquivado: false,
+            modelos: [{ id: fit.id, nome: 'Fit', arquivado: false, veiculos: 0 }],
+          },
+          {
+            id: ids.toyota,
+            nome: 'Toyota',
+            arquivado: false,
+            modelos: [{ id: ids.corolla, nome: 'Corolla', arquivado: false, veiculos: 1 }],
+          },
+        ],
+        cortada: false,
+      }),
+    );
+  });
+
+  test('a lista do mecânico não traz marca nem modelo arquivados, com ou sem arquivados=incluir, e as duas respostas são iguais; a do dono só os traz quando pede, marcados', async () => {
+    const { oficina } = await cenario();
+    const semArquivados = ['Honda[Fit:0]', 'Toyota[Corolla:1]'];
+    const mecanico = await chamar('get', '/marcas-e-modelos', oficina.mecanico);
+    const mecanicoPedindo = await chamar('get', `/marcas-e-modelos${INCLUIR}`, oficina.mecanico);
+    expect(mecanico.status).toBe(200);
+    expect(mecanicoPedindo.status).toBe(200);
+    expect(mecanicoPedindo.text).toBe(mecanico.text);
+    expect(resumo(mecanico.body as CorpoDaLista)).toEqual(semArquivados);
+    expect(mecanico.text).not.toMatch(/Probox|Daihatsu|Hijet|"arquivado":true/);
+
+    const dono = await chamar('get', '/marcas-e-modelos', oficina.dono);
+    expect(dono.text).toBe(mecanico.text);
+    // O dono que pede: a marca arquivada com o modelo ativo dela, e o modelo arquivado, marcados.
+    expect(resumo(await listaDe(oficina.dono, INCLUIR))).toEqual([
+      'Daihatsu(arq)[Hijet:1]',
+      'Honda[Fit:0]',
+      'Toyota[Corolla:1, Probox(arq):1]',
+    ]);
+  });
+
+  test('"veiculos" conta só veículo NÃO arquivado, para os dois papéis: dois veículos no modelo, um arquivado, mostra 1 — na lista e no modelo aberto', async () => {
+    const { oficina, ids } = await cenario();
+    const { rows } = await admin.query<{ total: number; ativos: number }>(
+      `select count(*)::int as total, (count(*) filter (where not arquivado))::int as ativos
+         from oficina.veiculo where modelo_id = $1`,
+      [ids.corolla],
+    );
+    expect(rows).toEqual([{ total: 2, ativos: 1 }]);
+    for (const [sessao, consulta] of [
+      [oficina.mecanico, ''],
+      [oficina.mecanico, INCLUIR],
+      [oficina.dono, ''],
+      [oficina.dono, INCLUIR],
+    ] as const) {
+      const lista = await listaDe(sessao, consulta);
+      const corolla = lista.marcas.flatMap((m) => m.modelos).find((m) => m.id === ids.corolla);
+      expect(corolla?.veiculos).toBe(1);
+      expect((await modeloAberto(sessao, ids.corolla, consulta)).veiculos).toBe(1);
+    }
+  });
+
+  test('o modelo aberto: a forma do contrato; motorização arquivada não vem para o mecânico, nem pedindo, e para o dono só quando pede', async () => {
+    const { oficina, ids } = await cenario();
+    const ativo = {
+      id: ids.corolla,
+      nome: 'Corolla',
+      arquivado: false,
+      veiculos: 1,
+      marca: { id: ids.toyota, nome: 'Toyota', arquivado: false },
+      motorizacoes: [{ id: ids.m15, nome: '1.5', arquivado: false }],
+    };
+    const mecanico = await abrirModelo(oficina.mecanico, ids.corolla);
+    expect(mecanico.text).toBe(JSON.stringify(ativo));
+    expect((await abrirModelo(oficina.mecanico, ids.corolla, INCLUIR)).text).toBe(mecanico.text);
+    expect((await abrirModelo(oficina.dono, ids.corolla)).text).toBe(mecanico.text);
+    expect((await abrirModelo(oficina.dono, ids.corolla, INCLUIR)).text).toBe(
+      JSON.stringify({
+        ...ativo,
+        motorizacoes: [...ativo.motorizacoes, { id: ids.m18, nome: '1.8', arquivado: true }],
+      }),
+    );
+  });
+
+  test('o mecânico que abre modelo arquivado pelo identificador recebe o mesmo 404 de modelo que não existe — e o de marca arquivada também; o dono abre os dois', async () => {
+    const { oficina, ids } = await cenario();
+    const inexistente = await abrirModelo(oficina.mecanico, randomUUID());
+    expect(inexistente.status).toBe(404);
+    expect(inexistente.body).toEqual(NAO_ENCONTRADO);
+    for (const id of [ids.probox, ids.hijet, 'nao-e-uuid']) {
+      for (const consulta of ['', INCLUIR]) {
+        const resposta = await abrirModelo(oficina.mecanico, id, consulta);
+        expect(resposta.status, id).toBe(404);
+        expect(semCorrelacao(resposta.body), id).toBe(semCorrelacao(inexistente.body));
+      }
+    }
+    expect(await modeloAberto(oficina.dono, ids.probox)).toMatchObject({
+      nome: 'Probox',
+      arquivado: true,
+      veiculos: 1,
+      marca: { nome: 'Toyota', arquivado: false },
+      // Só as motorizações DESTE modelo.
+      motorizacoes: [{ nome: '1.3', arquivado: false }],
+    });
+    expect(await modeloAberto(oficina.dono, ids.hijet)).toMatchObject({
+      nome: 'Hijet',
+      arquivado: false,
+      marca: { nome: 'Daihatsu', arquivado: true },
+    });
+    // Desarquivado, o mecânico abre: o 404 era do arquivamento, e não de outra coisa.
+    await mudado(oficina, 'modelo', ids.probox, 'desarquivar');
+    expect((await modeloAberto(oficina.mecanico, ids.probox)).nome).toBe('Probox');
+  });
+
+  test('o papel é lido no banco a cada pedido: o dono rebaixado a mecânico deixa de receber arquivado com o mesmo cookie', async () => {
+    const { oficina, ids } = await cenario();
+    expect(resumo(await listaDe(oficina.dono, INCLUIR))).toContain('Daihatsu(arq)[Hijet:1]');
+    await admin.query(`update plataforma.usuario set papel = 'mecanico' where id = $1`, [
+      oficina.donoId,
+    ]);
+    expect(resumo(await listaDe(oficina.dono, INCLUIR))).toEqual([
+      'Honda[Fit:0]',
+      'Toyota[Corolla:1]',
+    ]);
+    expect((await abrirModelo(oficina.dono, ids.probox, INCLUIR)).status).toBe(404);
+    expect((await modeloAberto(oficina.dono, ids.corolla, INCLUIR)).motorizacoes).toEqual([
+      { id: ids.m15, nome: '1.5', arquivado: false },
+    ]);
+  });
+
+  test('oficina sem catálogo recebe lista vazia; a ordem é a do nome normalizado; a base não aparece', async () => {
+    const oficina = await oficinaNova();
+    expect(await listaDe(oficina.mecanico)).toEqual({ marcas: [], cortada: false });
+    await resolver(oficina, 'toyota', 'vitz');
+    await resolver(oficina, 'Honda', 'N-BOX');
+    await resolver(oficina, 'Toyota', 'Aqua');
+    await resolver(oficina, 'Suzuki', 'Jimny');
+    // "Every", "Daihatsu", "Mitsuoka" e as "Zeta Base" são da base e a oficina não as tem.
+    expect(resumo(await listaDe(oficina.mecanico))).toEqual([
+      'Honda[N-BOX:0]',
+      'Suzuki[Jimny:0]',
+      'toyota[Aqua:0, vitz:0]',
+    ]);
+  });
+
+  test(`o teto é de ${LIMITE_DA_LISTA_DE_MODELOS} linhas: com ${LIMITE_DA_LISTA_DE_MODELOS} modelos vêm todos e não cortada; com um a mais, vêm ${LIMITE_DA_LISTA_DE_MODELOS} e cortada`, async () => {
+    expect(LIMITE_DA_LISTA_DE_MODELOS).toBe(500);
+    const oficina = await oficinaNova();
+    const { marcaId } = await resolver(oficina, 'Toyota', 'Serie 000');
+    const semear = async (de: number, ate: number): Promise<void> => {
+      const novos = Array.from(
+        { length: ate - de },
+        (_, i) => `Serie ${String(de + i).padStart(3, '0')}`,
+      );
+      await admin.query(
+        `insert into oficina.modelo (empresa_id, marca_id, nome, nome_normalizado)
+         select $1, $2, n, f from unnest($3::text[], $4::text[]) as t (n, f)`,
+        [oficina.id, marcaId, novos, novos.map(normalizarTexto)],
+      );
+    };
+    await semear(1, 500);
+    const noTeto = await listaDe(oficina.mecanico);
+    expect(noTeto.cortada).toBe(false);
+    expect(noTeto.marcas).toHaveLength(1);
+    expect(noTeto.marcas[0]!.modelos).toHaveLength(500);
+    await semear(500, 501);
+    const acima = await listaDe(oficina.mecanico);
+    expect(acima.cortada).toBe(true);
+    expect(nomes(acima.marcas[0]!.modelos)).toEqual(nomes(noTeto.marcas[0]!.modelos));
+  });
+
+  test('pedido fora da forma é 400: valor que não é "incluir", parâmetro desconhecido e parâmetro repetido, nas duas leituras', async () => {
+    const { oficina, ids } = await cenario();
+    for (const trilha of ['/marcas-e-modelos', `/marcas-e-modelos/modelos/${ids.corolla}`]) {
+      for (const consulta of [
+        '?arquivados=sim',
+        '?arquivados=',
+        '?arquivados=incluir&arquivados=incluir',
+        '?arquivados[x]=incluir',
+        '?empresa_id=' + randomUUID(),
+        '?termo=x',
+      ]) {
+        for (const sessao of [oficina.dono, oficina.mecanico]) {
+          const resposta = await chamar('get', trilha + consulta, sessao);
+          expect(resposta.status, trilha + consulta).toBe(400);
+          expect(resposta.body, trilha + consulta).toEqual(DADO_INVALIDO);
+        }
+      }
+    }
+  });
+
+  test('RG-001: o que a A cria, renomeia e arquiva não muda a lista da B, byte a byte; a B não abre modelo da A, e a contagem da B não soma veículo da A', async () => {
+    const a = await oficinaNova();
+    const b = await oficinaNova();
+    const clienteDaB = await clienteNovo(b);
+    await carroNovo(b, clienteDaB, { marca: 'Toyota', modelo: 'Corolla' });
+    const listasDaB = async (): Promise<string[]> =>
+      Promise.all(
+        [
+          [b.dono, ''],
+          [b.dono, INCLUIR],
+          [b.mecanico, ''],
+        ].map(
+          async ([sessao, consulta]) =>
+            (await chamar('get', `/marcas-e-modelos${consulta}`, sessao!)).text,
+        ),
+      );
+    const antes = await listasDaB();
+    expect(resumo(JSON.parse(antes[0]!) as CorpoDaLista)).toEqual(['Toyota[Corolla:1]']);
+
+    const clienteDaA = await clienteNovo(a);
+    await carroNovo(a, clienteDaA, { marca: 'Toyota', modelo: 'Corolla' });
+    await carroNovo(a, clienteDaA, { marca: 'Toyota', modelo: 'Corolla' });
+    await carroNovo(a, clienteDaA, { marca: 'Lancia', modelo: 'Delta' });
+    const daA = {
+      toyota: (await linhaDe(a, 'marca', 'Toyota')).id,
+      corolla: (await linhaDe(a, 'modelo', 'Corolla')).id,
+      lancia: (await linhaDe(a, 'marca', 'Lancia')).id,
+    };
+    await renomeado(a, 'marca', daA.toyota, 'Toyota da A');
+    await mudado(a, 'marca', daA.lancia, 'arquivar');
+    await mudado(a, 'modelo', daA.corolla, 'arquivar');
+
+    expect(await listasDaB()).toEqual(antes);
+    for (const sessao of [b.dono, b.mecanico]) {
+      const resposta = await abrirModelo(sessao, daA.corolla, INCLUIR);
+      expect(resposta.status).toBe(404);
+      expect(resposta.body).toEqual(NAO_ENCONTRADO);
+    }
+    // O controle: a A vê o que fez.
+    expect(resumo(await listaDe(a.dono, INCLUIR))).toEqual([
+      'Lancia(arq)[Delta:1]',
+      'Toyota da A[Corolla(arq):2]',
+    ]);
   });
 });
 

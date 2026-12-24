@@ -25,7 +25,17 @@
  * que abortaria a transação do veículo inteira —, vira "nenhuma linha devolvida" (RN-10-010).
  *
  * RN-10-019 [INVIOLÁVEL]: não há instrução de remover linha, e o papel do banco não tem o
- * privilégio.
+ * privilégio. Remover é `marcarArquivado`, e ele vale nos dois sentidos.
+ *
+ * RN-10-018: `renomear` também não confere "esse nome já existe?". Ele grava o nome — e a forma,
+ * quando ela muda —, e a recusa do índice único chega a quem chamou como erro `23505` com o nome
+ * do índice (`INDICES_DE_NOME`). Aqui a transação é só o renomear, e a recusa é a resposta que o
+ * dono recebe.
+ *
+ * As duas leituras da tela do dono (`listar` e `abrirModelo`) filtram o arquivado NO SQL, salvo
+ * onde o serviço passa `true` na opção que o libera; e a contagem de veículos deixa de fora o
+ * veículo arquivado em qualquer caso. As opções não têm valor padrão, e o que não for `true`
+ * esconde — o desenho de `veiculo.repositorio.ts` (ADR-0028).
  *
  * RN-10-011 [INVIOLÁVEL]: nenhuma consulta daqui lê linha de outra oficina, e a função da base não
  * lê tabela de oficina nenhuma. O que entra na exclusão é a lista DESTA oficina.
@@ -53,11 +63,79 @@ const TABELAS = {
   },
 } as const;
 
-/** O que o serviço precisa saber de uma linha do catálogo da oficina. */
-export interface LinhaDoCatalogo {
+/** O índice único que garante a RN-10-005 em cada nível, pelo nome que a migração 0008 lhe deu. */
+export const INDICES_DE_NOME: Readonly<Record<Nivel, string>> = {
+  marca: 'marca_nome_unico_por_oficina',
+  modelo: 'modelo_nome_unico_por_marca',
+  motorizacao: 'motorizacao_nome_unico_por_modelo',
+};
+
+/** O que `acharPelaForma` devolve: o bastante para ligar o veículo à linha. */
+export interface LinhaAchada {
   readonly id: string;
   readonly arquivado: boolean;
 }
+
+/** Uma linha do catálogo da oficina como a tela do dono a recebe. */
+export interface LinhaDoCatalogo {
+  readonly id: string;
+  /** Como está gravado (RN-10-006). */
+  readonly nome: string;
+  /** Com este campo a tela escreve "arquivado", em texto (RG-011). */
+  readonly arquivado: boolean;
+}
+
+/** A linha travada para renomear ou arquivar, com a forma gravada. */
+export interface LinhaTravada extends LinhaDoCatalogo {
+  readonly nomeNormalizado: string;
+}
+
+export interface ModeloDaLista extends LinhaDoCatalogo {
+  /** Veículos NÃO arquivados que apontam para o modelo. Inteiro. */
+  readonly veiculos: number;
+}
+
+export interface MarcaDaLista extends LinhaDoCatalogo {
+  readonly modelos: readonly ModeloDaLista[];
+}
+
+export interface ModeloAberto extends ModeloDaLista {
+  readonly marca: LinhaDoCatalogo;
+  readonly motorizacoes: readonly LinhaDoCatalogo[];
+}
+
+/** Uma linha da consulta da lista: a marca, e um modelo dela ou nenhum. */
+export interface LinhaDaLista {
+  readonly marca: LinhaDoCatalogo;
+  readonly modelo: ModeloDaLista | null;
+}
+
+export interface OpcoesDaLista {
+  readonly limite: number;
+  /**
+   * RN-10-019, ADR-0028: se a consulta traz marca e modelo arquivados. Só `true` para o dono que
+   * pede, com o papel lido no banco. Sem valor padrão de propósito.
+   */
+  readonly incluirArquivados: boolean;
+}
+
+export interface OpcoesDoModelo {
+  readonly limite: number;
+  /**
+   * Se o modelo arquivado, ou de marca arquivada, é achado. Só `true` para o dono, com o papel
+   * lido no banco. Sem valor padrão de propósito.
+   */
+  readonly acharArquivado: boolean;
+  /** Se as motorizações arquivadas vêm. Só `true` para o dono que pede. Sem valor padrão. */
+  readonly incluirMotorizacoesArquivadas: boolean;
+}
+
+/**
+ * A quantidade de veículos de um modelo. `not v.arquivado` não depende de papel nem de pedido:
+ * veículo arquivado não é contado para ninguém, e a contagem não diz que ele existe.
+ */
+const VEICULOS = `(select count(*)::int from oficina.veiculo v
+    where v.empresa_id = mo.empresa_id and v.modelo_id = mo.id and not v.arquivado)`;
 
 /** O nome como está gravado e a forma normalizada dele. Sem identificador, de propósito. */
 export interface NomeSugerido {
@@ -101,10 +179,10 @@ export class MarcasEModelosRepositorio {
     nivel: Nivel,
     paiId: string | null,
     forma: string,
-  ): Promise<LinhaDoCatalogo | null> {
+  ): Promise<LinhaAchada | null> {
     exigirPai(nivel, paiId);
     const { tabela, pai } = TABELAS[nivel];
-    const { rows } = await conexao.query<LinhaDoCatalogo>(
+    const { rows } = await conexao.query<LinhaAchada>(
       pai === null
         ? `select t.id, t.arquivado from ${tabela} t
             where t.empresa_id = $1 and t.nome_normalizado = $2`
@@ -143,6 +221,152 @@ export class MarcasEModelosRepositorio {
       pai === null ? [empresaId, nome, forma] : [empresaId, nome, forma, paiId],
     );
     return rows[0]?.id ?? null;
+  }
+
+  /**
+   * A linha como está, travada até o fim da transação. A trava é `for no key update`: não segura
+   * quem está pendurando modelo, motorização ou veículo nela. Linha de outra oficina não é vista
+   * (RLS, e a oficina no `where`), e volta nulo como a que não existe.
+   */
+  async travar(
+    conexao: Conexao,
+    empresaId: string,
+    nivel: Nivel,
+    id: string,
+  ): Promise<LinhaTravada | null> {
+    const { rows } = await conexao.query<LinhaTravada>(
+      `select t.id, t.nome, t.nome_normalizado as "nomeNormalizado", t.arquivado
+         from ${TABELAS[nivel].tabela} t
+        where t.empresa_id = $1 and t.id = $2
+          for no key update`,
+      [empresaId, id],
+    );
+    return rows[0] ?? null;
+  }
+
+  /**
+   * Grava o nome e, quando ela muda, a forma normalizada. `forma` nula quer dizer "a forma é a
+   * mesma": a coluna NÃO entra na instrução. Sem conferência antes: se o nome já existe naquele
+   * nível, quem recusa é o índice único, com `23505` (RN-10-018).
+   *
+   * Por que a coluna fica de fora quando não muda — medido no PostgreSQL 16, e travado em teste
+   * de integração: `nome_normalizado` está num índice único, e gravar nela faz o PostgreSQL
+   * tratar a instrução como mudança de chave. Com o gatilho `marcar_alteracao` na tabela, isso
+   * acontece mesmo gravando o MESMO valor. Mudança de chave e conferência de chave estrangeira
+   * se esperam: o renomear espera as transações em curso que penduraram linha nesta (modelo na
+   * marca, motorização ou veículo no modelo), e elas esperam por ele. Com a coluna fora da
+   * instrução, quem só corrige a grafia não espera ninguém e não segura ninguém.
+   */
+  async renomear(
+    conexao: Conexao,
+    empresaId: string,
+    nivel: Nivel,
+    id: string,
+    nome: string,
+    forma: string | null,
+  ): Promise<void> {
+    const { tabela } = TABELAS[nivel];
+    if (forma === null) {
+      await conexao.query(`update ${tabela} set nome = $3 where empresa_id = $1 and id = $2`, [
+        empresaId,
+        id,
+        nome,
+      ]);
+      return;
+    }
+    await conexao.query(
+      `update ${tabela} set nome = $3, nome_normalizado = $4
+        where empresa_id = $1 and id = $2`,
+      [empresaId, id, nome, forma],
+    );
+  }
+
+  /** Arquivar e desarquivar são a mesma instrução (RN-10-019). Não toca filho nem veículo. */
+  async marcarArquivado(
+    conexao: Conexao,
+    empresaId: string,
+    nivel: Nivel,
+    id: string,
+    arquivado: boolean,
+  ): Promise<void> {
+    await conexao.query(
+      `update ${TABELAS[nivel].tabela} set arquivado = $3 where empresa_id = $1 and id = $2`,
+      [empresaId, id, arquivado],
+    );
+  }
+
+  /**
+   * As marcas da oficina e os modelos de cada uma, numa consulta só, com teto: uma linha por
+   * modelo, e uma linha sem modelo para a marca que não tem nenhum à vista. Só o que a OFICINA
+   * tem; a base não se navega.
+   *
+   * Sem `incluirArquivados`, marca arquivada não vem — e os modelos dela vão junto — nem modelo
+   * arquivado. Com ele, vêm todos, marcados.
+   */
+  async listar(
+    conexao: Conexao,
+    empresaId: string,
+    opcoes: OpcoesDaLista,
+  ): Promise<LinhaDaLista[]> {
+    exigirTeto(opcoes.limite);
+    // Qualquer coisa que não seja `true` mantém os dois filtros.
+    const incluir = opcoes.incluirArquivados === true;
+    const soModeloAtivo = incluir ? '' : 'and not mo.arquivado';
+    const soMarcaAtiva = incluir ? '' : 'and not ma.arquivado';
+    const { rows } = await conexao.query<LinhaDaLista>(
+      `select json_build_object('id', ma.id, 'nome', ma.nome, 'arquivado', ma.arquivado) as marca,
+              case when mo.id is null then null
+                   else json_build_object('id', mo.id, 'nome', mo.nome, 'arquivado', mo.arquivado,
+                                          'veiculos', ${VEICULOS})
+              end as modelo
+         from oficina.marca ma
+         left join oficina.modelo mo
+           on mo.empresa_id = ma.empresa_id and mo.marca_id = ma.id ${soModeloAtivo}
+        where ma.empresa_id = $1 ${soMarcaAtiva}
+        order by ma.nome_normalizado, ma.id, mo.nome_normalizado, mo.id
+        limit $2`,
+      [empresaId, opcoes.limite],
+    );
+    return rows;
+  }
+
+  /**
+   * Um modelo pelo identificador, com a marca dele e as motorizações, estas com teto. Sem
+   * `acharArquivado`, o modelo arquivado e o modelo de marca arquivada NÃO são achados — volta
+   * nulo, como o que não existe. Sem `incluirMotorizacoesArquivadas`, motorização arquivada não
+   * vem.
+   */
+  async abrirModelo(
+    conexao: Conexao,
+    empresaId: string,
+    id: string,
+    opcoes: OpcoesDoModelo,
+  ): Promise<ModeloAberto | null> {
+    exigirTeto(opcoes.limite);
+    // Qualquer coisa que não seja `true` mantém os filtros.
+    const soAtivos =
+      opcoes.acharArquivado === true ? '' : 'and not mo.arquivado and not ma.arquivado';
+    const { rows } = await conexao.query<Omit<ModeloAberto, 'motorizacoes'>>(
+      `select mo.id, mo.nome, mo.arquivado, ${VEICULOS} as veiculos,
+              json_build_object('id', ma.id, 'nome', ma.nome, 'arquivado', ma.arquivado) as marca
+         from oficina.modelo mo
+         join oficina.marca ma on ma.empresa_id = mo.empresa_id and ma.id = mo.marca_id
+        where mo.empresa_id = $1 and mo.id = $2 ${soAtivos}`,
+      [empresaId, id],
+    );
+    const modelo = rows[0];
+    if (modelo === undefined) return null;
+    const soMotorizacaoAtiva =
+      opcoes.incluirMotorizacoesArquivadas === true ? '' : 'and not t.arquivado';
+    const motorizacoes = await conexao.query<LinhaDoCatalogo>(
+      `select t.id, t.nome, t.arquivado
+         from oficina.motorizacao t
+        where t.empresa_id = $1 and t.modelo_id = $2 ${soMotorizacaoAtiva}
+        order by t.nome_normalizado, t.id
+        limit $3`,
+      [empresaId, id, opcoes.limite],
+    );
+    return { ...modelo, motorizacoes: motorizacoes.rows };
   }
 
   /**

@@ -560,6 +560,7 @@ describe('Negar por omissão: pedido que grava sem a marca certa não é atendid
     );
     expect(protegidas.map(({ metodo, trilha }) => `${metodo} ${trilha}`).sort()).toEqual([
       'patch /clientes/:id',
+      'patch /marcas-e-modelos/:nivel/:id',
       'patch /veiculos/:id',
       'post /autenticacao/renovar',
       'post /autenticacao/sair',
@@ -567,6 +568,8 @@ describe('Negar por omissão: pedido que grava sem a marca certa não é atendid
       'post /clientes/:id/arquivar',
       'post /clientes/:id/desarquivar',
       'post /clientes/parecidos',
+      'post /marcas-e-modelos/:nivel/:id/arquivar',
+      'post /marcas-e-modelos/:nivel/:id/desarquivar',
       'post /veiculos',
       'post /veiculos/:id/arquivar',
       'post /veiculos/:id/desarquivar',

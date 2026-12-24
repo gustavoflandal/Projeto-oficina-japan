@@ -26,20 +26,67 @@
  * RN-10-019 [INVIOLÁVEL]: quem digita o nome exato de linha arquivada é ligado a ela, e ela
  * continua arquivada. Nada aqui desarquiva.
  *
- * A sugestão não depende de papel: arquivado não é sugerido a ninguém, nem ao dono. Por isso não
- * há leitura de papel aqui (a tela em que o dono vê arquivados é outra rota, da Task 6).
+ * A sugestão não depende de papel: arquivado não é sugerido a ninguém, nem ao dono, e `sugerir`
+ * não lê o papel. Quem lê é a tela do dono, mais abaixo.
  *
  * RN-10-035, LACUNA-001: a auditoria diz que a linha foi criada, nunca o nome digitado.
+ *
+ * A TELA DO DONO (DOC-10 §6): listar, abrir modelo, renomear, arquivar e desarquivar.
+ *
+ * RN-10-017 [INVIOLÁVEL]: quem cobra que só o dono renomeie, arquive e desarquive é a guarda, pela
+ * declaração da rota, com o papel lido no banco. As duas leituras são de todos, e o que muda com o
+ * papel é a CONSULTA: `arquivados=incluir` é pedido, não permissão (ADR-0028). O papel é lido no
+ * banco, nesta transação (`autorEhDono`), e só o dono que pede recebe o arquivado. O mecânico
+ * recebe o mesmo com ou sem o pedido, sem recusa que confirme que há algo arquivado.
+ * `[PREMISSA do plano: o mecânico não abre modelo arquivado nem pelo identificador, e a contagem
+ * não soma veículo arquivado para ninguém.]`
+ * `[PREMISSA: modelo ATIVO de marca arquivada também não abre para o mecânico pelo identificador
+ * — ele já não o recebe na lista nem na sugestão; estende-se para negar. O dono abre os dois sem
+ * pedir, porque chega neles pela lista em que pediu; as motorizações arquivadas dentro do modelo
+ * só vêm se ele pedir, e por isso a rota do modelo aceita o mesmo `arquivados=incluir`.]`
+ *
+ * RN-10-018: renomear grava o nome — e a forma normalizada, quando ela muda — e NÃO confere antes
+ * se o nome existe. A recusa é do índice único daquele nível; o `23505` dele, e só o dele, vira `MMO_NOME_REPETIDO`.
+ * Nome de linha arquivada continua ocupado (RN-10-005). O nome gravado é o que o dono digitou:
+ * renomear não adota a grafia da base (ADR-0033: mudar a grafia cadastrada é o renomear).
+ *
+ * RENOMEAR E A BASE (o caso que o ADR-0033 deixou para esta tarefa). A linha da oficina não guarda
+ * vínculo com a linha da base (DOC-10 P1): a ponte é a forma normalizada, lida a cada pedido.
+ * Renomear muda a forma, e o que o código faz a partir daí é o que a forma nova disser:
+ * - marca cuja forma deixa de existir na base não recebe mais sugestão de modelo da base, e
+ *   modelo digitado nela nasce como foi digitado, sem a grafia da base;
+ * - o nome antigo fica livre na oficina, e a base volta a sugeri-lo naquele nível. Quem o
+ *   escolher cria uma SEGUNDA linha, com a grafia da base; os veículos continuam na renomeada;
+ * - marca cuja forma passa a existir na base (corrigir "Suzuky" para "Suzuki") passa a receber
+ *   os modelos da base, e fica com a grafia que o dono digitou.
+ * Modelos, motorizações e veículos já ligados não mudam: são linhas da oficina, ligadas por
+ * identificador.
+ * `[PREMISSA: renomear não é recusado nem avisado quando afasta a linha da base. Recusar
+ * impediria corrigir erro de digitação, e avisar exigiria campo novo na resposta. O dono do
+ * projeto ainda não viu este comportamento com este nome.]`
+ *
+ * RN-10-019 [INVIOLÁVEL]: arquivar não toca filho nem veículo — o modelo de marca arquivada
+ * continua com `arquivado` falso, e é a consulta que o esconde junto. Desarquivar a marca devolve
+ * tudo como estava.
  */
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { BadRequestException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { ContextoDeEmpresa, Transacao, UnidadeDeTrabalho } from '../banco/unidade-de-trabalho';
 import { ErroDeNegocio } from '../comum/erro';
 import { normalizarMotorizacao, normalizarTexto } from '../comum/forma-normalizada';
 import type { Conexao } from './cliente.repositorio';
-import { CONTROLE, formaDoTermo } from './cliente.service';
-import { MarcasEModelosRepositorio, Nivel, NomeSugerido } from './marcas-e-modelos.repositorio';
+import { autorEhDono, CONTROLE, formaDoTermo, limpar, UUID } from './cliente.service';
+import {
+  INDICES_DE_NOME,
+  LinhaDoCatalogo,
+  MarcaDaLista,
+  MarcasEModelosRepositorio,
+  ModeloAberto,
+  ModeloDaLista,
+  Nivel,
+  NomeSugerido,
+} from './marcas-e-modelos.repositorio';
 
-export type { Nivel };
+export type { LinhaDoCatalogo, MarcaDaLista, ModeloAberto, ModeloDaLista, Nivel };
 export const NIVEIS: readonly Nivel[] = ['marca', 'modelo', 'motorizacao'];
 
 /** RN-10-007: teto do nome, em caracteres. */
@@ -76,6 +123,24 @@ const ENTIDADES: Record<Nivel, string> = {
   motorizacao: 'oficina.motorizacao',
 };
 
+/**
+ * Teto da lista da tela do dono, em LINHAS da consulta: uma por modelo, e uma por marca sem
+ * modelo à vista. Acima dele a resposta vem cortada, e diz que foi.
+ */
+export const LIMITE_DA_LISTA_DE_MODELOS = 500;
+
+export interface ListaDeMarcas {
+  readonly marcas: readonly MarcaDaLista[];
+  readonly cortada: boolean;
+}
+
+/** Como o nível aparece no endereço das rotas da tela do dono. */
+const NIVEL_DA_ROTA: Readonly<Record<string, Nivel>> = {
+  marcas: 'marca',
+  modelos: 'modelo',
+  motorizacoes: 'motorizacao',
+};
+
 /** RN-10-014: marca e modelo são obrigatórios; motorização não. */
 const OBRIGATORIO = {
   marca: 'MMO_MARCA_OBRIGATORIA',
@@ -105,6 +170,22 @@ export function validarNomeDoCatalogo(nivel: Nivel, texto: string | null): NomeV
     if (nivel === 'motorizacao') return null;
     throw new ErroDeNegocio(OBRIGATORIO[nivel], 'RN-10-014', { campo: nivel });
   }
+  return validarNomePreenchido(nivel, texto, nivel);
+}
+
+/**
+ * O nome novo de quem renomeia: as mesmas regras do nome que nasce com o veículo (RN-10-007), com
+ * duas diferenças — o campo da recusa é `nome`, que é o do corpo do pedido, e nome ausente é
+ * recusado nos três níveis: renomear motorização para "nada" não a tira de lugar nenhum.
+ */
+export function validarNovoNome(nivel: Nivel, texto: string | null): NomeValidado {
+  if (texto === null) {
+    throw new ErroDeNegocio('MMO_NOME_OBRIGATORIO', 'RN-10-007', { campo: 'nome' });
+  }
+  return validarNomePreenchido(nivel, texto, 'nome');
+}
+
+function validarNomePreenchido(nivel: Nivel, texto: string, campo: string): NomeValidado {
   const normalizado = NORMALIZAR[nivel](texto);
   const maximo = LIMITES_DE_NOME[nivel];
   if (
@@ -115,7 +196,7 @@ export function validarNomeDoCatalogo(nivel: Nivel, texto: string | null): NomeV
     throw new BadRequestException();
   }
   if (normalizado === '') {
-    throw new ErroDeNegocio('MMO_NOME_SO_SEPARADOR', 'RN-10-007', { campo: nivel });
+    throw new ErroDeNegocio('MMO_NOME_SO_SEPARADOR', 'RN-10-007', { campo });
   }
   return { nome: texto, normalizado };
 }
@@ -174,12 +255,189 @@ function formaDoPai(nivel: 'marca' | 'modelo', valor: string): string | null {
   return forma === '' || longaDemais(nivel, forma) ? null : forma;
 }
 
+/**
+ * Linha que não existe, linha de outra oficina, identificador fora do formato e nível que não
+ * existe: a mesma resposta, para a recusa não dizer qual dos quatro foi (RN-10-011).
+ */
+const naoEncontrado = (): ErroDeNegocio =>
+  new ErroDeNegocio('MMO_NAO_ENCONTRADO', 'RN-10-001', { status: HttpStatus.NOT_FOUND });
+
+function nivelDaRota(valor: unknown): Nivel {
+  if (typeof valor !== 'string' || !Object.hasOwn(NIVEL_DA_ROTA, valor)) throw naoEncontrado();
+  return NIVEL_DA_ROTA[valor]!;
+}
+
+function exigirId(id: unknown): asserts id is string {
+  if (typeof id !== 'string' || !UUID.test(id)) throw naoEncontrado();
+}
+
+/** A recusa do índice único DESTE nível, e só ela. Qualquer outro erro sobe como está. */
+function ehNomeRepetido(erro: unknown, nivel: Nivel): boolean {
+  if (typeof erro !== 'object' || erro === null) return false;
+  const { code, constraint } = erro as { code?: unknown; constraint?: unknown };
+  return code === '23505' && constraint === INDICES_DE_NOME[nivel];
+}
+
+/** As linhas da consulta, já na ordem, agrupadas por marca. */
+function agrupar(
+  linhas: readonly { marca: LinhaDoCatalogo; modelo: ModeloDaLista | null }[],
+): MarcaDaLista[] {
+  const marcas: { id: string; nome: string; arquivado: boolean; modelos: ModeloDaLista[] }[] = [];
+  for (const { marca, modelo } of linhas) {
+    let atual = marcas.at(-1);
+    if (atual?.id !== marca.id) {
+      atual = { ...marca, modelos: [] };
+      marcas.push(atual);
+    }
+    if (modelo !== null) atual.modelos.push(modelo);
+  }
+  return marcas;
+}
+
 @Injectable()
 export class MarcasEModelosService {
   constructor(
     @Inject(UnidadeDeTrabalho) private readonly unidade: UnidadeDeTrabalho,
     @Inject(MarcasEModelosRepositorio) private readonly repositorio: MarcasEModelosRepositorio,
   ) {}
+
+  /**
+   * As marcas da oficina com os modelos de cada uma e a quantidade de veículos de cada modelo.
+   * `pedeArquivados` é só o pedido: quem decide é o papel, lido no banco nesta transação.
+   */
+  listar(contexto: ContextoDeEmpresa, pedeArquivados: boolean): Promise<ListaDeMarcas> {
+    return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
+      const incluirArquivados =
+        pedeArquivados === true && (await autorEhDono(conexao, transacao.autorId));
+      const linhas = await this.repositorio.listar(conexao, transacao.empresaId, {
+        incluirArquivados,
+        limite: LIMITE_DA_LISTA_DE_MODELOS + 1,
+      });
+      return {
+        marcas: agrupar(linhas.slice(0, LIMITE_DA_LISTA_DE_MODELOS)),
+        cortada: linhas.length > LIMITE_DA_LISTA_DE_MODELOS,
+      };
+    });
+  }
+
+  /**
+   * Um modelo pelo identificador, com a marca e as motorizações. O dono abre modelo arquivado e
+   * modelo de marca arquivada; quem não é dono recebe o mesmo "não encontrado" do modelo que não
+   * existe. Motorização arquivada só vem para o dono que pede.
+   *
+   * As motorizações vêm com o teto de `LIMITE_DA_LISTA_DE_MODELOS`, e a resposta não tem como
+   * dizer que cortou: `ModeloAberto` não leva `cortada`.
+   */
+  abrirModelo(
+    contexto: ContextoDeEmpresa,
+    id: string,
+    pedeArquivados: boolean,
+  ): Promise<ModeloAberto> {
+    exigirId(id);
+    return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
+      const dono = await autorEhDono(conexao, transacao.autorId);
+      const modelo = await this.repositorio.abrirModelo(conexao, transacao.empresaId, id, {
+        acharArquivado: dono,
+        incluirMotorizacoesArquivadas: dono && pedeArquivados === true,
+        limite: LIMITE_DA_LISTA_DE_MODELOS,
+      });
+      if (modelo === null) throw naoEncontrado();
+      return modelo;
+    });
+  }
+
+  /**
+   * RN-10-017 [INVIOLÁVEL] e RN-10-018. A rota que chama exige dono. `nivel` é o trecho do
+   * endereço (`marcas`, `modelos`, `motorizacoes`).
+   *
+   * Trava a linha, grava o nome — e a forma, quando ela muda —, audita QUE o nome mudou — nunca
+   * o nome, nem o antigo nem o novo (RN-10-035) — e devolve a linha. Nome igual ao gravado não
+   * grava nem audita. Só a grafia mudando (a mesma forma) é a mesma linha no índice, e passa.
+   */
+  async renomear(
+    contexto: ContextoDeEmpresa,
+    nivel: string,
+    id: string,
+    nome: string | null | undefined,
+  ): Promise<LinhaDoCatalogo> {
+    const doNivel = nivelDaRota(nivel);
+    exigirId(id);
+    const novo = validarNovoNome(doNivel, limpar(nome) ?? null);
+    try {
+      return await this.unidade.emTransacao(contexto, async (conexao, transacao) => {
+        const { empresaId } = transacao;
+        const gravada = await this.repositorio.travar(conexao, empresaId, doNivel, id);
+        if (gravada === null) throw naoEncontrado();
+        const mudaForma = gravada.nomeNormalizado !== novo.normalizado;
+        if (gravada.nome !== novo.nome || mudaForma) {
+          await this.repositorio.renomear(
+            conexao,
+            empresaId,
+            doNivel,
+            id,
+            novo.nome,
+            // Nulo: a forma é a mesma, e a coluna não entra na gravação (ver o repositório).
+            mudaForma ? novo.normalizado : null,
+          );
+          await transacao.auditar({
+            entidade: ENTIDADES[doNivel],
+            entidadeId: id,
+            acao: 'EDITAR',
+            requisito: 'RN-10-017',
+            depois: { campos: ['nome'] },
+          });
+        }
+        return { id: gravada.id, nome: novo.nome, arquivado: gravada.arquivado };
+      });
+    } catch (erro) {
+      if (!ehNomeRepetido(erro, doNivel)) throw erro;
+      // A transação que falhou já foi desfeita pela unidade de trabalho. A recusa diz o nível, e
+      // não diz qual linha ocupa o nome.
+      throw new ErroDeNegocio('MMO_NOME_REPETIDO', 'RN-10-018', {
+        status: HttpStatus.CONFLICT,
+        campo: 'nome',
+        detalhes: { nivel: doNivel },
+      });
+    }
+  }
+
+  /** RN-10-017 e RN-10-019 [INVIOLÁVEL]. A rota que chama exige dono. */
+  arquivar(contexto: ContextoDeEmpresa, nivel: string, id: string): Promise<LinhaDoCatalogo> {
+    return this.mudarArquivado(contexto, nivel, id, true);
+  }
+
+  /** RN-10-017 e RN-10-019 [INVIOLÁVEL]. A rota que chama exige dono. */
+  desarquivar(contexto: ContextoDeEmpresa, nivel: string, id: string): Promise<LinhaDoCatalogo> {
+    return this.mudarArquivado(contexto, nivel, id, false);
+  }
+
+  /** Repetir o pedido não grava nem audita de novo. Filho e veículo não são tocados. */
+  private mudarArquivado(
+    contexto: ContextoDeEmpresa,
+    nivel: string,
+    id: string,
+    arquivado: boolean,
+  ): Promise<LinhaDoCatalogo> {
+    const doNivel = nivelDaRota(nivel);
+    exigirId(id);
+    return this.unidade.emTransacao(contexto, async (conexao, transacao) => {
+      const { empresaId } = transacao;
+      const gravada = await this.repositorio.travar(conexao, empresaId, doNivel, id);
+      if (gravada === null) throw naoEncontrado();
+      if (gravada.arquivado !== arquivado) {
+        await this.repositorio.marcarArquivado(conexao, empresaId, doNivel, id, arquivado);
+        await transacao.auditar({
+          entidade: ENTIDADES[doNivel],
+          entidadeId: id,
+          acao: arquivado ? 'ARQUIVAR' : 'DESARQUIVAR',
+          requisito: 'RN-10-019',
+          antes: { arquivado: gravada.arquivado },
+          depois: { arquivado },
+        });
+      }
+      return { id: gravada.id, nome: gravada.nome, arquivado };
+    });
+  }
 
   /**
    * Dentro da transação de quem chama (o veículo). Acha ou cria, nível a nível, de cima para
