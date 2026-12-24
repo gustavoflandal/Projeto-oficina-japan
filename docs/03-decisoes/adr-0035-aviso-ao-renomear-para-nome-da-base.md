@@ -45,7 +45,21 @@ O dono decide **vendo**, em vez de descobrir quando alguém estranhar duas marca
 - Renomear ganha um campo na resposta e um texto na tela. **O aviso não impede nada** — é informação, não
   barreira.
 - **A duplicata continua possível.** O aviso a torna uma escolha em vez de uma surpresa; não a elimina.
-- Os outros três casos da tabela **continuam valendo como estão**, inclusive o nome arquivado voltando pela
-  base ao ser renomeado. Nenhum deles foi alterado por esta decisão.
+- Dois dos outros casos da tabela continuam valendo como estão.
+
+> **Correção de 24/12/2026, antes de qualquer código.** Esta seção dizia que **os três** outros casos
+> continuavam valendo, "inclusive o nome arquivado voltando pela base ao ser renomeado". **Isso estava
+> errado, e a revisão da Task 6 mostrou por quê:** esse caso desfaz o propósito da **RN-10-012** e do
+> cenário "marca arquivada não volta pela base". Eu o abençoei sem perceber que era contradição com regra
+> aprovada — e não percebi porque ele só existe por causa de outra premissa, "renomear linha arquivada é
+> permitido", que **não estava na tabela que levei ao dono**. Separadas, a segunda parecia detalhe.
+>
+> **O dono decidiu em 24/12/2026: renomear linha arquivada passa a ser recusado.** Fecha a porta na
+> origem e honra a RN-10-012 **sem exceção**. Para corrigir o nome de uma linha arquivada, o dono
+> desarquiva, renomeia e arquiva de novo — três passos numa ação rara.
+>
+> Recusadas: escrever a exceção na RN-10-012, que deixaria a regra com uma fresta; e marcar a linha
+> renomeada como "não sugerir da base", que resolveria sem tirar o renomear e acrescentaria estado novo
+> que **toda** consulta passaria a ter de respeitar.
 - Tasks 7 e 8 nascem sabendo: o texto do aviso é string de interface, sujeita à `RG-008`, e nunca só cor
   (`RG-011`).
