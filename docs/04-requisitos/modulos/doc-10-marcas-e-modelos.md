@@ -18,8 +18,13 @@ com nome). Onde cita "proibição 15", é a do `CLAUDE.md` (tela ou campo que a 
 não usaria toda semana). As duas listas não têm a mesma numeração.
 
 Este documento traz dezessete `[PREMISSA]`, numeradas de P1 a P17 e reunidas no §8. São escolhas
-feitas para a especificação andar; **nenhuma foi afirmada pelo dono do projeto**, e nenhuma vale como
-decisão antes disso.
+feitas para a especificação andar, e **foram aprovadas pelo dono do projeto em 23/12/2026**, junto com
+o documento — ver o cabeçalho, que nomeia as três postas na frente dele antes da aprovação.
+
+> **Corrigido em 23/12/2026.** Este parágrafo dizia que nenhuma premissa fora afirmada, e continuou
+> dizendo isso depois de o cabeçalho ser atualizado para "Aprovado". A contradição foi criada ao
+> atualizar só o cabeçalho; o implementador da Task 2 a apontou. Quem aprova um documento aprova o que
+> está escrito nele.
 
 ## 1. Objetivo
 
@@ -71,7 +76,9 @@ A solução são **dois conjuntos de tabelas, que nunca se misturam**:
 1. **A base é de plataforma.** `plataforma.marca_base` e `plataforma.modelo_base` não têm coluna de
    oficina, **não guardam dado de oficina nenhum** e por isso não têm RLS — nem política permissiva
    (`USING (true)` também é proibido): simplesmente não há política, e o contrato de tabelas as
-   declara sem RLS, com o motivo. A aplicação recebe **só `select`**. Quem escreve nelas é migração
+   declara sem RLS, com o motivo. **A aplicação não recebe privilégio nenhum sobre elas, nem `select`**:
+   ela só executa a função de leitura (ADR-0032; corrigido em 23/12/2026, na Task 2 — a RN-10-002 já
+   dizia o certo e este item ficou para trás). Quem escreve nelas é migração
    nossa, e mais ninguém.
 2. **O que a oficina usa é da oficina.** `oficina.marca`, `oficina.modelo` e `oficina.motorizacao`
    têm `empresa_id` não nulo e a política estrita de sempre, por `plataforma.aplicar_rls`.
