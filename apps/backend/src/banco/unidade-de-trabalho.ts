@@ -62,6 +62,31 @@ export class ContextoInvalido extends Error {
   }
 }
 
+/**
+ * O `commit` foi aceito pelo servidor, mas a transação não foi confirmada: nada do que o trabalho
+ * fez ficou gravado. Não é erro de consulta nem de conexão — por isso não leva SQLSTATE.
+ *
+ * Medido em 24/12/2026 com `pg` 8.23.0 e PostgreSQL 16.15: `commit` em transação abortada não
+ * rejeita; o servidor desfaz e devolve a etiqueta `ROLLBACK` em vez de `COMMIT`. A transação
+ * chega abortada ao `commit` quando uma consulta falha dentro do trabalho e o erro é engolido
+ * (`catch` que não relança). O registro e os casos estão em
+ * docs/05-arquitetura/seguranca-e-multiempresa.md, "O commit que não confirma".
+ */
+export class TransacaoNaoConfirmada extends Error {
+  constructor(
+    /** A etiqueta que o servidor devolveu no lugar de `COMMIT`. */
+    readonly etiqueta: string | null,
+  ) {
+    super(
+      `A transação não foi confirmada e nada foi gravado: o commit devolveu a etiqueta ` +
+        `${etiqueta === null ? 'ausente' : `"${etiqueta}"`} em vez de "COMMIT". ` +
+        `Causa conhecida: uma consulta falhou dentro da transação e o erro foi engolido ` +
+        `antes de chegar à unidade de trabalho.`,
+    );
+    this.name = 'TransacaoNaoConfirmada';
+  }
+}
+
 function exigirUuid(valor: unknown, nome: string): void {
   if (typeof valor !== 'string' || !UUID.test(valor)) {
     throw new ContextoInvalido(`${nome} não é um identificador válido`);
@@ -144,6 +169,11 @@ export class UnidadeDeTrabalho {
    * Executa o trabalho em uma transação com o contexto da empresa. Confirma se o trabalho
    * termina; desfaz tudo, inclusive a auditoria, se ele falha.
    *
+   * Devolve o resultado do trabalho só depois de o servidor responder `COMMIT`. Se o trabalho
+   * termina sem lançar mas a transação chegou abortada (erro de consulta engolido lá dentro), o
+   * servidor responde `ROLLBACK` sem rejeitar, e este método lança `TransacaoNaoConfirmada`.
+   * Para tolerar uma consulta que pode falhar, use `savepoint` e `rollback to savepoint`.
+   *
    * O cliente só vale dentro do trabalho: guardá-lo para usar depois é consultar sem contexto.
    */
   async emTransacao<T>(
@@ -167,7 +197,12 @@ export class UnidadeDeTrabalho {
         contexto.empresaId,
       ]);
       const resultado = await trabalho(cliente, new Transacao(cliente, contexto));
-      await cliente.query('commit');
+      const confirmacao = await cliente.query('commit');
+      // Só `COMMIT` é confirmação. Qualquer outra etiqueta, ou nenhuma, é tratada como não
+      // gravado: o erro cai no `catch` abaixo, que emite o `rollback` e o relança.
+      if (confirmacao.command !== 'COMMIT') {
+        throw new TransacaoNaoConfirmada(confirmacao.command ?? null);
+      }
       return resultado;
     } catch (erro) {
       try {

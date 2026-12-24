@@ -201,6 +201,64 @@ então aquele `ADD FOREIGN KEY` **falha para o dono comum** com
 migração sobre banco povoado. Quem for pagar aquele débito lê esta seção primeiro: a `0002` não pode
 mais ser editada, porque o migrador recusa migração aplicada cujo conteúdo mudou.
 
+## O commit que não confirma
+
+Medido em 24/12/2026, com o cliente `pg` 8.23.0 no Node 22 e PostgreSQL 16.15, pelo caminho que a
+aplicação usa: conexão do pool com `role=oficina_app` (sem superusuário, sem `BYPASSRLS`), tabela
+com RLS `ENABLE + FORCE`, `begin` e `set_config('app.empresa_id', ..., true)`. Cada linha abaixo é
+uma afirmação de `apps/backend/test/integracao/confirmacao-do-commit.spec.ts`, que fica na bateria.
+O que segue vale para essas versões e esse cenário; fora deles, meça.
+
+**O que o servidor faz quando a transação chega abortada ao `commit`:**
+
+| Cenário | `commit` rejeita? | Etiqueta devolvida (`result.command`) | Linhas gravadas |
+| --- | --- | --- | --- |
+| Transação sã | não | `COMMIT` | as do trabalho |
+| Uma consulta falhou (`22P02`) e o erro foi engolido | **não** | **`ROLLBACK`** | **0**, inclusive as incluídas antes do erro |
+| Consulta seguinte ao erro, ainda na transação | — | recusada com `25P02` | — |
+
+Um `commit` que não rejeita não quer dizer que gravou. Entre a consulta que falha e o `commit`, o
+único sinal que o servidor dá a quem engoliu o erro é a etiqueta.
+
+**O que a unidade de trabalho faz com isso.** `emTransacao` confere a etiqueta e só devolve o
+resultado do trabalho quando ela é `COMMIT`. Qualquer outra, ou nenhuma, vira
+`TransacaoNaoConfirmada`, que não é `DatabaseError` e não leva SQLSTATE: no registro de execução
+aparece como 5xx com a mensagem "A transação não foi confirmada e nada foi gravado". É conferência
+sobre a resposta do próprio `commit`, sem consulta a mais.
+
+| Situação dentro do trabalho | Antes da conferência | Com a conferência |
+| --- | --- | --- |
+| Tudo certo | devolve o valor do trabalho | igual (mesmo objeto; `undefined`, `null`, `0`, `''` e `false` também) |
+| Erro que **sobe** | `rollback` e relança o erro original | igual |
+| Erro **engolido**, trabalho retorna | **devolvia o valor do trabalho, sem gravar** | lança `TransacaoNaoConfirmada` |
+| Erro engolido, depois outro que sobe | relança o que subiu | igual |
+| Erro engolido com `savepoint` + `rollback to savepoint` | confirma e grava | igual |
+| Trabalho que **só lê** e engole erro | devolvia o que leu | lança `TransacaoNaoConfirmada` |
+
+Depois de `TransacaoNaoConfirmada` a conexão volta ao pool e serve a transação seguinte, de outra
+oficina, sem herdar contexto (medido com pool de uma conexão).
+
+Consequências práticas:
+
+1. `catch` em volta de consulta, dentro do trabalho, só é seguro com `savepoint` antes e
+   `rollback to savepoint` depois. Sem isso a transação inteira está perdida, e agora a unidade
+   diz isso em vez de responder sucesso.
+2. `TransacaoNaoConfirmada` no registro é **defeito de código**, não falha de infraestrutura: há um
+   erro engolido em algum serviço. Tentar de novo não resolve.
+3. A última linha da tabela é mudança de comportamento em leitura: trabalho que lia, engolia um erro
+   e devolvia o que tinha lido passa a falhar. Nenhum serviço fazia isso em 24/12/2026 (a bateria
+   inteira passa com a conferência).
+
+**O que a conferência não vê, medido:** trabalho que emite `rollback` (ou `commit`) por conta
+própria. O `commit` da unidade roda então fora de transação, o servidor avisa (`WARNING`, 25P01) e
+devolve a etiqueta `COMMIT`; `emTransacao` devolve o valor do trabalho e nada do que veio antes do
+`rollback` fica. A etiqueta não distingue esse caso. Nenhum serviço encerra a transação por dentro,
+e o comentário de `emTransacao` não autoriza; o teste que afirma este limite está no mesmo arquivo.
+
+**Fora da unidade de trabalho:** o migrador (`apps/backend/src/banco/migrar.ts`, `aplicar`) emite o
+próprio `commit` e **não** confere a etiqueta. Ali o SQL da migração vai em uma consulta só e erro
+de instrução rejeita a consulta, então o caminho do erro engolido não é o mesmo; não foi medido.
+
 ## Dado pessoal
 
 Os titulares são residentes no Japão: nome, contato, veículo. Hospedagem em Tóquio (ADR-0013) e
