@@ -256,8 +256,12 @@ no mesmo modelo. O passo mora no mesmo arquivo, ao lado das outras formas, e com
 
 > **Corrigido em 23/12/2026, na Task 1 da CAD-2A.** Este parágrafo dizia **antes** de `normalizarTexto`,
 > e mandava trocar `,` e a de largura total `，`. Medido na implementação: o `NFKC` que `normalizarTexto`
-> aplica **dobra em `,` as formas de compatibilidade** `︐` (U+FE10) e `﹐` (U+FE50), que teclado japonês
-> produz. Trocando **antes**, essas formas escapam da troca e viram `,` depois — `1︐5` ficaria `1,5` em
+> aplica **dobra em `,` as formas de compatibilidade** `︐` (U+FE10, *presentation form for vertical
+> comma*) e `﹐` (U+FE50, *small comma*). **Correção de 23/12/2026:** esta nota dizia antes que teclado
+> japonês produz essas formas, e a revisão marcou a afirmação como não verificável. Conferido: são
+> **formas de compatibilidade**, uma de escrita vertical e outra de largura pequena — aparecem em texto
+> colado de documento convertido, **não** como saída de teclado. O conserto continua certo pelo motivo
+> que resta: venham de onde vierem, o `NFKC` as dobra em `,`, e trocar antes dele as deixava escapar. Trocando **antes**, essas formas escapam da troca e viram `,` depois — `1︐5` ficaria `1,5` em
 > vez de `1.5`, que é o duplicado que a regra existe para evitar. Trocando **depois**, o `NFKC` as dobra
 > primeiro e a troca as pega. A ordem nova cobre tudo o que a antiga cobria **e mais**, e o padrão passa
 > a precisar só da vírgula ASCII, porque `，` já virou `,` no caminho. A intenção da regra não mudou;
