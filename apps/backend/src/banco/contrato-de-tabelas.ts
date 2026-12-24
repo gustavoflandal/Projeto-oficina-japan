@@ -33,14 +33,25 @@ export interface ContratoDeTabela {
 }
 
 /**
- * USOS_GLOBAIS: tudo o que pode ser lido sem contexto de oficina. Há um só.
+ * USOS_GLOBAIS: tudo o que pode ser lido sem contexto de oficina. São três, de duas espécies.
  *
- * O login precisa achar o usuário pelo email antes de saber de que oficina ele é. A aplicação
- * não lê a tabela: executa a função, que busca por igualdade e devolve só os dois
- * identificadores. O resumo da senha e o idioma são lidos depois, com o contexto da oficina,
- * debaixo da RLS (LeituraDeAutenticacao).
+ * 1. A leitura de autenticação. O login precisa achar o usuário pelo email antes de saber de que
+ *    oficina ele é. A aplicação não lê a tabela: executa a função, que busca por igualdade e
+ *    devolve só os dois identificadores. O resumo da senha e o idioma são lidos depois, com o
+ *    contexto da oficina, debaixo da RLS (LeituraDeAutenticacao).
  *
- * Acrescentar um item aqui é decisão de arquitetura, não detalhe de implementação.
+ * 2. A base de marcas e modelos (ADR-0032, RN-10-002 [INVIOLÁVEL]). É tabela de REFERÊNCIA: não
+ *    tem coluna de oficina, não guarda dado de oficina nenhum e por isso não tem política — nem
+ *    `USING (true)`. É lida sem contexto porque não há o que isolar, e não por exceção à RG-001.
+ *    A forma é a mesma do item 1: a aplicação tem ZERO privilégio sobre as tabelas e só executa a
+ *    função de sugestão, que só lê, devolve só o nome e a forma normalizada e corta no próprio
+ *    teto. Só migração escreve na base.
+ *
+ * O acréscimo de cada oficina NÃO está aqui: mora em oficina.marca, oficina.modelo e
+ * oficina.motorizacao, debaixo da política estrita, como todo dado de oficina.
+ *
+ * Acrescentar um item aqui é decisão de arquitetura, não detalhe de implementação. Os itens 2
+ * entraram pelo ADR-0032, afirmado pelo dono do projeto em 23/12/2026.
  */
 export const USOS_GLOBAIS = [
   {
@@ -51,6 +62,26 @@ export const USOS_GLOBAIS = [
     motivo:
       'O login acha o usuário pelo email antes de existir contexto de oficina. A aplicação não ' +
       'lê a tabela; só executa a função, que devolve os dois identificadores de um email exato.',
+  },
+  {
+    uso: 'SUGESTAO_DE_MARCA_DA_BASE',
+    tabela: 'plataforma.marca_base',
+    funcao: 'plataforma.sugerir_marca_base(text, text[], integer)',
+    devolve: ['nome', 'nome_normalizado'],
+    motivo:
+      'Tabela de referência entregue por nós (ADR-0032): não tem coluna de oficina nem dado de ' +
+      'oficina, e por isso não tem política. A aplicação não lê a tabela; só executa a função, ' +
+      'que só lê e devolve o nome e a forma normalizada. Só migração escreve nela.',
+  },
+  {
+    uso: 'SUGESTAO_DE_MODELO_DA_BASE',
+    tabela: 'plataforma.modelo_base',
+    funcao: 'plataforma.sugerir_modelo_base(text, text, text[], integer)',
+    devolve: ['nome', 'nome_normalizado'],
+    motivo:
+      'Tabela de referência entregue por nós (ADR-0032): não tem coluna de oficina nem dado de ' +
+      'oficina, e por isso não tem política. A aplicação não lê a tabela; só executa a função, ' +
+      'que só lê e devolve o nome e a forma normalizada. Só migração escreve nela.',
   },
 ] as const;
 
@@ -98,6 +129,16 @@ export const CONTRATO_DE_TABELAS: readonly ContratoDeTabela[] = [
   },
   {
     tabela: 'oficina.veiculo',
+    isolamento: 'empresa_id',
+    oficina_app: CADASTRO,
+    oficina_worker: [],
+  },
+  // O catálogo da oficina (DOC-10 §3.3, RN-10-001 [INVIOLÁVEL]). Também sem DELETE: apagar marca,
+  // modelo ou motorização não existe, para nenhum papel (RN-10-019 [INVIOLÁVEL]).
+  { tabela: 'oficina.marca', isolamento: 'empresa_id', oficina_app: CADASTRO, oficina_worker: [] },
+  { tabela: 'oficina.modelo', isolamento: 'empresa_id', oficina_app: CADASTRO, oficina_worker: [] },
+  {
+    tabela: 'oficina.motorizacao',
     isolamento: 'empresa_id',
     oficina_app: CADASTRO,
     oficina_worker: [],

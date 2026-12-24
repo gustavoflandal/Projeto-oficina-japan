@@ -71,6 +71,9 @@ describe('Varredura do banco migrado', () => {
    */
   const DE_DADO_DE_OFICINA: readonly (readonly [tabela: string, coluna: string])[] = [
     ['oficina.cliente', 'empresa_id'],
+    ['oficina.marca', 'empresa_id'],
+    ['oficina.modelo', 'empresa_id'],
+    ['oficina.motorizacao', 'empresa_id'],
     ['oficina.veiculo', 'empresa_id'],
     ['plataforma.assinatura', 'empresa_id'],
     ['plataforma.auditoria', 'empresa_id'],
@@ -78,7 +81,7 @@ describe('Varredura do banco migrado', () => {
     ['plataforma.usuario', 'empresa_id'],
   ];
 
-  test('as seis tabelas de dado de oficina são as do contrato, com a coluna de isolamento de cada uma', () => {
+  test('as nove tabelas de dado de oficina são as do contrato, com a coluna de isolamento de cada uma', () => {
     const comRls = CONTRATO_DE_TABELAS.filter((t) => typeof t.isolamento === 'string');
     expect(comRls.map((t) => [t.tabela, t.isolamento]).sort()).toEqual(DE_DADO_DE_OFICINA);
   });
@@ -121,8 +124,18 @@ describe('Varredura do banco migrado', () => {
  * CAD-1, migração 0004. Cliente e veículo são as primeiras tabelas de dado de oficina além da
  * fundação. Apagar não existe nesta sessão, para nenhum papel (RN-02-007, RN-03-010
  * [INVIOLÁVEL]): a aplicação lê, inclui e altera — arquivar é alterar.
+ *
+ * CAD-2A, migração 0008. Marca, modelo e motorização entram uma a uma, debaixo das mesmas
+ * afirmações (RN-10-001, RN-10-019 [INVIOLÁVEL]). A terceira coluna é a de texto que a alteração
+ * sem efeito usa: toda tabela daqui tem uma.
  */
-describe.each(['oficina.cliente', 'oficina.veiculo'])('Migração 0004: %s', (tabela) => {
+describe.each([
+  ['0004', 'oficina.cliente', 'observacao'],
+  ['0004', 'oficina.veiculo', 'observacao'],
+  ['0008', 'oficina.marca', 'nome'],
+  ['0008', 'oficina.modelo', 'nome'],
+  ['0008', 'oficina.motorizacao', 'nome'],
+] as const)('Migração %s: %s', (_migracao, tabela, colunaDeTexto) => {
   const [esquema, nome] = tabela.split('.') as [string, string];
 
   test('o contrato declara isolamento por empresa_id e só leitura, inclusão e alteração', () => {
@@ -207,7 +220,7 @@ describe.each(['oficina.cliente', 'oficina.veiculo'])('Migração 0004: %s', (ta
           `select * from ${tabela}`,
           `select count(*) from ${tabela}`,
           `select 1 from ${tabela} where id = gen_random_uuid()`,
-          `update ${tabela} set observacao = observacao`,
+          `update ${tabela} set ${colunaDeTexto} = ${colunaDeTexto}`,
         ]) {
           await expect(conexao.query(consulta), consulta).rejects.toThrow(
             /invalid input syntax for type uuid: ""/,
@@ -628,8 +641,13 @@ describe('plataforma.aplicar_rls: a função que as próximas migrações usam',
   });
 });
 
-describe('USOS_GLOBAIS: o único caminho sancionado sem contexto de oficina', () => {
-  test('há exatamente um uso global declarado: a leitura de autenticação', () => {
+describe('USOS_GLOBAIS: os únicos caminhos sancionados sem contexto de oficina', () => {
+  /**
+   * Literal de propósito, como a lista das tabelas de dado de oficina: uso global novo obriga a
+   * mexer aqui, e acrescentar um é decisão de arquitetura. O primeiro é da fundação; os outros
+   * dois entraram pelo ADR-0032, afirmado pelo dono do projeto em 23/12/2026.
+   */
+  test('há exatamente três usos globais declarados: a leitura de autenticação e a base de marcas e modelos', () => {
     expect(USOS_GLOBAIS).toEqual([
       {
         uso: 'LEITURA_DE_AUTENTICACAO',
@@ -638,26 +656,85 @@ describe('USOS_GLOBAIS: o único caminho sancionado sem contexto de oficina', ()
         devolve: ['usuario_id', 'empresa_id'],
         motivo: expect.any(String),
       },
+      {
+        uso: 'SUGESTAO_DE_MARCA_DA_BASE',
+        tabela: 'plataforma.marca_base',
+        funcao: 'plataforma.sugerir_marca_base(text, text[], integer)',
+        devolve: ['nome', 'nome_normalizado'],
+        motivo: expect.any(String),
+      },
+      {
+        uso: 'SUGESTAO_DE_MODELO_DA_BASE',
+        tabela: 'plataforma.modelo_base',
+        funcao: 'plataforma.sugerir_modelo_base(text, text, text[], integer)',
+        devolve: ['nome', 'nome_normalizado'],
+        motivo: expect.any(String),
+      },
     ]);
   });
 
-  test('as tabelas sem RLS do banco são só a do uso global e o controle do migrador', async () => {
+  test('cada uso global tem o motivo escrito, e os da base dizem por que ela não tem política', () => {
+    for (const uso of USOS_GLOBAIS) expect(uso.motivo.trim().length, uso.uso).toBeGreaterThan(80);
+    for (const uso of USOS_GLOBAIS.filter((u) => u.uso !== 'LEITURA_DE_AUTENTICACAO')) {
+      expect(uso.motivo).toMatch(/ADR-0032/);
+      expect(uso.motivo).toMatch(/não tem coluna de oficina nem dado de\s+oficina/);
+      expect(uso.motivo).toMatch(/só executa a função/);
+      expect(uso.motivo).toMatch(/Só migração escreve/);
+    }
+  });
+
+  test('toda tabela de uso global está no contrato sem RLS, com o motivo dela e sem concessão a papel nenhum', () => {
+    for (const uso of USOS_GLOBAIS) {
+      expect(CONTRATO_DE_TABELAS.filter((t) => t.tabela === uso.tabela)).toEqual([
+        {
+          tabela: uso.tabela,
+          isolamento: { semRls: uso.motivo },
+          oficina_app: [],
+          oficina_worker: [],
+        },
+      ]);
+    }
+  });
+
+  const SEM_RLS = [
+    'plataforma.marca_base',
+    'plataforma.migracao',
+    'plataforma.modelo_base',
+    'plataforma.usuario_login',
+  ] as const;
+
+  test('as tabelas sem RLS do banco são só as dos usos globais e o controle do migrador', async () => {
     const semRls = await tabelasSemRlsForcado(dono, undefined, { incluirDeclaradas: true });
-    expect(semRls).toEqual(['plataforma.migracao', 'plataforma.usuario_login']);
+    expect(semRls).toEqual([...SEM_RLS]);
+    expect([...USOS_GLOBAIS.map((uso) => uso.tabela), 'plataforma.migracao'].sort()).toEqual([
+      ...SEM_RLS,
+    ]);
   });
 
   test('nenhum papel da aplicação tem concessão nas tabelas sem RLS', async () => {
     const { rows } = await dono.query(
       `select t as tabela, papel, p as privilegio
-         from unnest(array['plataforma.migracao', 'plataforma.usuario_login']) t,
+         from unnest($1::text[]) t,
               unnest(array['oficina_app', 'oficina_worker', 'public']) papel,
               unnest(array['select', 'insert', 'update', 'delete', 'truncate', 'references', 'trigger']) p
         where has_table_privilege(papel, t, p)`,
+      [[...SEM_RLS]],
     );
     expect(rows).toEqual([]);
-    await expect(app.query('select * from plataforma.usuario_login')).rejects.toThrow(
-      /permission denied for table usuario_login/,
+    // Nem por coluna, que has_table_privilege não vê: nenhuma coluna tem lista de acesso própria.
+    const { rows: porColuna } = await dono.query(
+      `select a.attrelid::regclass::text as tabela, a.attname::text as coluna
+         from pg_attribute a
+        where a.attrelid = any($1::regclass[]) and a.attacl is not null`,
+      [[...SEM_RLS]],
     );
+    expect(porColuna).toEqual([]);
+    for (const tabela of SEM_RLS) {
+      const nome = tabela.split('.')[1]!;
+      await expect(app.query(`select * from ${tabela}`), tabela).rejects.toThrow(
+        new RegExp(`permission denied for table ${nome}`),
+      );
+    }
   });
 
   test('as funções que rodam com o privilégio do dono são só as declaradas', async () => {
@@ -666,7 +743,20 @@ describe('USOS_GLOBAIS: o único caminho sancionado sem contexto de oficina', ()
       { funcao: 'plataforma.localizar_login(text)', executam: ['oficina_app'] },
       // Gatilho que mantém o índice de login: ninguém executa diretamente.
       { funcao: 'plataforma.manter_usuario_login()', executam: [] },
+      // A base de marcas e modelos (ADR-0032): só a API executa as duas sugestões.
+      { funcao: 'plataforma.sugerir_marca_base(text, text[], integer)', executam: ['oficina_app'] },
+      {
+        funcao: 'plataforma.sugerir_modelo_base(text, text, text[], integer)',
+        executam: ['oficina_app'],
+      },
     ]);
+  });
+
+  test('toda função de uso global é uma das que rodam com o privilégio do dono, e não há outra que a aplicação execute', async () => {
+    const executadas = (await funcoesComPrivilegioDoDono(dono))
+      .filter((f) => f.executam.length > 0)
+      .map((f) => f.funcao);
+    expect(executadas).toEqual(USOS_GLOBAIS.map((uso) => uso.funcao));
   });
 
   test('a função de login devolve só o identificador do usuário e o da oficina', async () => {

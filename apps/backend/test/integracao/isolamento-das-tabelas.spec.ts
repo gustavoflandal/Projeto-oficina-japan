@@ -23,6 +23,7 @@ import {
 } from '../../src/banco/unidade-de-trabalho';
 import { ehRequisito } from '../../src/comum/erro';
 import {
+  normalizarMotorizacao,
   normalizarPlaca,
   normalizarTelefone,
   normalizarTexto,
@@ -39,6 +40,21 @@ const OUTRO_CLIENTE_DA_A = '0a000000-0000-4000-8000-0000000000c2';
 const CLIENTE_DA_B = '0b000000-0000-4000-8000-0000000000c1';
 const VEICULO_DA_A = '0a000000-0000-4000-8000-0000000000d1';
 const VEICULO_DA_B = '0b000000-0000-4000-8000-0000000000d1';
+const MARCA_DA_A = '0a000000-0000-4000-8000-0000000000e1';
+const MARCA_DA_B = '0b000000-0000-4000-8000-0000000000e1';
+const MODELO_DA_A = '0a000000-0000-4000-8000-0000000000f1';
+const MODELO_DA_B = '0b000000-0000-4000-8000-0000000000f1';
+const MOTORIZACAO_DA_A = '0a000000-0000-4000-8000-000000000101';
+const MOTORIZACAO_DA_B = '0b000000-0000-4000-8000-000000000101';
+/** A marca e o modelo semeados de cada oficina, para modelo e motorização terem a quem se ligar. */
+const MARCA_DE: Readonly<Record<string, string>> = {
+  [OFICINA_A]: MARCA_DA_A,
+  [OFICINA_B]: MARCA_DA_B,
+};
+const MODELO_DE: Readonly<Record<string, string>> = {
+  [OFICINA_A]: MODELO_DA_A,
+  [OFICINA_B]: MODELO_DA_B,
+};
 /** O cliente semeado de cada oficina, para o veículo ter a quem se ligar. */
 const CLIENTE_DE: Readonly<Record<string, string>> = {
   [OFICINA_A]: CLIENTE_DA_A,
@@ -84,6 +100,33 @@ function veiculo(
   return [
     INSERIR_VEICULO,
     [id, empresaId, clienteId, placa, normalizarPlaca(placa), 'Toyota Corolla', 'TOYOTACOROLLA'],
+  ];
+}
+
+/** O catálogo da oficina (migração 0008). A forma normalizada é a da função de produção. */
+function marca(id: string, empresaId: string, nome: string): [string, unknown[]] {
+  return [
+    `insert into oficina.marca (id, empresa_id, nome, nome_normalizado) values ($1, $2, $3, $4)`,
+    [id, empresaId, nome, normalizarTexto(nome)],
+  ];
+}
+function modelo(id: string, empresaId: string, marcaId: string, nome: string): [string, unknown[]] {
+  return [
+    `insert into oficina.modelo (id, empresa_id, marca_id, nome, nome_normalizado)
+     values ($1, $2, $3, $4, $5)`,
+    [id, empresaId, marcaId, nome, normalizarTexto(nome)],
+  ];
+}
+function motorizacao(
+  id: string,
+  empresaId: string,
+  modeloId: string,
+  nome: string,
+): [string, unknown[]] {
+  return [
+    `insert into oficina.motorizacao (id, empresa_id, modelo_id, nome, nome_normalizado)
+     values ($1, $2, $3, $4, $5)`,
+    [id, empresaId, modeloId, nome, normalizarMotorizacao(nome)],
   ];
 }
 
@@ -140,6 +183,13 @@ const INSERCAO: Record<string, (empresaId: string) => [string, unknown[]] | 'SEM
   // política, e não a chave estrangeira.
   'oficina.veiculo': (empresaId) =>
     veiculo(randomUUID(), empresaId, CLIENTE_DE[empresaId] ?? randomUUID(), `仮 ${randomUUID()}`),
+  'oficina.marca': (empresaId) => marca(randomUUID(), empresaId, `Marca ${randomUUID()}`),
+  // Ligados à marca e ao modelo semeados da própria oficina, pelo mesmo motivo do veículo: quando
+  // a gravação é recusada, quem recusa é a política, e não a chave estrangeira.
+  'oficina.modelo': (empresaId) =>
+    modelo(randomUUID(), empresaId, MARCA_DE[empresaId] ?? randomUUID(), `Modelo ${randomUUID()}`),
+  'oficina.motorizacao': (empresaId) =>
+    motorizacao(randomUUID(), empresaId, MODELO_DE[empresaId] ?? randomUUID(), randomUUID()),
 };
 
 let banco: BancoMigrado;
@@ -223,6 +273,12 @@ beforeAll(async () => {
     cliente(CLIENTE_DA_B, OFICINA_B, '山田太郎', '(03) 1234ー5678'),
     veiculo(VEICULO_DA_A, OFICINA_A, CLIENTE_DA_A, '品川 300 あ 12-34'),
     veiculo(VEICULO_DA_B, OFICINA_B, CLIENTE_DA_B, '袖ヶ浦 300 さ 56-78'),
+    marca(MARCA_DA_A, OFICINA_A, 'Toyota'),
+    marca(MARCA_DA_B, OFICINA_B, 'Honda'),
+    modelo(MODELO_DA_A, OFICINA_A, MARCA_DA_A, 'Corolla'),
+    modelo(MODELO_DA_B, OFICINA_B, MARCA_DA_B, 'N-BOX'),
+    motorizacao(MOTORIZACAO_DA_A, OFICINA_A, MODELO_DA_A, '1.8 híbrido'),
+    motorizacao(MOTORIZACAO_DA_B, OFICINA_B, MODELO_DA_B, '660 turbo'),
   ]) {
     await admin.query(sql, valores);
   }
@@ -948,6 +1004,31 @@ describe('Veículo só se liga a cliente da mesma oficina: chave estrangeira com
 });
 
 /**
+ * O que a forma normalizada da placa NUNCA contém, um a um: todo espaço, todo traço de pontuação
+ * (categoria Pd), o sinal de menos, ・ e ー com as formas de meia largura, o ヶ pequeno (dobrado
+ * em ケ) e a letra latina minúscula. A restrição veiculo_placa_normalizada_na_forma recusa cada
+ * um deles: é o piso que impede a placa crua de ser gravada na coluna do índice único.
+ *
+ * No módulo, e não dentro do bloco da placa: as restrições do catálogo de marcas e modelos
+ * (migração 0008) partem desta mesma lista.
+ */
+const NUNCA_NA_FORMA: number[] = [
+  // Espaço, como o \s do JavaScript.
+  ...[0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f],
+  ...Array.from({ length: 11 }, (_, n) => 0x2000 + n),
+  ...[0x3000, 0xfeff],
+  // Traço de pontuação (Pd).
+  ...[0x2d, 0x58a, 0x5be, 0x1400, 0x1806, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015],
+  ...[0x2e17, 0x2e1a, 0x2e3a, 0x2e3b, 0x2e40, 0x2e5d, 0x301c, 0x3030, 0x30a0],
+  ...[0xfe31, 0xfe32, 0xfe58, 0xfe63, 0xff0d, 0x10d6e, 0x10ead],
+  // Menos matemático, ・, ー, as formas de meia largura dos dois, e o ヶ pequeno.
+  ...[0x2212, 0x30fb, 0x30fc, 0xff65, 0xff70, 0x30f6],
+  // Letra latina minúscula.
+  ...Array.from({ length: 26 }, (_, n) => 0x61 + n),
+];
+const nomeDe = (ponto: number) => `U+${ponto.toString(16).toUpperCase().padStart(4, '0')}`;
+
+/**
  * Foco de revisão 5 — placa repetida por concorrência (RN-03-003 [INVIOLÁVEL]).
  *
  * Dois cadastros simultâneos da mesma placa passam juntos pela conferência em aplicação: nenhum
@@ -1143,28 +1224,6 @@ describe('Placa única por oficina, pela forma normalizada', () => {
   });
 
   /**
-   * O que a forma normalizada da placa NUNCA contém, um a um: todo espaço, todo traço de pontuação
-   * (categoria Pd), o sinal de menos, ・ e ー com as formas de meia largura, o ヶ pequeno (dobrado
-   * em ケ) e a letra latina minúscula. A restrição veiculo_placa_normalizada_na_forma recusa cada
-   * um deles: é o piso que impede a placa crua de ser gravada na coluna do índice único.
-   */
-  const NUNCA_NA_FORMA: number[] = [
-    // Espaço, como o \s do JavaScript.
-    ...[0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f],
-    ...Array.from({ length: 11 }, (_, n) => 0x2000 + n),
-    ...[0x3000, 0xfeff],
-    // Traço de pontuação (Pd).
-    ...[0x2d, 0x58a, 0x5be, 0x1400, 0x1806, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014, 0x2015],
-    ...[0x2e17, 0x2e1a, 0x2e3a, 0x2e3b, 0x2e40, 0x2e5d, 0x301c, 0x3030, 0x30a0],
-    ...[0xfe31, 0xfe32, 0xfe58, 0xfe63, 0xff0d, 0x10d6e, 0x10ead],
-    // Menos matemático, ・, ー, as formas de meia largura dos dois, e o ヶ pequeno.
-    ...[0x2212, 0x30fb, 0x30fc, 0xff65, 0xff70, 0x30f6],
-    // Letra latina minúscula.
-    ...Array.from({ length: 26 }, (_, n) => 0x61 + n),
-  ];
-  const nomeDe = (ponto: number) => `U+${ponto.toString(16).toUpperCase().padStart(4, '0')}`;
-
-  /**
    * Fecha a classe. A normalização tira espaço e traço POR CLASSE (\s e \p{Pd}); a restrição do
    * banco e a lista acima são POR PONTO DE CÓDIGO. Este caso afirma que as duas dizem o mesmo no
    * Unicode que o Node em execução conhece.
@@ -1250,6 +1309,232 @@ describe('Placa única por oficina, pela forma normalizada', () => {
       [VEICULO_DA_A],
     );
     expect(rows).toEqual([{ placa: '品川 300 あ 12-34', placa_normalizada: '品川300あ1234' }]);
+  });
+});
+
+/**
+ * Migração 0008 — o piso da forma normalizada no catálogo de marcas e modelos (DOC-10 §4.1).
+ *
+ * As cinco tabelas com nome têm a restrição <tabela>_nome_normalizado_na_forma. Ela parte da lista
+ * da placa (NUNCA_NA_FORMA, que o caso "todo espaço e todo traço" fecha contra as classes do Node)
+ * e acrescenta o hiragana de ぁ a ゖ, que normalizarTexto dobra em katakana; a da motorização
+ * acrescenta ainda a vírgula e as três formas que o NFKC dobra nela. Sem o piso, a forma crua
+ * gravada na coluna por engano faria do índice único um índice da coluna crua, em silêncio.
+ */
+describe('Catálogo de marcas e modelos: o piso da forma normalizada (migração 0008)', () => {
+  const HIRAGANA_DOBRADO = Array.from({ length: 0x3096 - 0x3041 + 1 }, (_, n) => 0x3041 + n);
+  const NUNCA_NO_NOME: number[] = [...NUNCA_NA_FORMA, ...HIRAGANA_DOBRADO];
+  /** A vírgula e o que o NFKC dobra nela: ， de largura total, ︐ vertical e ﹐ pequena. */
+  const VIRGULAS = [0x2c, 0xff0c, 0xfe10, 0xfe50];
+  const NUNCA_NA_MOTORIZACAO: number[] = [...NUNCA_NO_NOME, ...VIRGULAS];
+
+  const MARCA_BASE = '0c000000-0000-4000-8000-0000000000e1';
+
+  /**
+   * Como gravar, em cada tabela, uma linha cuja forma normalizada é a dada. Pelo superusuário, que
+   * ignora a RLS e não ignora restrição CHECK. Cada uma ligada a uma mãe que existe: quando a
+   * gravação é recusada, quem recusa é a restrição, e não a chave.
+   */
+  const TABELAS_COM_NOME: readonly {
+    tabela: string;
+    restricao: string;
+    nunca: number[];
+    normalizar: (texto: string) => string;
+    inserir: (forma: string) => [string, unknown[]];
+  }[] = [
+    {
+      tabela: 'plataforma.marca_base',
+      restricao: 'marca_base_nome_normalizado_na_forma',
+      nunca: NUNCA_NO_NOME,
+      normalizar: normalizarTexto,
+      inserir: (forma) => [
+        `insert into plataforma.marca_base (nome, nome_normalizado) values ('Nome', $1)`,
+        [forma],
+      ],
+    },
+    {
+      tabela: 'plataforma.modelo_base',
+      restricao: 'modelo_base_nome_normalizado_na_forma',
+      nunca: NUNCA_NO_NOME,
+      normalizar: normalizarTexto,
+      inserir: (forma) => [
+        `insert into plataforma.modelo_base (marca_base_id, nome, nome_normalizado)
+         values ($1, 'Nome', $2)`,
+        [MARCA_BASE, forma],
+      ],
+    },
+    {
+      tabela: 'oficina.marca',
+      restricao: 'marca_nome_normalizado_na_forma',
+      nunca: NUNCA_NO_NOME,
+      normalizar: normalizarTexto,
+      inserir: (forma) => [
+        `insert into oficina.marca (empresa_id, nome, nome_normalizado) values ($1, 'Nome', $2)`,
+        [OFICINA_A, forma],
+      ],
+    },
+    {
+      tabela: 'oficina.modelo',
+      restricao: 'modelo_nome_normalizado_na_forma',
+      nunca: NUNCA_NO_NOME,
+      normalizar: normalizarTexto,
+      inserir: (forma) => [
+        `insert into oficina.modelo (empresa_id, marca_id, nome, nome_normalizado)
+         values ($1, $2, 'Nome', $3)`,
+        [OFICINA_A, MARCA_DA_A, forma],
+      ],
+    },
+    {
+      tabela: 'oficina.motorizacao',
+      restricao: 'motorizacao_nome_normalizado_na_forma',
+      nunca: NUNCA_NA_MOTORIZACAO,
+      normalizar: normalizarMotorizacao,
+      inserir: (forma) => [
+        `insert into oficina.motorizacao (empresa_id, modelo_id, nome, nome_normalizado)
+         values ($1, $2, 'Nome', $3)`,
+        [OFICINA_A, MODELO_DA_A, forma],
+      ],
+    },
+  ];
+
+  /** Transação do superusuário, sempre desfeita, com a marca da base de que o modelo precisa. */
+  async function ensaio<T>(trabalho: (c: PoolClient) => Promise<T>): Promise<T> {
+    return emTransacaoDesfeita(admin, null, async (c) => {
+      await c.query(
+        `insert into plataforma.marca_base (id, nome, nome_normalizado) values ($1, 'Mãe', 'MÃE')`,
+        [MARCA_BASE],
+      );
+      return trabalho(c);
+    });
+  }
+
+  /** Tenta gravar dentro de um ponto de salvamento e diz o que o banco respondeu. */
+  async function tentar(c: PoolClient, [sql, valores]: [string, unknown[]]): Promise<string> {
+    await c.query('savepoint tentativa');
+    try {
+      await c.query(sql, valores);
+      await c.query('rollback to savepoint tentativa');
+      return 'gravou';
+    } catch (erro) {
+      await c.query('rollback to savepoint tentativa');
+      return (erro as { constraint?: string }).constraint ?? (erro as Error).message;
+    }
+  }
+
+  test.each([
+    ['normalizarTexto', normalizarTexto, NUNCA_NO_NOME],
+    ['normalizarMotorizacao', normalizarMotorizacao, NUNCA_NA_MOTORIZACAO],
+  ] as const)(
+    'a premissa: %s não produz nenhum dos caracteres recusados, com o Unicode inteiro varrido',
+    (_nome, normalizar, nunca) => {
+      const produzidos = new Set<number>();
+      for (let ponto = 0; ponto <= 0x10ffff; ponto += 1) {
+        if (ponto >= 0xd800 && ponto <= 0xdfff) continue;
+        for (const letra of normalizar(String.fromCodePoint(ponto))) {
+          produzidos.add(letra.codePointAt(0)!);
+        }
+      }
+      expect(nunca.filter((ponto) => produzidos.has(ponto)).map(nomeDe)).toEqual([]);
+      expect(new Set(nunca).size).toBe(nunca.length);
+    },
+  );
+
+  test('a premissa da vírgula: as quatro da lista são todas as formas de um caractere só que o NFKC dobra em vírgula', () => {
+    const dobradas: number[] = [];
+    for (let ponto = 0; ponto <= 0x10ffff; ponto += 1) {
+      if (ponto >= 0xd800 && ponto <= 0xdfff) continue;
+      if (String.fromCodePoint(ponto).normalize('NFKC') === ',') dobradas.push(ponto);
+    }
+    expect(dobradas.map(nomeDe).sort()).toEqual(VIRGULAS.map(nomeDe).sort());
+  });
+
+  test.each(TABELAS_COM_NOME)(
+    '$tabela recusa na forma normalizada cada caractere da lista, no começo, no meio e no fim',
+    async (t) => {
+      const respostas = await ensaio(async (c) => {
+        const outras = new Map<string, string>();
+        for (const ponto of t.nunca) {
+          const caractere = String.fromCodePoint(ponto);
+          for (const forma of [`${caractere}ABC1`, `AB${caractere}C1`, `ABC1${caractere}`]) {
+            const resposta = await tentar(c, t.inserir(forma));
+            if (resposta !== t.restricao) outras.set(`${nomeDe(ponto)} em ${forma}`, resposta);
+          }
+        }
+        return outras;
+      });
+      // Toda resposta que não foi a recusa pela restrição certa aparece aqui, com o ponto de código.
+      expect([...respostas]).toEqual([]);
+      expect(t.nunca.length).toBeGreaterThanOrEqual(
+        NUNCA_NA_FORMA.length + HIRAGANA_DOBRADO.length,
+      );
+    },
+  );
+
+  test.each(TABELAS_COM_NOME)(
+    '$tabela aceita a forma normalizada de nome legítimo: o piso não recusa à toa',
+    async (t) => {
+      const nomes =
+        t.tabela === 'oficina.motorizacao'
+          ? ['1.5', '1,5', '1.8 híbrido', '660 turbo', '２．０ ディーゼル', '1NZ-FE', 'でぃーぜる']
+          : ['Toyota', 'N-BOX', 'CR-V', 'Citroën', 'フィット', 'ふぃっと', 'ＣＯＲＯＬＬＡ', 'A,B'];
+      const respostas = await ensaio(async (c) => {
+        const vistas: [string, string][] = [];
+        // O prefixo afasta a forma das linhas semeadas: quem recusar aqui é o piso, e não o
+        // índice único.
+        for (const nome of nomes) {
+          vistas.push([nome, await tentar(c, t.inserir(`ZZ9${t.normalizar(nome)}`))]);
+        }
+        return vistas;
+      });
+      expect(respostas).toEqual(nomes.map((nome) => [nome, 'gravou']));
+    },
+  );
+
+  test('só a motorização recusa a vírgula: em marca e modelo ela é texto do nome', async () => {
+    const respostas = await ensaio(async (c) => {
+      const vistas: Record<string, string> = {};
+      for (const t of TABELAS_COM_NOME) vistas[t.tabela] = await tentar(c, t.inserir('1,5'));
+      return vistas;
+    });
+    expect(respostas).toEqual({
+      'plataforma.marca_base': 'gravou',
+      'plataforma.modelo_base': 'gravou',
+      'oficina.marca': 'gravou',
+      'oficina.modelo': 'gravou',
+      'oficina.motorizacao': 'motorizacao_nome_normalizado_na_forma',
+    });
+  });
+
+  test('o piso é o que impede a forma crua no índice: sem a restrição, "Corolla" entra ao lado de "COROLLA"', async () => {
+    const semOPiso = await emTransacaoDesfeita(dono, OFICINA_A, async (c) => {
+      // A forma crua no lugar da normalizada, que é o engano que o piso existe para barrar.
+      const crua = (): Promise<unknown> =>
+        c.query(
+          `insert into oficina.modelo (empresa_id, marca_id, nome, nome_normalizado)
+           values ($1, $2, 'Corolla', 'Corolla')`,
+          [OFICINA_A, MARCA_DA_A],
+        );
+      await c.query('savepoint antes');
+      const comOPiso = await crua().then(
+        () => 'gravou',
+        (erro: { constraint?: string }) => erro.constraint,
+      );
+      await c.query('rollback to savepoint antes');
+      await c.query('alter table oficina.modelo drop constraint modelo_nome_normalizado_na_forma');
+      await crua();
+      const { rows } = await c.query(
+        `select nome_normalizado from oficina.modelo
+          where empresa_id = $1 and marca_id = $2 and upper(nome_normalizado) = 'COROLLA'
+          order by 1`,
+        [OFICINA_A, MARCA_DA_A],
+      );
+      return { comOPiso, linhas: rows.map((linha) => linha.nome_normalizado) };
+    });
+    // O modelo semeado da oficina A é "Corolla", com a forma "COROLLA".
+    expect(semOPiso).toEqual({
+      comOPiso: 'modelo_nome_normalizado_na_forma',
+      linhas: ['COROLLA', 'Corolla'],
+    });
   });
 });
 

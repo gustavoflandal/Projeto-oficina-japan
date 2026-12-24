@@ -1092,6 +1092,42 @@ describe('Migrações reais sobre banco que já tem oficina, usuário, auditoria
     );
     expect(antigas.rows).toEqual([{ requisito: 'RG-001' }]);
   });
+
+  /**
+   * Migração 0008 (DOC-10, ADR-0032). Só cria tabela, índice e função: não lê nem preenche linha
+   * de tabela de oficina, e por isso entra para o dono comum, sem contexto, sobre o banco povoado.
+   * As chaves estrangeiras dela nascem com as tabelas, vazias. A semeadura por etapa ainda não
+   * inclui as tabelas novas: entra com a migração que troca o modelo do veículo.
+   */
+  test('a 0008 entrou sobre o banco povoado: as cinco tabelas existem, vazias, do dono comum, e a base não trouxe lista (LACUNA-024)', async () => {
+    const { rows: aplicada } = await comDado.query(
+      `select versao, nome from plataforma.migracao where versao = '0008'`,
+    );
+    expect(aplicada).toEqual([{ versao: '0008', nome: 'marcas_e_modelos' }]);
+    const tabelas = [
+      'oficina.marca',
+      'oficina.modelo',
+      'oficina.motorizacao',
+      'plataforma.marca_base',
+      'plataforma.modelo_base',
+    ];
+    const { rows } = await comDado.query<{ tabela: string; dono: string }>(
+      `select c.oid::regclass::text as tabela, pg_get_userbyid(c.relowner) as dono
+         from pg_class c where c.oid = any($1::regclass[]) order by 1`,
+      [tabelas],
+    );
+    expect(rows).toEqual(tabelas.map((tabela) => ({ tabela, dono: DONO_COMUM })));
+    for (const tabela of tabelas) {
+      const { rows: linhas } = await comDado.query(`select count(*)::int as n from ${tabela}`);
+      expect(linhas, tabela).toEqual([{ n: 0 }]);
+    }
+    // E o veículo já gravado continua com o modelo em texto livre: a 0008 não toca nele.
+    const { rows: veiculo } = await comDado.query(
+      'select modelo from oficina.veiculo where id = $1',
+      [VEICULO],
+    );
+    expect(veiculo).toEqual([{ modelo: 'Toyota Corolla' }]);
+  });
 });
 
 /**

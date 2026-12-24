@@ -864,9 +864,13 @@ describe('A marca é derivada do token: usuário, oficina e início da sessão �
   test('não existe onde guardar: nenhuma tabela de sessão, e ler e gravar com a marca não escreve nada além do cliente e da auditoria dele', async () => {
     const { rows: tabelas } = await admin.query<{ nome: string }>(
       `select table_schema || '.' || table_name as nome from information_schema.tables
-        where table_schema in ('plataforma', 'oficina') and table_name ~ '(sessao|sessão|marca)'`,
+        where table_schema in ('plataforma', 'oficina') and table_name ~ '(sessao|sessão|marca)'
+        order by 1`,
     );
-    expect(tabelas).toEqual([]);
+    // "Marca" é também a do carro: as duas tabelas abaixo são o catálogo de marcas de veículo da
+    // migração 0008 (DOC-10), e nenhuma guarda sessão. A lista é literal de propósito: tabela
+    // nova com "marca" ou "sessao" no nome quebra este caso, e quem mexer confere o que ela é.
+    expect(tabelas).toEqual([{ nome: 'oficina.marca' }, { nome: 'plataforma.marca_base' }]);
 
     const navegador = request.agent(servidor());
     await entrar(navegador, DONO_DA_A);
