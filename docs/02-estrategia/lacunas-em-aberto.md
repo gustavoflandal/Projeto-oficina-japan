@@ -217,6 +217,7 @@ veículo voltar à operação: ele reaparece na lista dos dois papéis e volta a
 | LACUNA-026 | Oficina que chega ao teto de espaço não tem como liberar: o documento arquivado continua contando e apagar não existe. Aberta na CAD-1B, ao escrever o DOC-10 | Quando a primeira oficina chegar perto do teto | Aberta |
 | LACUNA-027 | Backup e restauração com arquivo dentro do banco. O ADR-0029 aceitou o custo; o procedimento e a janela não existem. Aberta na CAD-1B, ao escrever o DOC-10 | Antes de hospedar para uma oficina de verdade | Aberta |
 | LACUNA-028 | HEIC. O celular da Apple fotografa em HEIC por padrão, e não foi medido se o navegador converte para JPEG ao enviar. Se não converter, **toda foto de iPhone é recusada**. Aberta na CAD-1B, ao escrever o DOC-10 | Sessão de implementação do DOC-10, por medição | Aberta |
+| LACUNA-029 | `pg_class.reltuples` mostra à aplicação a contagem somada de **todas** as oficinas. Medido na CAD-2A Task 2: no contexto de uma oficina com 3 linhas, a aplicação lê `reltuples = 73`. Vale desde a CAD-1 para cliente e veículo, não é desta migração, e só morde com injeção de SQL — mas a RN-10-011 diz "nem como contagem" | Revisão de arquitetura, antes de dado real | Aberta |
 
 
 ## LACUNA-024 a 028 — abertas pelo DOC-10
@@ -238,3 +239,36 @@ Duas merecem destaque por mudarem o que se pode fazer, não só o que falta deci
 E uma extensão importante da **LACUNA-001 (APPI)**: ela passa a bloquear também o **primeiro arquivo
 real**, não só o cadastro. Foto de oficina carrega placa, rosto e, às vezes, o próprio 車検証 — que é
 documento com dado pessoal.
+
+
+## LACUNA-029 — a contagem do catálogo do sistema atravessa a RLS
+
+Medido na Task 2 da CAD-2A, em 23/12/2026, e **não é defeito daquela migração**: vale para cliente e
+veículo desde a CAD-1.
+
+A RLS esconde as **linhas** de outra oficina, e esconde bem — a Task 2 provou isso por onze caminhos.
+Mas `pg_class.reltuples`, que é a estimativa de linhas que o próprio PostgreSQL mantém para planejar
+consulta, **não é uma linha de tabela**: é metadado, e a política não o alcança. No contexto de uma
+oficina que enxerga 3 linhas, a aplicação lê `reltuples = 73`.
+
+**O que isso revela, e o que não revela.** Não revela nome, placa, telefone nem nada de cliente: revela
+**quantas linhas existem ao todo**, somando as oficinas. Ou seja, quantos carros o conjunto das oficinas
+tem — grandeza de negócio, não dado pessoal.
+
+**Por que não é urgente:** a aplicação não consulta `pg_class`, e para alguém lê-lo seria preciso já
+haver injeção de SQL, que é um problema maior e de outra natureza.
+
+**Por que mesmo assim fica escrito:** a `RN-10-011` promete que o catálogo de uma oficina não aparece
+para outra "nem como contagem". Com `reltuples`, essa promessa tem uma fresta — e promessa com fresta
+não anotada é pior que promessa menor.
+
+Opções, para a revisão de arquitetura:
+
+- **Tirar da aplicação o privilégio de ler `pg_class`**, se o PostgreSQL permitir sem quebrar o
+  planejador. É o remédio direto; precisa ser medido, não suposto.
+- **Aceitar e estreitar a promessa:** a RN-10-011 passa a falar de contagem **por consulta**, que é o
+  que a RLS garante de fato, e a fresta fica declarada.
+- **Nada**, por depender de injeção de SQL. Barato, e deixa a promessa maior que a garantia.
+
+Minha inclinação é a segunda, porque promessa que corresponde à garantia vale mais que promessa
+grande — mas é decisão do dono, com o arquiteto.
