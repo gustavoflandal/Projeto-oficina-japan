@@ -46,10 +46,16 @@
 --    Sem NOT VALID. Foi medido como igual ao ADD direto em cada célula da tabela da Task 4, e
 --    restrição `convalidated = false` é chave que não afirma nada sobre o que já está gravado.
 --
---    O banco não impede uma migração de confirmar com o FORCE desligado. Quem acusa é o contrato
---    de tabelas (banco/contrato-de-tabelas.ts, tabelasSemRlsForcado), e o teste de migrações
---    aplica uma cópia deste arquivo SEM as três instruções de religar e exige a acusação das três
---    tabelas (ADR-0034, "O que esta decisão exige de quem a usar", item 2).
+--    O PostgreSQL aceita o COMMIT com o FORCE desligado. Duas travas respondem por isso, e as
+--    duas ficam (ADR-0034, "O que esta decisão exige de quem a usar", itens 2 e 4):
+--      - a ÚLTIMA instrução deste arquivo é um bloco que lê relrowsecurity e relforcerowsecurity
+--        das três tabelas que a migração desligou e lança, com o nome
+--        force_religado_na_0009_adr_0034, se alguma não estiver com ENABLE e FORCE. A exceção
+--        desfaz a transação do migrador: a migração sem o religar não confirma;
+--      - o contrato de tabelas (banco/contrato-de-tabelas.ts, tabelasSemRlsForcado) acusa a
+--        tabela sem FORCE em qualquer migração — é o que pega a que esquecer o religar E o bloco.
+--    O teste de migrações aplica cópias deste arquivo sem as instruções de religar: com o bloco,
+--    exige que a migração falhe e nada fique; sem o bloco, exige a acusação do contrato.
 --
 -- 3. O PISO DA PLACA. A restrição veiculo_placa_normalizada_na_forma (migração 0004) é trocada
 --    por uma que recusa também as formas de LARGURA TOTAL do ASCII, de ！ a ～ (U+FF01 a U+FF5E),
@@ -123,3 +129,24 @@ alter table oficina.veiculo
       '\uFF01-\uFF5E\uFF61-\uFF9F]'
     )
   );
+
+-- ---------------------------------------------------------------------------
+-- A conferência do religar (ADR-0034, item 4) — a última instrução da migração
+-- ---------------------------------------------------------------------------
+-- As três tabelas da lista são as três que o item 2 desligou. Lê só o catálogo do PostgreSQL:
+-- não lê linha de tabela de oficina e não depende de contexto.
+do $$
+declare
+  sem_force text;
+begin
+  select string_agg(c.oid::regclass::text, ', ' order by c.oid::regclass::text)
+    into sem_force
+    from pg_catalog.pg_class c
+   where c.oid in ('oficina.veiculo'::regclass, 'oficina.modelo'::regclass,
+                   'oficina.motorizacao'::regclass)
+     and not (c.relrowsecurity and c.relforcerowsecurity);
+  if sem_force is not null then
+    raise exception 'force_religado_na_0009_adr_0034: a migração terminaria com tabela de oficina sem ENABLE e FORCE ROW LEVEL SECURITY: %', sem_force;
+  end if;
+end
+$$;

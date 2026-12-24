@@ -1463,26 +1463,58 @@ describe('Migração 0005 sobre telefone gravado com forma normalizada vazia', (
 });
 
 /**
- * ADR-0034, "O que esta decisão exige de quem a usar", item 2: defeito plantado mostrando que o
- * contrato de tabelas acusa a ausência do religar.
+ * ADR-0034, "O que esta decisão exige de quem a usar", itens 2 e 4: defeito plantado mostrando o
+ * que acontece com a migração que desliga o FORCE e não religa.
  *
- * A migração 0009 desliga o FORCE de três tabelas para acrescentar as chaves do veículo, e o banco
- * aceita o COMMIT com ele desligado. O defeito é plantado a partir do ARQUIVO REAL: uma cópia da
- * 0009 sem as instruções de religar — as três, e cada uma sozinha —, aplicada pelo dono comum sobre
- * a pasta real até a 0008. Quem tem de acusar é `tabelasSemRlsForcado`, a varredura do teste
- * "toda tabela de dado de oficina tem RLS habilitado e forçado" (contrato-de-tabelas.spec.ts), que
- * lê `relforcerowsecurity` do catálogo.
+ * A migração 0009 desliga o FORCE de três tabelas para acrescentar as chaves do veículo, e o
+ * PostgreSQL aceita o COMMIT com ele desligado. Duas travas respondem por isso, e este bloco planta
+ * o defeito contra cada uma, a partir do ARQUIVO REAL — cópias da 0009 sem as instruções de religar
+ * (as três, e cada uma sozinha), aplicadas pelo dono comum sobre a pasta real até a 0008:
  *
- * Se alguém reescrever as instruções de religar de um jeito que as expressões abaixo não casem, o
- * caso da premissa falha em vez de este bloco passar sem plantar nada.
+ * - item 4, a conferência no fim da própria migração: com ela, a cópia sem o religar NÃO CONFIRMA.
+ *   A migração falha com nome, não fica registrada, e a transação desfeita devolve o FORCE;
+ * - item 2, o contrato de tabelas: tirada também a conferência — a migração que esqueceu as duas
+ *   coisas —, ela confirma, e quem acusa é `tabelasSemRlsForcado`, a varredura do teste "toda
+ *   tabela de dado de oficina tem RLS habilitado e forçado" (contrato-de-tabelas.spec.ts).
+ *
+ * Se alguém reescrever as instruções de um jeito que as expressões abaixo não casem, o caso da
+ * premissa falha em vez de este bloco passar sem plantar nada.
  */
-describe('Migração 0009 pelo ADR-0034: o contrato de tabelas acusa a migração que desliga o FORCE e não religa', () => {
+describe('Migração 0009 pelo ADR-0034: a migração que desliga o FORCE e não religa não confirma, e o contrato de tabelas acusa a que escapar', () => {
   const TABELAS = ['modelo', 'motorizacao', 'veiculo'] as const;
   const DESLIGAR =
     /^alter table oficina\.(veiculo|modelo|motorizacao) no force row level security;$/gm;
   const religarDe = (tabelas: readonly string[]): RegExp =>
     new RegExp(`^alter table oficina\\.(${tabelas.join('|')}) force row level security;\\n`, 'gm');
+  /** O bloco do item 4, da abertura ao fecho: é a última instrução do arquivo. */
+  const CONFERENCIA = /^do \$\$\n[\s\S]*?^end\n\$\$;\n/m;
+  const NOME_DA_CONFERENCIA = 'force_religado_na_0009_adr_0034';
   const real = readFileSync(join(pastaPadraoDeMigracoes(), ARQUIVO_DA_0009), 'utf8');
+  const semConferencia = real.replace(CONFERENCIA, '');
+  const CASOS = [
+    ['as três', TABELAS],
+    ['só a do veículo', ['veiculo']],
+    ['só a do modelo', ['modelo']],
+    ['só a da motorização', ['motorizacao']],
+  ] as const;
+  /** A cópia sem as instruções de religar dadas — e a conta de que saíram elas, e só elas. */
+  function semReligar(sql: string, tabelas: readonly string[]): string {
+    const plantado = sql.replace(religarDe(tabelas), '');
+    expect(sql.length - plantado.length).toBe(
+      tabelas.reduce(
+        (soma, t) => soma + `alter table oficina.${t} force row level security;\n`.length,
+        0,
+      ),
+    );
+    expect([...plantado.matchAll(DESLIGAR)]).toHaveLength(3);
+    return plantado;
+  }
+  const RLS_DAS_TRES = `select oid::regclass::text as tabela, relrowsecurity as habilitada,
+                               relforcerowsecurity as forcada
+                          from pg_class
+                         where oid in ('oficina.veiculo'::regclass, 'oficina.modelo'::regclass,
+                                       'oficina.motorizacao'::regclass)
+                         order by 1`;
 
   const bancos: { banco: BancoDeTeste; porFora: Pool; comoDono: Pool; dono: string }[] = [];
 
@@ -1500,7 +1532,8 @@ describe('Migração 0009 pelo ADR-0034: o contrato de tabelas acusa a migraçã
     await porFora.query(`alter database oficina_teste_adr0034_${nome} owner to ${dono}`);
     const pasta = pastaAte('0008');
     writeFileSync(join(pasta, ARQUIVO_DA_0009), sql0009);
-    const aplicadas = await aplicarMigracoes(comoDono, { pasta });
+    // O que aplicou, ou a mensagem da falha: os casos do item 4 esperam a falha.
+    const aplicadas = await aplicarMigracoes(comoDono, { pasta }).catch((erro: Error) => erro);
     return { porFora, comoDono, aplicadas };
   }
 
@@ -1537,6 +1570,19 @@ describe('Migração 0009 pelo ADR-0034: o contrato de tabelas acusa a migraçã
       .filter((linha) => !linha.trimStart().startsWith('--'))
       .join('\n');
     expect(instrucoes).not.toMatch(/not\s+valid/i);
+    // Item 4: a conferência existe, cita as três tabelas, lança com o nome, e é a ÚLTIMA instrução
+    // — depois dela o arquivo não tem mais nada.
+    const conferencia = CONFERENCIA.exec(real);
+    expect(conferencia).not.toBeNull();
+    expect(real.endsWith(conferencia![0])).toBe(true);
+    expect(conferencia!.index).toBeGreaterThan(
+      Math.max(...[...real.matchAll(religarDe(TABELAS))].map((m) => m.index)),
+    );
+    for (const tabela of TABELAS)
+      expect(conferencia![0]).toContain(`'oficina.${tabela}'::regclass`);
+    expect(conferencia![0]).toContain(`raise exception '${NOME_DA_CONFERENCIA}`);
+    // E a cópia sem ela perdeu só ela.
+    expect(semConferencia).toBe(real.slice(0, conferencia!.index));
   });
 
   test('o controle: com a 0009 real, a varredura não acusa nenhuma tabela, e o dono comum sem contexto não lê o veículo', async () => {
@@ -1546,27 +1592,57 @@ describe('Migração 0009 pelo ADR-0034: o contrato de tabelas acusa a migraçã
     expect(await donoLeSemContexto(comoDono)).toBe('a consulta falhou');
   });
 
-  test.each([
-    ['as três', TABELAS],
-    ['só a do veículo', ['veiculo']],
-    ['só a do modelo', ['modelo']],
-    ['só a da motorização', ['motorizacao']],
-  ] as const)(
-    'defeito plantado — a 0009 sem religar %s: a migração CONFIRMA, e a varredura do contrato acusa exatamente as tabelas que ficaram sem FORCE',
+  // ADR-0034, item 4.
+  test.each(CASOS)(
+    'defeito plantado — a 0009 sem religar %s: a migração NÃO CONFIRMA; falha com nome, não fica registrada e o FORCE continua nas três',
     async (_caso, tabelas) => {
-      const semReligar = real.replace(religarDe(tabelas), '');
-      // O defeito foi mesmo plantado: saíram as instruções de religar, e só elas.
-      expect(real.length - semReligar.length).toBe(
-        tabelas.reduce(
-          (soma, t) => soma + `alter table oficina.${t} force row level security;\n`.length,
-          0,
-        ),
+      const { porFora, comoDono, aplicadas } = await bancoComA0009(
+        `nao_confirma_${tabelas.join('_')}`,
+        semReligar(real, tabelas),
       );
-      expect([...semReligar.matchAll(DESLIGAR)]).toHaveLength(3);
+      expect(aplicadas).toBeInstanceOf(Error);
+      const mensagem = (aplicadas as Error).message;
+      expect(mensagem).toMatch(/^Falha na migração 0009_veiculo_com_modelo_cadastrado: /);
+      expect(mensagem).toContain(NOME_DA_CONFERENCIA);
+      // A mensagem diz QUAIS ficaram sem FORCE — as que perderam o religar, e só elas.
+      expect(mensagem.slice(mensagem.lastIndexOf(': ') + 2)).toBe(
+        tabelas
+          .map((t) => `oficina.${t}`)
+          .sort()
+          .join(', '),
+      );
+      // Nada confirmou: a 0009 não consta, o veículo ainda tem o texto livre e não tem as chaves.
+      const { rows } = await porFora.query(
+        `select (select count(*)::int from plataforma.migracao where versao = '0009') as registrada,
+                (select max(versao) from plataforma.migracao) as ultima,
+                (select count(*)::int from pg_attribute
+                  where attrelid = 'oficina.veiculo'::regclass and not attisdropped
+                    and attname in ('modelo', 'modelo_normalizado')) as colunas_antigas,
+                (select count(*)::int from pg_attribute
+                  where attrelid = 'oficina.veiculo'::regclass and not attisdropped
+                    and attname in ('modelo_id', 'motorizacao_id')) as colunas_novas,
+                (select count(*)::int from pg_constraint
+                  where conrelid = 'oficina.veiculo'::regclass and contype = 'f') as chaves`,
+      );
+      expect(rows).toEqual([
+        { registrada: 0, ultima: '0008', colunas_antigas: 2, colunas_novas: 0, chaves: 2 },
+      ]);
+      // A transação desfeita devolveu o FORCE: nenhuma tabela ficou aberta nem por um COMMIT.
+      expect((await porFora.query(RLS_DAS_TRES)).rows).toEqual(
+        [...TABELAS].map((t) => ({ tabela: `oficina.${t}`, habilitada: true, forcada: true })),
+      );
+      expect(await tabelasSemRlsForcado(porFora)).toEqual([]);
+      expect(await donoLeSemContexto(comoDono)).toBe('a consulta falhou');
+    },
+  );
 
+  // ADR-0034, item 2: a migração que esqueceu o religar E a conferência.
+  test.each(CASOS)(
+    'defeito plantado — a 0009 sem a conferência e sem religar %s: a migração CONFIRMA, e a varredura do contrato acusa exatamente as tabelas que ficaram sem FORCE',
+    async (_caso, tabelas) => {
       const { porFora, comoDono, aplicadas } = await bancoComA0009(
         `sem_${tabelas.join('_')}`,
-        semReligar,
+        semReligar(semConferencia, tabelas),
       );
       // O banco não impede: a migração entra e fica registrada.
       expect(aplicadas).toContain(ARQUIVO_DA_0009);
@@ -1587,6 +1663,12 @@ describe('Migração 0009 pelo ADR-0034: o contrato de tabelas acusa a migraçã
       );
     },
   );
+
+  test('o controle da conferência: a 0009 sem ela, e com o religar inteiro, entra e não é acusada — o que faz a migração falhar é o FORCE desligado, e não a cópia', async () => {
+    const { porFora, aplicadas } = await bancoComA0009('so_sem_conferencia', semConferencia);
+    expect(aplicadas).toContain(ARQUIVO_DA_0009);
+    expect(await tabelasSemRlsForcado(porFora)).toEqual([]);
+  });
 });
 
 describe('Resíduo no cluster', () => {
