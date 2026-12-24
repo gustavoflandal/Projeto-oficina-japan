@@ -26,12 +26,14 @@ import { ContextoDeEmpresa, UnidadeDeTrabalho } from '../../src/banco/unidade-de
 import {
   LIMITES_DE_NOME,
   MarcasEModelosService,
+  TENTATIVAS_DE_ACHAR_OU_CRIAR,
   Nivel,
   TETO_DA_EXCLUSAO,
   TETO_DE_SUGESTOES,
   TrioResolvido,
   validarNomeDoCatalogo,
 } from '../../src/cadastro/marcas-e-modelos.service';
+import { MarcasEModelosRepositorio } from '../../src/cadastro/marcas-e-modelos.repositorio';
 import { normalizarMotorizacao, normalizarTexto } from '../../src/comum/forma-normalizada';
 import { carregarConfiguracao, Configuracao } from '../../src/config/configuracao';
 import { POOL_BANCO } from '../../src/infra/infra.module';
@@ -868,6 +870,102 @@ describe('resolverTrio — gravação concorrente (RN-10-005, RN-10-010)', () =>
 });
 
 // ---------------------------------------------------------------------------
+// A linha de quem ganhou some entre a gravação recusada e a releitura
+// ---------------------------------------------------------------------------
+
+/**
+ * O banco é o de verdade e as instruções são as de produção; o que o teste injeta é só o
+ * MOMENTO: entre duas chamadas do repositório, outra sessão (o superusuário, já confirmado) põe a
+ * linha no índice ou muda a forma dela — o que o renomear da Task 6 vai poder fazer.
+ */
+describe('resolverTrio — a linha que ocupava o nome muda de forma antes da releitura (RN-10-010)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Antes de cada gravação de marca, um "vencedor" ocupa SUZUKI por fora; antes da releitura
+   * seguinte, ele é renomeado e libera a forma. `vezes` é quantas vezes isso se repete.
+   */
+  function adversario(oficina: Oficina, vezes: number): { gravacoes: () => number } {
+    const repositorio = aplicacao.get(MarcasEModelosRepositorio);
+    const criar = repositorio.criarSeNaoExistir.bind(repositorio);
+    const achar = repositorio.acharPelaForma.bind(repositorio);
+    let gravacoes = 0;
+    let ocupante: string | null = null;
+    vi.spyOn(repositorio, 'criarSeNaoExistir').mockImplementation(async (...args) => {
+      if (args[2] === 'marca' && gravacoes < vezes) {
+        const { rows } = await admin.query<{ id: string }>(
+          `insert into oficina.marca (empresa_id, nome, nome_normalizado)
+           values ($1, 'Suzuki do vencedor', 'SUZUKI') returning id`,
+          [oficina.id],
+        );
+        ocupante = rows[0]!.id;
+      }
+      if (args[2] === 'marca') gravacoes += 1;
+      return criar(...args);
+    });
+    vi.spyOn(repositorio, 'acharPelaForma').mockImplementation(async (...args) => {
+      if (args[2] === 'marca' && ocupante !== null) {
+        await admin.query(
+          `update oficina.marca set nome = 'Renomeada', nome_normalizado = $2 where id = $1`,
+          [ocupante, `RENOMEADA${gravacoes}`],
+        );
+        ocupante = null;
+      }
+      return achar(...args);
+    });
+    return { gravacoes: () => gravacoes };
+  }
+
+  test('o laço resolve: a gravação é recusada, a releitura não acha, e a volta seguinte cria', async () => {
+    const oficina = await oficinaNova();
+    const espia = adversario(oficina, 1);
+    const trio = await resolver(oficina, 'suzuki', 'jimny');
+    // Duas gravações de marca: a recusada pelo índice e a que criou.
+    expect(espia.gravacoes()).toBe(2);
+    const catalogo = await catalogoDe(oficina);
+    expect(catalogo.marca.map((m) => [m.nome, m.forma])).toEqual([
+      ['Renomeada', 'RENOMEADA1'],
+      ['Suzuki', 'SUZUKI'],
+    ]);
+    expect(catalogo.marca[1]!.id).toBe(trio.marcaId);
+    expect(catalogo.modelo).toMatchObject([{ nome: 'Jimny', pai: trio.marcaId }]);
+    // Uma criação de marca auditada, não duas.
+    expect((await auditoriaDe(oficina)).map((a) => a.entidade)).toEqual([
+      'oficina.marca',
+      'oficina.modelo',
+    ]);
+  });
+
+  test('resolve também na última volta do teto', async () => {
+    const oficina = await oficinaNova();
+    const espia = adversario(oficina, TENTATIVAS_DE_ACHAR_OU_CRIAR - 1);
+    const trio = await resolver(oficina, 'suzuki', 'jimny');
+    expect(espia.gravacoes()).toBe(TENTATIVAS_DE_ACHAR_OU_CRIAR);
+    const catalogo = await catalogoDe(oficina);
+    expect(catalogo.marca.filter((m) => m.forma === 'SUZUKI')).toMatchObject([
+      { id: trio.marcaId, nome: 'Suzuki' },
+    ]);
+  });
+
+  test('o teto é cinco, e esgotado ele a falha é barulhenta: lança, e nada do trio fica gravado', async () => {
+    expect(TENTATIVAS_DE_ACHAR_OU_CRIAR).toBe(5);
+    const oficina = await oficinaNova();
+    const espia = adversario(oficina, TENTATIVAS_DE_ACHAR_OU_CRIAR);
+    await expect(resolver(oficina, 'suzuki', 'jimny')).rejects.toThrow(
+      /marca: em 5 voltas o índice único recusou a gravação/,
+    );
+    expect(espia.gravacoes()).toBe(TENTATIVAS_DE_ACHAR_OU_CRIAR);
+    const catalogo = await catalogoDe(oficina);
+    // Só as linhas do adversário: nenhuma marca "Suzuki" de quem chamou, nenhum modelo.
+    expect(catalogo.marca.every((m) => m.nome !== 'Suzuki')).toBe(true);
+    expect(catalogo.modelo).toEqual([]);
+    expect(await auditoriaDe(oficina)).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Sugestão (RN-10-011, 012, 013)
 // ---------------------------------------------------------------------------
 
@@ -1432,7 +1530,7 @@ test('a forma normalizada gravada é a da aplicação, em toda linha que este ar
     const { rows } = await admin.query<{ nome: string; forma: string }>(
       // As linhas semeadas por fora, com forma escolhida pelo teste, não contam.
       `select nome, nome_normalizado as forma from ${tabela}
-        where nome not like 'Zeta Arq %' and nome not in ('Fora', 'SUZUKI JP')`,
+        where nome not like 'Zeta Arq %' and nome not in ('Fora', 'SUZUKI JP', 'Renomeada', 'Suzuki do vencedor')`,
     );
     expect(rows.length).toBeGreaterThan(10);
     const erradas = rows.filter((linha) => normalizar(linha.nome) !== linha.forma);

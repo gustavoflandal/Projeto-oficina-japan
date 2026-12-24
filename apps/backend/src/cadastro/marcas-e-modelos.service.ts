@@ -16,9 +16,9 @@
  *
  * RN-10-005 e RN-10-010 [INVIOLÁVEL]: quem garante que o nome não se repete é o índice único.
  * `acharOuCriar` lê antes de gravar, mas a leitura é ATALHO: a gravação é `on conflict do
- * nothing`, e quem perde a corrida relê e usa a linha de quem ganhou. Isso depende de a unidade
- * de trabalho abrir a transação em READ COMMITTED — cada instrução enxerga o que foi confirmado
- * antes dela. Não troque o nível de isolamento.
+ * nothing`, e quem não gravou relê e usa a linha que achar, num laço com teto. A releitura acha a
+ * linha de quem ganhou porque a transação da unidade de trabalho é READ COMMITTED — o teste de
+ * integração afirma o nível, e as corridas, contra o PostgreSQL.
  *
  * RN-10-011 [INVIOLÁVEL]: a sugestão é feita das linhas DESTA oficina e das linhas da base, e de
  * mais nada. A exclusão "a oficina já tem esse nome" usa a lista da própria oficina.
@@ -54,6 +54,13 @@ export const TETO_DE_SUGESTOES = 20;
  * `[PREMISSA: acima do teto a sugestão fica só com as linhas da oficina; estende-se para negar]`
  */
 export const TETO_DA_EXCLUSAO = 1000;
+
+/**
+ * Teto do laço de `acharOuCriar`. Cada volta a mais só acontece se a linha que ocupava o nome
+ * mudou de forma entre a gravação recusada e a releitura; cinco seguidas é falha, e é para ela
+ * ser barulhenta que o teto existe.
+ */
+export const TENTATIVAS_DE_ACHAR_OU_CRIAR = 5;
 
 /** A forma normalizada pode ser mais longa que o nome (o NFKC expande); até o dobro, como no cliente. */
 const FOLGA_DA_FORMA_NORMALIZADA = 2;
@@ -174,8 +181,9 @@ export class MarcasEModelosService {
    * Dentro da transação de quem chama (o veículo). Acha ou cria, nível a nível, de cima para
    * baixo. Devolve só identificador de linha da oficina (RN-10-003 [INVIOLÁVEL]).
    *
-   * A ordem é sempre marca, modelo, motorização: duas gravações simultâneas esperam uma pela outra
-   * na mesma ordem, e não há como uma segurar o que a outra quer enquanto espera o que ela tem.
+   * A ordem é sempre marca, modelo, motorização. Quem chama resolve UM trio por transação: é a
+   * ordem igual em todas as gravações que evita duas se esperarem em cruz, e um segundo trio na
+   * mesma transação a quebraria.
    */
   async resolverTrio(
     conexao: Conexao,
@@ -218,13 +226,19 @@ export class MarcasEModelosService {
   }
 
   /**
-   * 1. Lê a linha pela forma normalizada, arquivada ou não. Achou: usa (RN-10-009, RN-10-019).
-   *    É atalho de leitura, não é a garantia.
-   * 2. Não achou: o nome a gravar é a grafia da base, se a base tem essa forma naquele nível;
-   *    senão, o digitado.
-   * 3. Grava com `on conflict do nothing`. Voltou linha: criou, e audita.
-   * 4. Não voltou: outra gravação ocupou o nome entre o passo 1 e o 3 (RN-10-010). Relê — em
-   *    READ COMMITTED a linha de quem ganhou já é visível — e usa a dela.
+   * Um laço de até `TENTATIVAS_DE_ACHAR_OU_CRIAR` voltas. Cada volta:
+   * 1. lê a linha pela forma normalizada, arquivada ou não. Achou: devolve a dela (RN-10-009,
+   *    RN-10-019);
+   * 2. não achou: grava com `on conflict do nothing`. Voltou linha: audita a criação e devolve a
+   *    criada;
+   * 3. não voltou linha — o índice único tinha o nome na hora da gravação (RN-10-010): começa
+   *    outra volta, que relê.
+   * O nome gravado é a grafia da base, se a base tem essa forma naquele nível; senão, o digitado.
+   * A base é consultada uma vez, na primeira volta que precisar gravar.
+   *
+   * Se a releitura não acha a linha que o índice acusou — ela mudou de forma entre a gravação e a
+   * releitura —, a volta seguinte tenta gravar de novo. Esgotadas as voltas, LANÇA: a gravação de
+   * quem chamou falha inteira, e nenhum identificador nulo sai daqui.
    */
   private async acharOuCriar(
     conexao: Conexao,
@@ -236,52 +250,46 @@ export class MarcasEModelosService {
   ): Promise<string> {
     const { empresaId } = transacao;
     const forma = digitado.normalizado;
-    const existente = await this.repositorio.acharPelaForma(
-      conexao,
-      empresaId,
-      nivel,
-      paiId,
-      forma,
-    );
-    if (existente !== null) return existente.id;
+    let nome: string | undefined;
+    for (let volta = 0; volta < TENTATIVAS_DE_ACHAR_OU_CRIAR; volta += 1) {
+      const existente = await this.repositorio.acharPelaForma(
+        conexao,
+        empresaId,
+        nivel,
+        paiId,
+        forma,
+      );
+      if (existente !== null) return existente.id;
 
-    // A função da base põe o nome idêntico primeiro; com limite 1, ou vem ele ou vem um que só
-    // contém o termo — e este não é adoção.
-    const daBase = naBase === null ? undefined : (await naBase())[0];
-    const nome = daBase?.nomeNormalizado === forma ? daBase.nome : digitado.nome;
-
-    const criado = await this.repositorio.criarSeNaoExistir(
-      conexao,
-      empresaId,
-      nivel,
-      paiId,
-      nome,
-      forma,
-    );
-    if (criado !== null) {
-      await transacao.auditar({
-        entidade: ENTIDADES[nivel],
-        entidadeId: criado,
-        acao: 'CRIAR',
-        requisito: 'RN-10-008',
-        depois: { arquivado: false },
-      });
-      return criado;
+      if (nome === undefined) {
+        // A função da base põe o nome idêntico primeiro; com limite 1, ou vem ele ou vem um que
+        // só contém o termo — e este não é adoção.
+        const daBase = naBase === null ? undefined : (await naBase())[0];
+        nome = daBase?.nomeNormalizado === forma ? daBase.nome : digitado.nome;
+      }
+      const criado = await this.repositorio.criarSeNaoExistir(
+        conexao,
+        empresaId,
+        nivel,
+        paiId,
+        nome,
+        forma,
+      );
+      if (criado !== null) {
+        await transacao.auditar({
+          entidade: ENTIDADES[nivel],
+          entidadeId: criado,
+          acao: 'CRIAR',
+          requisito: 'RN-10-008',
+          depois: { arquivado: false },
+        });
+        return criado;
+      }
     }
-
-    const deQuemGanhou = await this.repositorio.acharPelaForma(
-      conexao,
-      empresaId,
-      nivel,
-      paiId,
-      forma,
+    throw new Error(
+      `${nivel}: em ${TENTATIVAS_DE_ACHAR_OU_CRIAR} voltas o índice único recusou a gravação e a ` +
+        'releitura não achou a linha',
     );
-    if (deQuemGanhou === null) {
-      // Não há apagar (RN-10-019): linha que ocupou o índice não some. Chegar aqui é a transação
-      // não estar em READ COMMITTED, e seguir seria gravar veículo sem modelo.
-      throw new Error(`O índice único recusou ${nivel} e a linha que o ocupa não foi achada`);
-    }
-    return deQuemGanhou.id;
   }
 
   /**
