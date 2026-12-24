@@ -66,14 +66,19 @@
 --     normalizarPlaca não dobra;
 --   - as formas de LARGURA TOTAL do ASCII, de ！ a ～ (U+FF01 a U+FF5E): "ＳＵＢＡＲＵ" e "ｓｕｂａｒｕ";
 --   - a pontuação e o KANA DE MEIA LARGURA, de ｡ a ﾟ (U+FF61 a U+FF9F): "ｽｽﾞｷ".
---     São as duas formas cruas que o teclado japonês de fato produz, e o NFKC dobra todas;
+--     As duas faixas cobrem o ASCII de largura total e o kana de meia largura, e o NFKC dobra
+--     todas. Elas NÃO cobrem os símbolos de largura total fora de U+FF5E — ￥ U+FFE5 é o caso
+--     que importa, porque o IME em 全角 o produz —, nem U+FF5F e U+FF60, que ficam entre as duas
+--     faixas. Esses passam pelo piso. (Corrigido em 23/12/2026: esta linha dizia que as faixas
+--     são "as formas cruas que o teclado japonês de fato produz", o que é maior que a verdade.)
 --   - na motorização, a vírgula e as três formas que o NFKC dobra nela — ， U+FF0C, ︐ U+FE10 e
 --     ﹐ U+FE50 —, porque normalizarMotorizacao troca a vírgula por ponto.
 -- Katakana de largura total e kanji NÃO estão na lista: "スズキ" e "日産" são forma normalizada
 -- legítima, e entram.
 --
 -- O que o piso NÃO PEGA, e não é esquecimento: letra minúscula fora de a–z ("é", "ñ", cirílico,
--- grego), caractere invisível (categoria Cf, como o espaço de largura zero), seletor de variação,
+-- grego), caractere invisível de categoria Cf — **salvo U+FEFF, que a lista herdada da placa já
+-- pega**; o espaço de largura zero U+200B, por exemplo, passa —, seletor de variação,
 -- e as demais formas de compatibilidade que o NFKC dobra (ligaduras como "ﬁ", algarismos e letras
 -- circulados ou sobrescritos, hangul de meia largura, "㈱"). Forma crua que só difira da
 -- normalizada por um desses passa pelo piso, e o índice único não acusa o duplicado. Fechar isso

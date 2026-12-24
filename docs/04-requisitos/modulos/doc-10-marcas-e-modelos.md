@@ -279,7 +279,9 @@ separador, forma crua de largura total (U+FF01–FF5E) e kana de meia largura (U
 formas que o teclado japonês de fato produz. **Não** recusa minúscula fora de `a–z`, invisível,
 seletor de variação, ligadura nem caractere circulado. Fechar a fresta exigiria reimplementar
 `normalizarTexto` em SQL, e **duas implementações divergem** — a divergência é pior que a fresta. O que
-o piso pega e o que não pega está escrito na própria migração e **travado em teste**: se algum desses
+o piso pega e o que não pega está escrito na própria migração, e **quatro exemplos do que não pega
+estão travados em teste** — acento minúsculo, espaço de largura zero, ligadura e algarismo circulado;
+seletor de variação não tem caso. Se algum desses quatro
 casos passar a ser recusado, o teste cai e o comentário tem de mudar junto.
 
 Como nas demais tabelas, quem calcula a forma é a **aplicação**; o banco guarda, com ordenação `"C"`,
