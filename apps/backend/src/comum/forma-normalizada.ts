@@ -20,6 +20,9 @@ const DISTANCIA_ATE_O_KATAKANA = 0x60;
 const SEPARADORES = /[\p{Pd}\u2212\u30FB\u30FC]/gu;
 const PARENTESES = /[()]/g;
 
+/** A vírgula e a de largura total (U+FF0C), como o DOC-10 §4.1 as nomeia. */
+const VIRGULAS = /[,\uFF0C]/g;
+
 /** `袖ヶ浦` e `袖ケ浦` são a mesma região, e as duas grafias circulam. */
 const KE_PEQUENO = /\u30F6/g;
 const KE_GRANDE = '\u30B1';
@@ -76,6 +79,15 @@ export function normalizarTexto(texto: string): string {
   return normalizarBase(texto)
     .replace(HIRAGANA, (kana) => String.fromCharCode(kana.charCodeAt(0) + DISTANCIA_ATE_O_KATAKANA))
     .replace(KE_PEQUENO, KE_GRANDE);
+}
+
+/**
+ * Motorização (RN-10-006): a vírgula vira ponto antes de `normalizarTexto`, porque "1,5" e "1.5" são
+ * o mesmo motor. É a única dobra: unidade fica como foi escrita ("1.5", "1.5L" e "1500cc" são três
+ * entradas), limite conhecido e registrado no DOC-10 §4.1.
+ */
+export function normalizarMotorizacao(texto: string): string {
+  return normalizarTexto(texto.replace(VIRGULAS, '.'));
 }
 
 export function normalizarTelefone(texto: string): string {

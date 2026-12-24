@@ -1,4 +1,5 @@
 import {
+  normalizarMotorizacao,
   normalizarPlaca,
   normalizarTelefone,
   normalizarTexto,
@@ -318,5 +319,75 @@ describe('entrada que o normalizador não previu', () => {
     expect(normalizarTelefone(entrada)).toBe(telefone);
     expect(normalizarPlaca(entrada)).toBe(placa);
     expect(parecePlacaJaponesa(entrada)).toBe(placaJaponesa);
+  });
+});
+
+describe('normalizarMotorizacao (RN-10-006)', () => {
+  it.each([
+    ['1,5', '1.5'],
+    ['1，5', '1.5'], // vírgula de largura total (U+FF0C)
+    ['1.5', '1.5'],
+    ['１．５', '1.5'],
+    ['１，５', '1.5'], // algarismos e vírgula de largura total
+    ['1 , 5', '1.5'], // espaço no meio
+    ['\u30001,5\u3000', '1.5'],
+    ['1\u200B,\u200B5', '1.5'], // invisível colado junto
+    ['1,8 híbrido', '1.8HÍBRIDO'],
+    ['1.8 híbrido', '1.8HÍBRIDO'],
+    ['660 turbo', '660TURBO'],
+  ])('normaliza %s em %s', (entrada, esperado) => {
+    expect(normalizarMotorizacao(entrada)).toBe(esperado);
+  });
+
+  it('troca todas as vírgulas, e não só a primeira', () => {
+    expect(normalizarMotorizacao('1,5 / 2,0，3，0')).toBe('1.5/2.0.3.0');
+  });
+
+  it('NÃO dobra unidade: é o limite conhecido 1 do plano', () => {
+    const formas = ['1.5', '1.5L', '1500cc', '1NZ'].map(normalizarMotorizacao);
+    expect(formas).toEqual(['1.5', '1.5L', '1500CC', '1NZ']);
+    expect(new Set(formas).size).toBe(4);
+  });
+
+  it.each([[''], ['\u3000'], ['-'], ['・・'], [' \u2015 ・\u3000\u2212 '], ['\u200B']])(
+    'só de espaço, separador ou invisível não vira nome: %j',
+    (entrada) => {
+      expect(normalizarMotorizacao(entrada)).toBe('');
+    },
+  );
+
+  it.each([
+    ['curinga %', '%'],
+    ['curinga _', '_'],
+    ['10 000 caracteres', 'a'.repeat(10_000)],
+  ])('não lança com %s', (_caso, entrada) => {
+    expect(normalizarMotorizacao(entrada)).toBe(entrada.toUpperCase());
+  });
+
+  it('vírgula sozinha vira ponto, e a forma NÃO fica vazia', () => {
+    expect(normalizarMotorizacao(',')).toBe('.');
+  });
+
+  it('a troca da vírgula é só da motorização: no nome de marca e modelo ela fica', () => {
+    expect(normalizarTexto('1,5')).toBe('1,5');
+    expect(normalizarTexto('1，5')).toBe('1,5');
+  });
+});
+
+describe('normalizarTexto, como o DOC-10 §4.1 a usa', () => {
+  it.each([['N-BOX'], ['N BOX'], ['NBOX'], ['Ｎ－ＢＯＸ']])('%s é NBOX', (entrada) => {
+    expect(normalizarTexto(entrada)).toBe('NBOX');
+  });
+
+  it('CR-V e CRV são o mesmo', () => {
+    expect(normalizarTexto('CR-V')).toBe(normalizarTexto('CRV'));
+  });
+
+  it('acento NÃO é dobrado: limite conhecido 2', () => {
+    expect(normalizarTexto('Citroën')).not.toBe(normalizarTexto('Citroen'));
+  });
+
+  it('escritas diferentes NÃO se encontram: limite conhecido 3', () => {
+    expect(normalizarTexto('Fit')).not.toBe(normalizarTexto('フィット'));
   });
 });
