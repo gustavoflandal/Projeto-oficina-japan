@@ -2,6 +2,13 @@
 
 Estado: **Aceita** · 24/12/2026 · Afirmada pelo dono do projeto
 
+> **O que o dono afirmou, e o que veio depois.** Ele afirmou **o caminho**: desligar o `FORCE` das duas
+> tabelas, acrescentar a chave e religar na mesma transação, com as alternativas recusadas abaixo. Duas
+> partes deste documento **foram acrescentadas depois, pelo controlador**, e estão marcadas no lugar:
+> a seção "o que este caminho NÃO protege", que é **medição** e não decisão, e o **item 4** das
+> exigências, que é **decisão do controlador** e aguarda afirmação do dono. Apontado pela revisão da
+> Task 5 — sem esta nota, o documento dava por afirmado o que o dono não viu.
+
 ## Contexto
 
 A CAD-2A precisa ligar o veículo a marca, modelo e motorização por **chave estrangeira composta**,
@@ -67,6 +74,8 @@ tabela de oficina, não só para esta.
 
 ## O que este caminho NÃO protege — medido na CAD-2A Task 5
 
+*Acrescentado pelo controlador em 24/12/2026, depois da afirmação. É medição, não decisão: descreve o que foi observado, e não muda o caminho escolhido.*
+
 **A chave composta não confere linha com coluna nula.** Medido ao plantar o defeito: com a coluna da
 chave anulável, a migração entrou **sobre tabela povoada**, pelo caminho deste ADR, com as chaves
 **validadas de verdade** — porque não havia o que conferir nas linhas antigas.
@@ -82,7 +91,7 @@ do dado antigo.
 2. **Defeito plantado** mostrando que o contrato de tabelas acusa a ausência do religar.
 3. Não afirmar em teste **só** o código de erro `42704`: a Task 4 mediu que ele vira `22P02` em conexão
    reaproveitada, conforme o estado da conexão.
-4. **Emenda de 24/12/2026, da Task 5:** a migração traz, no fim, um bloco que **falha se o `FORCE` não
+4. **Emenda de 24/12/2026, da Task 5 — `[DECISÃO DO CONTROLADOR, aguarda o dono]`:** a migração traz, no fim, um bloco que **falha se o `FORCE` não
    estiver de volta** nas tabelas que ela desligou. Assim o `COMMIT` se torna impossível em produção, em
    vez de o esquecimento ser pego depois por teste. O item 2 continua valendo — os dois juntos, porque o
    bloco protege a migração que o tem, e o contrato protege as que esquecerem o bloco.
