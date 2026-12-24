@@ -3,7 +3,7 @@
 Um arquivo por decisão, no modelo de `docs/_modelos/adr-modelo.md`. Decisão não registrada não
 vale. ADR não se apaga: substitui-se.
 
-Último número usado: **0032**.
+Último número usado: **0033**.
 
 | ADR | Decisão | Estado |
 | --- | --- | --- |
@@ -39,6 +39,7 @@ vale. ADR não se apaga: substitui-se.
 | 0030 | O catálogo identifica o modelo por marca, modelo, ano e motorização | Aceita |
 | 0031 | Envio de arquivo em corpo bruto; `multipart/form-data` recusado | Aceita |
 | 0032 | A base de marcas e modelos entra como uso global, lida por função | Aceita |
+| 0033 | A primeira grafia cadastrada é a que vale; adoção silenciosa | Aceita |
 
 ## Leitura a confirmar
 
