@@ -11,7 +11,9 @@ define o modelo (ADR-0017).
 | FND-2 | Inquilino, usuário, autenticação, RLS e isolamento verificado por teste | FND-1 | Alta |
 | FND-3 | i18n completo, português 100%, formatação de iene e data em JST | FND-2 | Média |
 | CAD-1 | Clientes e veículos | FND-2 | Média |
-| CAT-1 | Catálogo de serviços e peças, taxa-hora e tempo padrão | CAD-1 | Média |
+| CAD-2A | Marcas e modelos: base, acréscimo da oficina, adoção e migração do veículo | CAD-1 | Alta |
+| CAD-2B | Documentos técnicos da oficina ligados a modelo | CAD-2A | Alta |
+| CAT-1 | Catálogo de serviços e peças, taxa-hora e tempo padrão | CAD-2A | Média |
 | OS-1A | Ordem de serviço: estrutura, linhas, cálculo, imposto de consumo | CAT-1 | Alta |
 | OS-1B | Orçamento e OS em PDF A4, recebimento simples, mecânico responsável | OS-1A | Média |
 | SHA-1 | Aviso de shaken: lista por dias restantes, marcação e registro de aviso | CAD-1 | Média |

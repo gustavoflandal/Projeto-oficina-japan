@@ -212,3 +212,29 @@ fica como candidata se o uso real mostrar arquivamento por engano.
 Pela `RN-03-003`, desarquivar faz o veículo voltar a existir **ativo**, então cadastrar a mesma placa
 de novo continua recusado — agora como placa **repetida**, não como placa de arquivado. O fecho é o
 veículo voltar à operação: ele reaparece na lista dos dois papéis e volta a ser editável.
+| LACUNA-024 | Conteúdo da base de marcas e modelos: quem compila a lista, de que fonte, e com que direito de uso. Não bloqueia a construção — com a base vazia o módulo funciona igual, e cada oficina cadastra o que usa. Aberta na CAD-1B, ao escrever o DOC-10 | Antes de entregar o produto a uma oficina de verdade | Aberta |
+| LACUNA-025 | Reclamação sobre material enviado. Se uma oficina enviar manual de fabricante apesar da regra, apagar não existe no projeto, e não há termo de uso nem procedimento de retirada. Aberta na CAD-1B, ao escrever o DOC-10 | Antes do primeiro envio de arquivo real | Aberta |
+| LACUNA-026 | Oficina que chega ao teto de espaço não tem como liberar: o documento arquivado continua contando e apagar não existe. Aberta na CAD-1B, ao escrever o DOC-10 | Quando a primeira oficina chegar perto do teto | Aberta |
+| LACUNA-027 | Backup e restauração com arquivo dentro do banco. O ADR-0029 aceitou o custo; o procedimento e a janela não existem. Aberta na CAD-1B, ao escrever o DOC-10 | Antes de hospedar para uma oficina de verdade | Aberta |
+| LACUNA-028 | HEIC. O celular da Apple fotografa em HEIC por padrão, e não foi medido se o navegador converte para JPEG ao enviar. Se não converter, **toda foto de iPhone é recusada**. Aberta na CAD-1B, ao escrever o DOC-10 | Sessão de implementação do DOC-10, por medição | Aberta |
+
+
+## LACUNA-024 a 028 — abertas pelo DOC-10
+
+As cinco saíram de escrever a especificação de marcas, modelos e documentos técnicos, em 23/12/2026.
+O detalhe de cada uma está no **DOC-10**, nas regras e premissas que as citam; aqui ficam o resumo e o
+momento de decidir.
+
+Duas merecem destaque por mudarem o que se pode fazer, não só o que falta decidir:
+
+- A **LACUNA-028 (HEIC)** é medição, não decisão. Se o navegador do iPhone não converter, toda foto
+  tirada de iPhone é recusada — e oficina pequena fotografa com o telefone que tem na mão. Tem de ser
+  medida **antes** de a tela de documento ser construída, não depois.
+- A **LACUNA-025** existe porque **apagar não existe neste projeto**. A regra diz que documento é
+  material da própria oficina; se alguém enviar manual de fabricante assim mesmo, hoje não há nem
+  termo de uso nem caminho de retirada. Isso precisa existir antes do primeiro arquivo real, não
+  depois de uma reclamação.
+
+E uma extensão importante da **LACUNA-001 (APPI)**: ela passa a bloquear também o **primeiro arquivo
+real**, não só o cadastro. Foto de oficina carrega placa, rosto e, às vezes, o próprio 車検証 — que é
+documento com dado pessoal.

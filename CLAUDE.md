@@ -31,9 +31,9 @@ veículo, migração `0007`, filtro de arquivados. Relatório em `docs/relatorio
 **Próxima sessão, já decidida com o dono:** catálogo de **marcas e modelos**, com **documentos técnicos
 da própria oficina** anexados — material que a oficina escreve, nunca manual de fabricante. O catálogo
 vem com base entregue por nós e cada oficina acrescenta o que falta, a lista sugere mas **aceita nome
-novo**, e o modelo nasce já pensando em peça e serviço, o que exige **ano, versão e motorização**.
-Precisa de especificação própria antes de qualquer código: é hierarquia, não duas tabelas, e traz
-armazenamento de arquivo, que o sistema ainda não tem.
+novo**, e o modelo nasce já pensando em peça e serviço, com **ano e motorização** (ADR-0030; o katashiki ficou de fora, e a consequência está escrita lá).
+A especificação é o **DOC-10**, em rascunho para revisão. Arquivo é `bytea` sob RLS; objeto grande é
+proibido (ADR-0029, com a medição do vazamento).
 
 Os **ADR-0024, 0025 e 0026**, sobre a sessão, foram **afirmados pelo dono em 23/12/2026**. Com isso o
 furo entre oficinas da revisão da CAD-1A (aba esquecida gravando na oficina de quem entrou) está

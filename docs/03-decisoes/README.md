@@ -3,7 +3,7 @@
 Um arquivo por decisão, no modelo de `docs/_modelos/adr-modelo.md`. Decisão não registrada não
 vale. ADR não se apaga: substitui-se.
 
-Último número usado: **0028**.
+Último número usado: **0032**.
 
 | ADR | Decisão | Estado |
 | --- | --- | --- |
@@ -35,6 +35,10 @@ vale. ADR não se apaga: substitui-se.
 | 0026 | A marca da sessão viaja no pedido | Aceita |
 | 0027 | Arquivado: o mecânico vê ao abrir o veículo, não na lista | Aceita |
 | 0028 | Filtro de veículo arquivado na lista, só para o dono | Aceita |
+| 0029 | Documento técnico em `bytea`, nunca em objeto grande | Aceita |
+| 0030 | O catálogo identifica o modelo por marca, modelo, ano e motorização | Aceita |
+| 0031 | Envio de arquivo em corpo bruto; `multipart/form-data` recusado | Aceita |
+| 0032 | A base de marcas e modelos entra como uso global, lida por função | Aceita |
 
 ## Leitura a confirmar
 
