@@ -20,8 +20,8 @@ const DISTANCIA_ATE_O_KATAKANA = 0x60;
 const SEPARADORES = /[\p{Pd}\u2212\u30FB\u30FC]/gu;
 const PARENTESES = /[()]/g;
 
-/** A vírgula e a de largura total (U+FF0C), como o DOC-10 §4.1 as nomeia. */
-const VIRGULAS = /[,\uFF0C]/g;
+/** Só a ASCII: é aplicada depois do NFKC, que já dobrou nela as outras formas de vírgula. */
+const VIRGULAS = /,/g;
 
 /** `袖ヶ浦` e `袖ケ浦` são a mesma região, e as duas grafias circulam. */
 const KE_PEQUENO = /\u30F6/g;
@@ -82,12 +82,14 @@ export function normalizarTexto(texto: string): string {
 }
 
 /**
- * Motorização (RN-10-006): a vírgula vira ponto antes de `normalizarTexto`, porque "1,5" e "1.5" são
- * o mesmo motor. É a única dobra: unidade fica como foi escrita ("1.5", "1.5L" e "1500cc" são três
+ * Motorização (RN-10-006): a vírgula vira ponto, porque "1,5" e "1.5" são o mesmo motor. A troca
+ * fica DEPOIS de `normalizarTexto`, e não inverta: o NFKC dobra `，`, `︐` (U+FE10) e `﹐` (U+FE50)
+ * em vírgula ASCII, e trocar antes deixaria as formas de compatibilidade virarem vírgula já passada
+ * a troca. É a única dobra: unidade fica como foi escrita ("1.5", "1.5L" e "1500cc" são três
  * entradas), limite conhecido e registrado no DOC-10 §4.1.
  */
 export function normalizarMotorizacao(texto: string): string {
-  return normalizarTexto(texto.replace(VIRGULAS, '.'));
+  return normalizarTexto(texto).replace(VIRGULAS, '.');
 }
 
 export function normalizarTelefone(texto: string): string {

@@ -343,6 +343,13 @@ describe('normalizarMotorizacao (RN-10-006)', () => {
     expect(normalizarMotorizacao('1,5 / 2,0，3，0')).toBe('1.5/2.0.3.0');
   });
 
+  it.each([
+    ['U+FE10, vírgula de apresentação vertical', '1\uFE105'],
+    ['U+FE50, vírgula pequena', '1\uFE505'],
+  ])('%s vira ponto: o NFKC a dobra em vírgula antes da troca', (_caso, entrada) => {
+    expect(normalizarMotorizacao(entrada)).toBe('1.5');
+  });
+
   it('NÃO dobra unidade: é o limite conhecido 1 do plano', () => {
     const formas = ['1.5', '1.5L', '1500cc', '1NZ'].map(normalizarMotorizacao);
     expect(formas).toEqual(['1.5', '1.5L', '1500CC', '1NZ']);
