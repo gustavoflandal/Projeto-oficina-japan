@@ -1,9 +1,15 @@
 # DOC-10 — Marcas, modelos e documentos técnicos
 
-Estado: Rascunho para revisão · 23/12/2026
+Estado: **Aprovado pelo dono do projeto em 23/12/2026** · escrito em 23/12/2026
+
+As **17 premissas** do §8 foram aprovadas junto com o documento. Três delas foram postas na frente do
+dono, nomeadas, antes da aprovação: o ano fica só no veículo e o catálogo não guarda faixa de anos
+(P3); documento é título mais texto opcional mais arquivo opcional, então dá para anotar sem anexar
+(P6); e o teto de 500 MB por oficina, com o arquivado contando (P13). As demais foram aprovadas como
+escritas.
 
 As regras globais do DOC-00 §4 valem sem repetição aqui. Decisões que regem este módulo:
-ADR-0029 (documento em `bytea`, objeto grande proibido), ADR-0030 (a chave do catálogo), ADR-0020
+ADR-0029 (documento em `bytea`, objeto grande proibido), ADR-0030 (a chave do catálogo), ADR-0031 (corpo do envio de arquivo) e ADR-0032 (a base como uso global, lida por função), ADR-0020
 (papéis), ADR-0028 (filtro de arquivados, só do dono), ADR-0021 e ADR-0026 (sessão e marca de
 sessão no pedido que grava).
 
@@ -295,7 +301,7 @@ uma. Tabela nova sem esse teste é tabela não entregue.
 | ID | Regra | Classificação |
 | --- | --- | --- |
 | RN-10-001 | Marca, modelo, motorização, documento técnico e conteúdo de documento são dado de oficina: coluna `empresa_id` **não nula**, `ENABLE` e `FORCE ROW LEVEL SECURITY`, política estrita aplicada por `plataforma.aplicar_rls`, sob a RG-001 e a proibição 13 do DOC-00 §7. Consulta sem contexto de oficina **falha**; não devolve zero linhas. | `[INVIOLÁVEL]` |
-| RN-10-002 | A base é de plataforma e **não guarda dado de oficina**: `plataforma.marca_base` e `plataforma.modelo_base` não têm coluna de oficina nem coluna que aponte para tabela de oficina. Não têm política nenhuma — nem `USING (true)`. A aplicação recebe só `select`; `insert`, `update` e `delete` pelo papel da aplicação falham por falta de concessão. Só migração escreve nelas. **Uma tabela única com oficina anulável, e política com `IS NULL OR`, é proibida.** | `[INVIOLÁVEL]` |
+| RN-10-002 | A base é de plataforma e **não guarda dado de oficina**: `plataforma.marca_base` e `plataforma.modelo_base` não têm coluna de oficina nem coluna que aponte para tabela de oficina. Não têm política nenhuma — nem `USING (true)`. **A aplicação não recebe privilégio nenhum sobre elas** e não as lê direto: ela executa uma função de leitura, no desenho que o contrato já usa para a leitura de autenticação (ADR-0032). `insert`, `update` e `delete` pelo papel da aplicação falham por falta de concessão, e `select` também. Só migração escreve nelas. **Uma tabela única com oficina anulável, e política com `IS NULL OR`, é proibida.** | `[INVIOLÁVEL]` |
 | RN-10-003 | Veículo, documento e qualquer referência futura apontam **só para linha da oficina**, nunca para a base. Escolher uma sugestão que veio da base **cria a linha na oficina** (adoção), com o nome como a base o escreve; a marca da base é adotada junto quando o modelo adotado é dela. | `[INVIOLÁVEL]` |
 | RN-10-004 | Toda chave estrangeira entre tabelas deste módulo, e do veículo para elas, **carrega a oficina**: modelo → marca, motorização → modelo, veículo → modelo, documento → marca ou modelo, conteúdo → documento. A do veículo para a motorização carrega **também o modelo**, de modo que o banco recuse veículo de um modelo com motorização de outro. A conferência de chave estrangeira não passa pela RLS; sem a oficina na chave, uma linha de uma oficina se ligaria a linha de outra sem política nenhuma ser violada. | `[INVIOLÁVEL]` |
 | RN-10-005 | Não se repete, comparado pela forma normalizada: marca dentro da oficina; modelo dentro da marca; motorização dentro do modelo. Na base, marca; e modelo dentro da marca. **Quem garante é índice único no banco**, inteiro e não parcial — o nome de linha arquivada continua ocupado. Conferência em aplicação antes de gravar não é a garantia e não a substitui. | `[INVIOLÁVEL]` |
