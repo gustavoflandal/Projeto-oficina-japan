@@ -26,14 +26,33 @@ function arquivosDe(pasta: string): string[] {
   });
 }
 
-/** Todo código que o backend escreve entre aspas, dos módulos que já têm tela. */
+/**
+ * Os prefixos varridos. `MMO` (marcas e modelos) entrou ANTES de o módulo ter tela, de propósito:
+ * é esta rede que acusa o código que a Task 7 ou a 8 da CAD-2A deixar sem texto (RG-008).
+ */
+const PREFIXOS = ['SEG', 'CLI', 'VEI', 'MMO', 'API'] as const;
+const CODIGO_ENTRE_ASPAS = new RegExp(`'((?:${PREFIXOS.join('|')})_[A-Z0-9_]+)'`, 'g');
+
+/** Os de marcas e modelos que o backend emite hoje, um a um: a varredura tem de achar todos. */
+const DE_MARCAS_E_MODELOS = [
+  'MMO_MARCA_OBRIGATORIA',
+  'MMO_MODELO_OBRIGATORIO',
+  'MMO_NOME_OBRIGATORIO',
+  'MMO_NOME_SO_SEPARADOR',
+  'MMO_NAO_ENCONTRADO',
+  'MMO_NOME_REPETIDO',
+  'MMO_NOME_DE_ARQUIVADO',
+  'MMO_LINHA_ARQUIVADA',
+  'MMO_NOME_ANTIGO_NA_BASE',
+  'MMO_NOME_NOVO_NA_BASE',
+] as const;
+
+/** Todo código que o backend escreve entre aspas, dos prefixos varridos. */
 function codigosDoBackend(): string[] {
   const raiz = new URL('../../../backend/src', import.meta.url).pathname;
   const achados = new Set<string>();
   for (const arquivo of arquivosDe(raiz)) {
-    for (const achado of readFileSync(arquivo, 'utf8').matchAll(
-      /'((?:SEG|CLI|VEI|API)_[A-Z0-9_]+)'/g,
-    )) {
+    for (const achado of readFileSync(arquivo, 'utf8').matchAll(CODIGO_ENTRE_ASPAS)) {
       achados.add(achado[1]!);
     }
   }
@@ -46,12 +65,27 @@ describe('código de erro da API vira texto, nunca código cru na tela (RG-008, 
     expect(chaveDoCodigo(codigo)).not.toBe(CHAVE_DE_CODIGO_DESCONHECIDO);
   });
 
-  test('todo código que o backend emite hoje — segurança, cliente e os genéricos — tem texto próprio', () => {
+  test('todo código que o backend emite hoje — segurança, cliente, veículo, marcas e modelos e os genéricos — tem texto próprio', () => {
     const doBackend = codigosDoBackend();
     // A procura não é vazia: se o backend mudar de lugar, este teste não passa por não achar nada.
     expect(doBackend).toEqual(expect.arrayContaining([...EXIGIDOS]));
     expect(doBackend.length).toBeGreaterThanOrEqual(20);
     expect(doBackend.filter((codigo) => !CODIGOS_COM_TEXTO.includes(codigo))).toEqual([]);
+  });
+
+  test('a varredura alcança a família de marcas e modelos: acha os dez códigos de hoje, e cada um tem texto próprio, diferente do genérico', () => {
+    const achados = codigosDoBackend().filter((codigo) => codigo.startsWith('MMO_'));
+    // Igualdade, e não "contém": código novo do módulo cai aqui até ganhar texto e entrar na lista.
+    expect(achados).toEqual([...DE_MARCAS_E_MODELOS].sort());
+    for (const codigo of DE_MARCAS_E_MODELOS) {
+      expect(CODIGOS_COM_TEXTO, codigo).toContain(codigo);
+      expect(chaveDoCodigo(codigo), codigo).not.toBe(CHAVE_DE_CODIGO_DESCONHECIDO);
+    }
+  });
+
+  test('dois códigos de marcas e modelos não dividem o mesmo texto', () => {
+    const chaves = DE_MARCAS_E_MODELOS.map(chaveDoCodigo);
+    expect(new Set(chaves).size).toBe(DE_MARCAS_E_MODELOS.length);
   });
 
   test.each(IDIOMAS)(

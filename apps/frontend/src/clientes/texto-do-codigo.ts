@@ -4,8 +4,10 @@
  * A API não manda texto: manda um código estável, e a interface o traduz. Código que a tela não
  * conhece cai num texto genérico — o código cru nunca aparece no balcão (RG-010).
  *
- * `texto-do-codigo.spec.ts` lê o backend e reprova código de segurança, de cliente ou genérico que
- * exista lá e não esteja aqui, e código daqui que lá não exista mais. Módulo novo com tela nova acrescenta o prefixo dele naquele teste.
+ * `texto-do-codigo.spec.ts` lê o backend e reprova código de segurança, de cliente, de veículo, de
+ * marcas e modelos ou genérico que exista lá e não esteja aqui, e código daqui que lá não exista
+ * mais. Módulo novo acrescenta o prefixo dele naquele teste ANTES de a tela dele existir: é a rede
+ * que acusa o texto esquecido.
  */
 import type { ChaveDeTexto } from '../i18n/dicionario-pt';
 
@@ -33,6 +35,18 @@ const CHAVES = {
   // Avisos, que não bloqueiam (RN-03-005, RN-03-009).
   VEI_PLACA_NAO_PARECE_JAPONESA: 'aviso.veiculo.placa-nao-parece-japonesa',
   VEI_QUILOMETRAGEM_MENOR: 'aviso.veiculo.quilometragem-menor',
+  // Marcas, modelos e motorizações (DOC-10).
+  MMO_MARCA_OBRIGATORIA: 'erro.catalogo.marca-obrigatoria',
+  MMO_MODELO_OBRIGATORIO: 'erro.catalogo.modelo-obrigatorio',
+  MMO_NOME_OBRIGATORIO: 'erro.catalogo.nome-obrigatorio',
+  MMO_NOME_SO_SEPARADOR: 'erro.catalogo.nome-so-separador',
+  MMO_NAO_ENCONTRADO: 'erro.catalogo.nao-encontrado',
+  MMO_NOME_REPETIDO: 'erro.catalogo.nome-repetido',
+  MMO_NOME_DE_ARQUIVADO: 'erro.catalogo.nome-de-arquivado',
+  MMO_LINHA_ARQUIVADA: 'erro.catalogo.linha-arquivada',
+  // Avisos do renomear, que não bloqueiam (ADR-0035).
+  MMO_NOME_ANTIGO_NA_BASE: 'aviso.catalogo.nome-antigo-na-base',
+  MMO_NOME_NOVO_NA_BASE: 'aviso.catalogo.nome-novo-na-base',
   // Guarda de acesso (RG-016) e cadastro de usuário.
   SEG_SEM_PERMISSAO: 'erro.sem-permissao',
   SEG_NAO_AUTENTICADO: 'erro.sessao-encerrada',

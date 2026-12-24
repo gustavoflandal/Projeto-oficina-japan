@@ -145,6 +145,11 @@ export const dicionarioPt = {
     'Gravado. Esta placa não parece uma placa japonesa: confira se foi digitada certa.',
   'aviso.veiculo.quilometragem-menor':
     'Gravado. A quilometragem ficou menor que a anterior: confira se foi digitada certa.',
+  // ADR-0035: renomear marca ou modelo avisa, e não impede. O texto diz que gravou.
+  'aviso.catalogo.nome-antigo-na-base':
+    'Gravado. O nome antigo faz parte da lista de marcas e modelos que vem com o sistema, e por isso volta a ser sugerido no balcão: quem o escolher cria outro cadastro, separado deste. Se for uma marca, os modelos que vêm com o sistema deixam de ser sugeridos dentro dela.',
+  'aviso.catalogo.nome-novo-na-base':
+    'Gravado. Este nome faz parte da lista de marcas que vem com o sistema: os modelos dela passam a ser sugeridos dentro desta marca. O nome fica escrito como você digitou.',
 
   // Erros. A API manda código; a tela mostra texto (`clientes/texto-do-codigo.ts`).
   'erro.indisponivel': 'Não foi possível concluir agora. Tente de novo em instantes.',
@@ -180,6 +185,20 @@ export const dicionarioPt = {
   'erro.veiculo.vencimento-esvaziado':
     'A data do shaken está vazia. Escreva a data, ou marque a opção de deixar o veículo sem ela.',
   'erro.veiculo.nao-encontrado': 'Veículo não encontrado. Volte para a lista e procure de novo.',
+  // Marcas, modelos e motorizações (DOC-10).
+  'erro.catalogo.marca-obrigatoria': 'Informe a marca.',
+  'erro.catalogo.modelo-obrigatorio': 'Informe o modelo.',
+  'erro.catalogo.nome-obrigatorio': 'Informe o nome.',
+  'erro.catalogo.nome-so-separador':
+    'O nome precisa ter letras ou números. Só traço ou ponto não identifica nada.',
+  'erro.catalogo.nao-encontrado':
+    'Não encontrado. Volte para a lista de marcas e modelos e procure de novo.',
+  'erro.catalogo.nome-repetido':
+    'Esse nome já existe aqui. Letras maiúsculas, espaços e traços não fazem um nome diferente.',
+  'erro.catalogo.nome-de-arquivado':
+    'Esse nome já existe aqui, em um cadastro que está arquivado — por isso ele não aparece na lista. Mostre os arquivados para achá-lo e desarquivar.',
+  'erro.catalogo.linha-arquivada':
+    'O que está arquivado não muda de nome. Desarquive, corrija o nome e arquive de novo.',
   'erro.dado-invalido':
     'Algum campo não foi aceito. Confira o que foi digitado, em especial o tamanho dos textos, e tente de novo.',
   'erro.sem-permissao': 'Seu usuário não tem permissão para isso. Só o dono da oficina pode fazer.',
