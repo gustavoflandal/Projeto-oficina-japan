@@ -274,6 +274,14 @@ no mesmo modelo. O passo mora no mesmo arquivo, ao lado das outras formas, e com
 > a precisar só da vírgula ASCII, porque `，` já virou `,` no caminho. A intenção da regra não mudou;
 > mudou a ordem, que a especificação não deveria ter fixado.
 
+**O piso do banco é segunda trava, e é parcial — de propósito.** Ele recusa nome vazio, nome só de
+separador, forma crua de largura total (U+FF01–FF5E) e kana de meia largura (U+FF61–FF9F), que são as
+formas que o teclado japonês de fato produz. **Não** recusa minúscula fora de `a–z`, invisível,
+seletor de variação, ligadura nem caractere circulado. Fechar a fresta exigiria reimplementar
+`normalizarTexto` em SQL, e **duas implementações divergem** — a divergência é pior que a fresta. O que
+o piso pega e o que não pega está escrito na própria migração e **travado em teste**: se algum desses
+casos passar a ser recusado, o teste cai e o comentário tem de mudar junto.
+
 Como nas demais tabelas, quem calcula a forma é a **aplicação**; o banco guarda, com ordenação `"C"`,
 indexa e garante a unicidade. As linhas da base chegam por migração com a forma já calculada pela
 mesma função, e um teste de integração recalcula todas e compara: se a base trouxer forma calculada
