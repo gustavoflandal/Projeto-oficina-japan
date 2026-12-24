@@ -24,6 +24,13 @@
  * 6. o laço de `acharOuCriar` contra o renomear da rota do dono, nos três níveis, com a espera
  *    vista no servidor (`pg_blocking_pids`), e o que acontece com a base quando a marca muda de
  *    nome.
+ *
+ * Da rodada de correção da Task 6 (ADR-0035, com a correção de 24/12/2026):
+ * 7. linha arquivada não é renomeada, e o nome arquivado não volta pela base (RN-10-012);
+ * 8. o renomear avisa o que a mudança de forma faz com a base, e o aviso não impede nada;
+ * 9. nome ocupado por linha arquivada tem código próprio, com a dona do nome (ADR-0028);
+ * 10. o renomear espera, no índice único, o balcão que gravou o nome novo sem confirmar;
+ * 11. o impasse a três existe, e o desfecho dele não perde dado — medido, não eliminado.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -1909,6 +1916,7 @@ describe('A tela do dono — só o dono muda (RN-10-017 [INVIOLÁVEL], ADR-0020)
       id: modeloId,
       nome: 'Corolla',
       arquivado: false,
+      avisos: [],
     });
   });
 
@@ -2064,6 +2072,7 @@ describe('A tela do dono — renomear (RN-10-018, RN-10-005 [INVIOLÁVEL])', () 
       id: marca.id,
       nome: 'Toyota',
       arquivado: false,
+      avisos: [],
     });
     // A forma muda aqui: "corola" para "Corolla".
     await renomeado(oficina, 'modelo', modelo.id, 'Corolla');
@@ -2121,6 +2130,7 @@ describe('A tela do dono — renomear (RN-10-018, RN-10-005 [INVIOLÁVEL])', () 
       id: marcaId,
       nome: 'Toyota',
       arquivado: false,
+      avisos: [],
     });
     const depois = await admin.query(`select alterado_em from oficina.marca where id = $1`, [
       marcaId,
@@ -2129,29 +2139,70 @@ describe('A tela do dono — renomear (RN-10-018, RN-10-005 [INVIOLÁVEL])', () 
     expect(await auditoriasDe(oficina, 'EDITAR')).toEqual([]);
   });
 
-  test('renomear para o nome de uma linha ARQUIVADA do mesmo nível é 409: o nome arquivado continua ocupado', async () => {
+  test('renomear para o nome de uma linha ARQUIVADA do mesmo nível é 409 MMO_NOME_DE_ARQUIVADO, com a dona do nome em detalhes — nos três níveis; desarquivada, volta a ser MMO_NOME_REPETIDO (ADR-0028)', async () => {
     const oficina = await oficinaNova();
     const velho = await resolver(oficina, 'Toyota', 'Probox', '1.5');
     const novo = await resolver(oficina, 'Tojota', 'Pro', '1.3');
     // A motorização que disputa o nome mora no mesmo modelo da arquivada.
     const irma = (await resolver(oficina, 'Toyota', 'Probox', '1.8')).motorizacaoId!;
     const irmao = (await resolver(oficina, 'Toyota', 'Pro-bos')).modeloId;
-    await mudado(oficina, 'marca', velho.marcaId, 'arquivar');
-    await mudado(oficina, 'modelo', velho.modeloId, 'arquivar');
+    // De baixo para cima, e a disputa de cima para baixo: quando a motorização e o modelo são
+    // disputados, os níveis de cima deles já estão arquivados — e isso não muda a recusa.
     await mudado(oficina, 'motorizacao', velho.motorizacaoId!, 'arquivar');
-    for (const [nivel, id, nome] of [
-      ['marca', novo.marcaId, 'toyota'],
-      ['modelo', irmao, 'probox'],
-      ['motorizacao', irma, '1.5'],
-    ] as const) {
+    await mudado(oficina, 'modelo', velho.modeloId, 'arquivar');
+    await mudado(oficina, 'marca', velho.marcaId, 'arquivar');
+    const casos = [
+      ['marca', novo.marcaId, 'toyota', velho.marcaId],
+      ['modelo', irmao, 'probox', velho.modeloId],
+      ['motorizacao', irma, '1,5', velho.motorizacaoId!],
+    ] as const;
+    const antes = JSON.stringify([await catalogoDe(oficina), await auditoriaDe(oficina)]);
+    for (const [nivel, id, nome, dona] of casos) {
       const resposta = await renomear(oficina.dono, nivel, id, nome);
       expect(resposta.status, nivel).toBe(409);
-      expect(resposta.body, nivel).toMatchObject({ codigo: 'MMO_NOME_REPETIDO' });
+      // O identificador da dona do nome é para a tela levar até ela; é da própria oficina.
+      expect(resposta.body, nivel).toEqual({
+        codigo: 'MMO_NOME_DE_ARQUIVADO',
+        campo: 'nome',
+        detalhes: { nivel, linha: dona },
+        correlacao: expect.any(String),
+      });
     }
-    // E o arquivado continua arquivado, com o nome dele.
+    // Nada foi gravado nem auditado, e o arquivado continua arquivado, com o nome dele.
+    expect(JSON.stringify([await catalogoDe(oficina), await auditoriaDe(oficina)])).toBe(antes);
     expect((await catalogoDe(oficina)).marca.filter((m) => m.arquivado)).toMatchObject([
       { id: velho.marcaId, nome: 'Toyota' },
     ]);
+    // O caminho que o código abre: o dono desarquiva a dona do nome pelo identificador recebido.
+    // Aí o nome está ocupado por linha à vista, e a recusa volta a ser a de nome repetido.
+    for (const [nivel, id, nome, dona] of casos) {
+      await mudado(oficina, nivel, dona, 'desarquivar');
+      const resposta = await renomear(oficina.dono, nivel, id, nome);
+      expect(resposta.status, nivel).toBe(409);
+      expect(resposta.body, nivel).toEqual({
+        codigo: 'MMO_NOME_REPETIDO',
+        campo: 'nome',
+        detalhes: { nivel },
+        correlacao: expect.any(String),
+      });
+    }
+  });
+
+  test('nome ocupado por linha arquivada de OUTRA marca, ou de OUTRA oficina, não é recusa nenhuma: a dona procurada é a do mesmo nível de cima (RG-001)', async () => {
+    const a = await oficinaNova();
+    const b = await oficinaNova();
+    const naToyota = (await resolver(a, 'Toyota', 'Probox')).modeloId;
+    const naHonda = (await resolver(a, 'Honda', 'Fit')).modeloId;
+    await mudado(a, 'modelo', naToyota, 'arquivar');
+    const daB = await resolver(b, 'Lancia', 'Delta');
+    await mudado(b, 'marca', daB.marcaId, 'arquivar');
+    const retratoDaB = JSON.stringify(await catalogoDe(b));
+    expect((await renomear(a.dono, 'modelo', naHonda, 'probox')).status).toBe(200);
+    const marcaDaA = (await linhaDe(a, 'marca', 'Honda')).id;
+    const resposta = await renomear(a.dono, 'marca', marcaDaA, 'lancia');
+    expect(resposta.status).toBe(200);
+    expect(JSON.stringify(resposta.body)).not.toContain(daB.marcaId);
+    expect(JSON.stringify(await catalogoDe(b))).toBe(retratoDaB);
   });
 
   test('o mesmo nome em OUTRA marca é aceito; nome que só existe em OUTRA OFICINA é aceito, e a resposta é a de um nome inédito', async () => {
@@ -2164,6 +2215,7 @@ describe('A tela do dono — renomear (RN-10-018, RN-10-005 [INVIOLÁVEL])', () 
       id: fit,
       nome: 'Vitz',
       arquivado: false,
+      avisos: [],
     });
 
     // A B tem a marca "Lancia" e o modelo "Ypsilon" na Honda dela; a A não tem nenhum dos dois.
@@ -2674,7 +2726,13 @@ describe('A tela do dono — renomear e a base (o caso que o ADR-0033 deixou em 
     expect(await sugeridos(s, { nivel: 'marca', termo: 'suz' })).toEqual(['Suzuki']);
     const baseAntes = await retratoDaBase();
 
-    await renomeado(oficina, 'marca', marca.id, 'Suzuki Motors');
+    // ADR-0035: a resposta avisa que o nome que a linha deixou é da base. Não impede nada.
+    expect(await renomeado(oficina, 'marca', marca.id, 'Suzuki Motors')).toEqual({
+      id: marca.id,
+      nome: 'Suzuki Motors',
+      arquivado: false,
+      avisos: ['MMO_NOME_ANTIGO_NA_BASE'],
+    });
 
     // O veículo continua na mesma linha, e mostra o nome novo.
     expect(await fichaDoCarro(s, carro.id)).toMatchObject({
@@ -2717,7 +2775,14 @@ describe('A tela do dono — renomear e a base (o caso que o ADR-0033 deixou em 
     expect(await sugeridos(s, { nivel: 'marca', termo: 'suzuk' })).toEqual(['Suzuky', 'Suzuki']);
 
     // O dono corrige, e escreve em minúsculas. Renomear não adota a grafia da base.
-    expect(await renomeado(oficina, 'marca', marcaId, 'suzuki')).toMatchObject({ nome: 'suzuki' });
+    // ADR-0035: a resposta avisa que o nome novo é da base — e aqui os modelos da base PASSAM a
+    // aparecer, que é o contrário do que acontece no caso acima.
+    expect(await renomeado(oficina, 'marca', marcaId, 'suzuki')).toEqual({
+      id: marcaId,
+      nome: 'suzuki',
+      arquivado: false,
+      avisos: ['MMO_NOME_NOVO_NA_BASE'],
+    });
 
     expect(await sugeridos(s, { nivel: 'marca', termo: 'suzuk' })).toEqual(['suzuki']);
     // O modelo da oficina primeiro; o que falta, da base; "Jimny" da base não repete o "jimny".
@@ -2730,7 +2795,9 @@ describe('A tela do dono — renomear e a base (o caso que o ADR-0033 deixou em 
   test('renomear um modelo adotado: o nome antigo volta pela base dentro da marca, como segunda linha', async () => {
     const oficina = await oficinaNova();
     const { marcaId, modeloId } = await resolver(oficina, 'Suzuki', 'Jimny');
-    await renomeado(oficina, 'modelo', modeloId, 'Jimny Sierra');
+    expect((await renomeado(oficina, 'modelo', modeloId, 'Jimny Sierra')).avisos).toEqual([
+      'MMO_NOME_ANTIGO_NA_BASE',
+    ]);
     expect(await sugeridos(oficina.mecanico, { nivel: 'modelo', marca: 'Suzuki' })).toEqual([
       'Jimny Sierra',
       'Every',
@@ -2741,19 +2808,184 @@ describe('A tela do dono — renomear e a base (o caso que o ADR-0033 deixou em 
     expect(outro.modeloId).not.toBe(modeloId);
   });
 
-  test('marca adotada, ARQUIVADA e depois renomeada: o nome antigo volta a ser sugerido pela base, e a renomeada continua arquivada e fora da sugestão', async () => {
+  test('os avisos sobre a base, caso a caso: só quando a FORMA muda, só onde a base alcança, e o renomear acontece do mesmo jeito (ADR-0035)', async () => {
+    const oficina = await oficinaNova();
+    const suzuki = await resolver(oficina, 'Suzuki', 'Jimny', '660');
+    const lancia = await resolver(oficina, 'Lancia', 'Jimny', '660');
+    const jimni = (await resolver(oficina, 'Suzuki', 'Jimni')).modeloId;
+    const avisosDe = async (nivel: Nivel, id: string, nome: string): Promise<unknown> => {
+      const corpo = await renomeado(oficina, nivel, id, nome);
+      // O aviso não impede: o nome pedido é o gravado.
+      expect((await catalogoDe(oficina))[nivel].find((l) => l.id === id)!.nome).toBe(nome);
+      return corpo.avisos;
+    };
+    // Marca: só a grafia, e o mesmo nome — a forma é a mesma, e nada muda em relação à base.
+    expect(await avisosDe('marca', suzuki.marcaId, 'SUZUKI')).toEqual([]);
+    expect(await avisosDe('marca', suzuki.marcaId, 'SUZUKI')).toEqual([]);
+    // De um nome da base para OUTRO nome da base: os dois fatos, cada um com o seu código.
+    expect(await avisosDe('marca', suzuki.marcaId, 'Daihatsu')).toEqual([
+      'MMO_NOME_ANTIGO_NA_BASE',
+      'MMO_NOME_NOVO_NA_BASE',
+    ]);
+    expect(await avisosDe('marca', suzuki.marcaId, 'suzuki')).toEqual([
+      'MMO_NOME_ANTIGO_NA_BASE',
+      'MMO_NOME_NOVO_NA_BASE',
+    ]);
+    // Nenhum dos dois nomes é da base.
+    expect(await avisosDe('marca', lancia.marcaId, 'Lancia Motors')).toEqual([]);
+    // Nome que CONTÉM o da base, e nome que é só um TRECHO do da base ("Suzu" está em
+    // "Suzuki", e a função da base casa por trecho): nenhum dos dois é o nome da base, nem
+    // chegando nem saindo. A base é perguntada pela forma inteira.
+    expect(await avisosDe('marca', lancia.marcaId, 'Suzuki do Zé')).toEqual([]);
+    expect(await avisosDe('marca', lancia.marcaId, 'Suzu')).toEqual([]);
+    expect(await avisosDe('marca', lancia.marcaId, 'Lancia')).toEqual([]);
+
+    // Modelo: o da base é de uma MARCA da base. "Jimny" na Lancia não é da base.
+    expect(await avisosDe('modelo', lancia.modeloId, 'Jimny Longo')).toEqual([]);
+    // Renomeado PARA um nome da base: nada muda no que o balcão vê, e não há aviso.
+    expect(await avisosDe('modelo', jimni, 'every')).toEqual([]);
+    // Renomeado a partir de um nome da base (o "every" acima é a forma de "Every"): avisa.
+    expect(await avisosDe('modelo', jimni, 'Jimni')).toEqual(['MMO_NOME_ANTIGO_NA_BASE']);
+    // Trecho do nome de um modelo da base ("Jim" está em "Jimny"), saindo: não é o da base.
+    expect(await avisosDe('modelo', jimni, 'Jim')).toEqual([]);
+    expect(await avisosDe('modelo', jimni, 'Jimni')).toEqual([]);
+    // Só a grafia do modelo adotado: a forma é a mesma.
+    expect(await avisosDe('modelo', suzuki.modeloId, 'JIMNY')).toEqual([]);
+
+    // Motorização: a base não tem (P2).
+    expect(await avisosDe('motorizacao', suzuki.motorizacaoId!, '0.66')).toEqual([]);
+  });
+
+  test('o aviso é do renomear que foi GRAVADO: a recusa do índice não traz aviso, e a base não é tocada', async () => {
+    const oficina = await oficinaNova();
+    const { marcaId } = await resolver(oficina, 'Suzuki', 'Jimny');
+    await resolver(oficina, 'Daihatsu', 'Mira');
+    const baseAntes = await retratoDaBase();
+    const resposta = await renomear(oficina.dono, 'marca', marcaId, 'daihatsu');
+    expect(resposta.status).toBe(409);
+    expect(resposta.body).toEqual({
+      codigo: 'MMO_NOME_REPETIDO',
+      campo: 'nome',
+      detalhes: { nivel: 'marca' },
+      correlacao: expect.any(String),
+    });
+    await renomeado(oficina, 'marca', marcaId, 'Suzuki Motors');
+    expect(await retratoDaBase()).toBe(baseAntes);
+  });
+
+  test('Cenário: marca arquivada não volta pela base — nem renomeando: linha arquivada não é renomeada (RN-10-012, ADR-0035)', async () => {
     const oficina = await oficinaNova();
     const { marcaId } = await resolver(oficina, 'Mitsuoka', 'Viewt');
     await mudado(oficina, 'marca', marcaId, 'arquivar');
     const s = oficina.mecanico;
     expect(await sugeridos(s, { nivel: 'marca', termo: 'mitsu' })).toEqual([]);
-    expect(await renomeado(oficina, 'marca', marcaId, 'Mitsuoka Antiga')).toEqual({
-      id: marcaId,
-      nome: 'Mitsuoka Antiga',
-      arquivado: true,
+    const antes = JSON.stringify([await catalogoDe(oficina), await auditoriaDe(oficina)]);
+    const resposta = await renomear(oficina.dono, 'marca', marcaId, 'Mitsuoka Antiga');
+    expect(resposta.status).toBe(409);
+    expect(resposta.body).toEqual({
+      codigo: 'MMO_LINHA_ARQUIVADA',
+      detalhes: { nivel: 'marca' },
+      correlacao: expect.any(String),
     });
-    expect(await sugeridos(s, { nivel: 'marca', termo: 'mitsu' })).toEqual(['Mitsuoka']);
+    // O caminho arquivar → renomear → reaparecer pela base não existe mais.
+    expect(JSON.stringify([await catalogoDe(oficina), await auditoriaDe(oficina)])).toBe(antes);
+    expect(await sugeridos(s, { nivel: 'marca', termo: 'mitsu' })).toEqual([]);
+    expect(await sugeridos(oficina.dono, { nivel: 'marca', termo: 'mitsu' })).toEqual([]);
   });
+
+  test.each(TRES_NIVEIS)(
+    'linha arquivada não é renomeada, sem exceção: nem nome novo, nem só a grafia, nem o mesmo nome; desarquivada, renomeia — %s',
+    async (nivel) => {
+      const oficina = await oficinaNova();
+      // "lancia", "delta" e "v6" não são da base: nascem como digitados, e há grafia a corrigir.
+      const trio = await resolver(oficina, 'lancia', 'delta', 'v6');
+      const id = { marca: trio.marcaId, modelo: trio.modeloId, motorizacao: trio.motorizacaoId! }[
+        nivel
+      ];
+      const gravado = { marca: 'lancia', modelo: 'delta', motorizacao: 'v6' }[nivel];
+      await mudado(oficina, nivel, id, 'arquivar');
+      const antes = JSON.stringify([await catalogoDe(oficina), await auditoriaDe(oficina)]);
+      for (const nome of ['Nome Novo', gravado.toUpperCase(), gravado]) {
+        const resposta = await renomear(oficina.dono, nivel, id, nome);
+        expect(resposta.status, nome).toBe(409);
+        expect(resposta.body, nome).toEqual({
+          codigo: 'MMO_LINHA_ARQUIVADA',
+          detalhes: { nivel },
+          correlacao: expect.any(String),
+        });
+      }
+      expect(JSON.stringify([await catalogoDe(oficina), await auditoriaDe(oficina)])).toBe(antes);
+      // Nome que não passa na validação é recusado pelo nome, antes de a linha ser lida.
+      expect((await renomear(oficina.dono, nivel, id, '-')).body).toMatchObject({
+        codigo: 'MMO_NOME_SO_SEPARADOR',
+      });
+      // Os três passos que o dono tem: desarquiva, renomeia, arquiva de novo.
+      await mudado(oficina, nivel, id, 'desarquivar');
+      expect(await renomeado(oficina, nivel, id, 'Nome Novo')).toMatchObject({
+        nome: 'Nome Novo',
+        arquivado: false,
+      });
+      expect(await mudado(oficina, nivel, id, 'arquivar')).toEqual({
+        id,
+        nome: 'Nome Novo',
+        arquivado: true,
+      });
+    },
+  );
+
+  test('modelo e motorização ATIVOS de marca arquivada continuam renomeáveis, e nada volta pela base por aí', async () => {
+    const oficina = await oficinaNova();
+    const trio = await resolver(oficina, 'Suzuki', 'Jimny', '660');
+    await mudado(oficina, 'marca', trio.marcaId, 'arquivar');
+    expect(await renomeado(oficina, 'modelo', trio.modeloId, 'Jimny Sierra')).toMatchObject({
+      nome: 'Jimny Sierra',
+      arquivado: false,
+    });
+    expect(await renomeado(oficina, 'motorizacao', trio.motorizacaoId!, '0.66')).toMatchObject({
+      nome: '0.66',
+    });
+    for (const sessao of [oficina.dono, oficina.mecanico]) {
+      expect(await sugeridos(sessao, { nivel: 'marca', termo: 'suz' })).toEqual([]);
+      expect(await sugeridos(sessao, { nivel: 'modelo', marca: 'Suzuki' })).toEqual([]);
+    }
+  });
+
+  test.each(TRES_NIVEIS)(
+    'arquivar EM CURSO, ainda não confirmado: o renomear da mesma linha espera por ele na trava da linha, e sai recusado — a conferência lê a linha travada — %s',
+    async (nivel) => {
+      const oficina = await oficinaNova();
+      const alvo = await alvoEm(oficina, nivel);
+      const id = await alvo.ocupar(admin, 'Nome Velho');
+      let terminou = false;
+      const { arquivando, renomeando } = await comAuditoriaTravada(async () => {
+        // O arquivar gravou e está parado na auditoria: `arquivado` é verdadeiro e NÃO está
+        // confirmado. Quem lesse a linha sem trava ainda a veria ativa.
+        const arquivando = disparar(mudar(oficina.dono, nivel, id, 'arquivar'));
+        await esperarParados(1);
+        const parado = await paradoEm(NA_AUDITORIA);
+        const renomeando = disparar(renomear(oficina.dono, nivel, id, 'Nome Trocado')).finally(
+          () => (terminou = true),
+        );
+        await esperarParados(2);
+        expect((await paradoEm(/for no key update/)).bloqueadores).toEqual([parado.pid]);
+        expect(terminou).toBe(false);
+        return { arquivando, renomeando };
+      });
+      expect((await arquivando).status).toBe(200);
+      const recusada = await renomeando;
+      expect(recusada.status).toBe(409);
+      expect(recusada.body).toEqual({
+        codigo: 'MMO_LINHA_ARQUIVADA',
+        detalhes: { nivel },
+        correlacao: expect.any(String),
+      });
+      expect((await catalogoDe(oficina))[nivel].find((l) => l.id === id)).toMatchObject({
+        nome: 'Nome Velho',
+        arquivado: true,
+      });
+      expect(await auditoriasDe(oficina, 'EDITAR')).toHaveLength(0);
+    },
+  );
 });
 
 describe('A tela do dono — arquivar e desarquivar (RN-10-019 [INVIOLÁVEL])', () => {
@@ -3183,4 +3415,368 @@ test('a forma normalizada gravada é a da aplicação, em toda linha que este ar
     const erradas = rows.filter((linha) => normalizar(linha.nome) !== linha.forma);
     expect(erradas, tabela).toEqual([]);
   }
+});
+
+// ---------------------------------------------------------------------------
+// Rodada de correção da Task 6: a segunda espera do renomear e o impasse a três
+// ---------------------------------------------------------------------------
+
+/**
+ * O que cada nível precisa para pôr o balcão e o dono disputando um nome novo: a oficina já tem
+ * Toyta / Corola / 1.5, o balcão cadastra um veículo cujo trio CRIA uma linha com o nome novo
+ * naquele nível, e o dono renomeia a linha velha para esse mesmo nome.
+ */
+interface Disputa {
+  readonly oficina: Oficina;
+  readonly cliente: string;
+  readonly nivel: Nivel;
+  /** A linha velha, que o dono renomeia. */
+  readonly velha: string;
+  readonly nomeVelho: string;
+  /** O nome novo como o dono o digita, e a forma dele. */
+  readonly nomeNovo: string;
+  readonly forma: string;
+  /** O trio do balcão que cria a linha com o nome novo. */
+  readonly trioNovo: { marca: string; modelo: string; motorizacao?: string };
+  /** O trio do balcão que grava na linha velha, que já existe. */
+  readonly trioVelho: { marca: string; modelo: string; motorizacao?: string };
+  readonly atualiza: RegExp;
+}
+
+async function disputaEm(nivel: Nivel): Promise<Disputa> {
+  const oficina = await oficinaNova();
+  const cliente = await clienteNovo(oficina);
+  const trio = await resolver(oficina, 'Toyta', 'Corola', '1.5');
+  const comum = { oficina, cliente, nivel };
+  if (nivel === 'marca') {
+    return {
+      ...comum,
+      velha: trio.marcaId,
+      nomeVelho: 'Toyta',
+      nomeNovo: 'TOYOTA',
+      forma: 'TOYOTA',
+      trioNovo: { marca: 'Toyota', modelo: 'Corola' },
+      trioVelho: { marca: 'Toyta', modelo: 'Corola' },
+      atualiza: /update oficina\.marca set nome/,
+    };
+  }
+  if (nivel === 'modelo') {
+    return {
+      ...comum,
+      velha: trio.modeloId,
+      nomeVelho: 'Corola',
+      nomeNovo: 'COROLLA',
+      forma: 'COROLLA',
+      trioNovo: { marca: 'Toyta', modelo: 'Corolla' },
+      trioVelho: { marca: 'Toyta', modelo: 'Corola' },
+      atualiza: /update oficina\.modelo set nome/,
+    };
+  }
+  return {
+    ...comum,
+    velha: trio.motorizacaoId!,
+    nomeVelho: '1.5',
+    nomeNovo: '1,6',
+    forma: '1.6',
+    trioNovo: { marca: 'Toyta', modelo: 'Corola', motorizacao: '1.6' },
+    trioVelho: { marca: 'Toyta', modelo: 'Corola', motorizacao: '1.5' },
+    atualiza: /update oficina\.motorizacao set nome/,
+  };
+}
+
+const placaNova = (): string => {
+  placas += 1;
+  return `品川 500 あ ${String(placas).padStart(4, '0')}`;
+};
+
+const cadastrar = (
+  disputa: Disputa,
+  trio: Disputa['trioNovo'],
+  placa: string,
+): Promise<request.Response> =>
+  disparar(
+    chamar('post', '/veiculos', disputa.oficina.mecanico, {
+      clienteId: disputa.cliente,
+      placa,
+      ...trio,
+    }),
+  );
+
+interface Carro {
+  id: string;
+  modelo_id: string;
+  motorizacao_id: string | null;
+}
+
+async function carrosDe(oficina: Oficina): Promise<Carro[]> {
+  const { rows } = await admin.query<Carro>(
+    `select id, modelo_id, motorizacao_id from oficina.veiculo where empresa_id = $1 order by id`,
+    [oficina.id],
+  );
+  return rows;
+}
+
+/**
+ * O relatório da Task 6 dizia que o renomear "trava uma linha só e não espera por mais nada". Não
+ * é verdade, e este é o sentido da espera que faltava em teste: com a linha travada, a gravação do
+ * nome novo entra no índice único e ESPERA o balcão que gravou, sem confirmar, uma linha com esse
+ * nome. Os casos de "renomear EM CURSO ocupando o nome", acima, provam o sentido inverso.
+ *
+ * O balcão é a rota do veículo, parada na auditoria da linha que ela acabou de criar: gravou a
+ * linha, ainda não gravou o veículo, não confirmou nada.
+ */
+describe('A tela do dono — o renomear espera, no índice único, o balcão que gravou o nome novo sem confirmar (RN-10-005 [INVIOLÁVEL])', () => {
+  test.each(TRES_NIVEIS)(
+    'o balcão CONFIRMA: o renomear, que estava parado na gravação do nome e seguro pelo balcão, sai 409 e não grava nada — %s',
+    async (nivel) => {
+      const disputa = await disputaEm(nivel);
+      const { oficina } = disputa;
+      let terminou = false;
+      const { carro, resposta } = await comAuditoriaTravada(async () => {
+        const carro = cadastrar(disputa, disputa.trioNovo, placaNova());
+        await esperarParados(1);
+        const balcao = await paradoEm(NA_AUDITORIA);
+        const resposta = disparar(
+          renomear(oficina.dono, nivel, disputa.velha, disputa.nomeNovo),
+        ).finally(() => (terminou = true));
+        await esperarParados(2);
+        // Parado na gravação do nome — não na trava da linha, que ele já tem —, e quem o segura
+        // é a transação do balcão.
+        expect((await paradoEm(disputa.atualiza)).bloqueadores).toEqual([balcao.pid]);
+        expect(terminou).toBe(false);
+        return { carro, resposta };
+      });
+      const gravado = await carro;
+      expect(gravado.status, JSON.stringify(gravado.body)).toBe(201);
+      const recusada = await resposta;
+      expect(recusada.status).toBe(409);
+      expect(recusada.body).toEqual({
+        codigo: 'MMO_NOME_REPETIDO',
+        campo: 'nome',
+        detalhes: { nivel },
+        correlacao: expect.any(String),
+      });
+      // A linha velha ficou como estava, a do balcão é a única com a forma, e o veículo é dela.
+      const linhas = (await catalogoDe(oficina))[nivel];
+      expect(linhas.find((l) => l.id === disputa.velha)!.nome).toBe(disputa.nomeVelho);
+      const nova = linhas.filter((l) => l.forma === disputa.forma);
+      expect(nova).toHaveLength(1);
+      expect(nova[0]!.id).not.toBe(disputa.velha);
+      expect(await auditoriasDe(oficina, 'EDITAR')).toEqual([]);
+      expect(await carrosDe(oficina)).toHaveLength(1);
+    },
+  );
+
+  test.each(TRES_NIVEIS)(
+    'o balcão DESFAZ (a placa dele já existe): o renomear que esperava segue, sai 200, e a linha renomeada é a única com o nome — %s',
+    async (nivel) => {
+      const disputa = await disputaEm(nivel);
+      const { oficina } = disputa;
+      // Um veículo já confirmado com a placa que o balcão vai repetir.
+      const placa = placaNova();
+      const primeiro = await cadastrar(disputa, disputa.trioVelho, placa);
+      expect(primeiro.status, JSON.stringify(primeiro.body)).toBe(201);
+      const { carro, resposta } = await comAuditoriaTravada(async () => {
+        // O balcão cria a linha com o nome novo e para na auditoria dela; a recusa da placa só
+        // vem depois, na gravação do veículo, e desfaz a linha junto.
+        const carro = cadastrar(disputa, disputa.trioNovo, placa);
+        await esperarParados(1);
+        const balcao = await paradoEm(NA_AUDITORIA);
+        const resposta = disparar(renomear(oficina.dono, nivel, disputa.velha, disputa.nomeNovo));
+        await esperarParados(2);
+        expect((await paradoEm(disputa.atualiza)).bloqueadores).toEqual([balcao.pid]);
+        return { carro, resposta };
+      });
+      const recusado = await carro;
+      expect(recusado.status).toBe(409);
+      expect(recusado.body).toMatchObject({ codigo: 'VEI_PLACA_REPETIDA' });
+      const aceita = await resposta;
+      expect(aceita.status, JSON.stringify(aceita.body)).toBe(200);
+      expect(aceita.body).toEqual({
+        id: disputa.velha,
+        nome: disputa.nomeNovo,
+        arquivado: false,
+        avisos: [],
+      });
+      const comAForma = (await catalogoDe(oficina))[nivel].filter((l) => l.forma === disputa.forma);
+      expect(comAForma.map((l) => [l.id, l.nome])).toEqual([[disputa.velha, disputa.nomeNovo]]);
+      expect(await auditoriasDe(oficina, 'EDITAR')).toHaveLength(1);
+      expect(await carrosDe(oficina)).toHaveLength(1);
+    },
+  );
+});
+
+/**
+ * O IMPASSE A TRÊS. Medido pela revisão da Task 6 com SQL cru, e aqui pelas rotas:
+ *
+ *   dono     renomeia a linha velha para o nome novo  → espera o balcão 2 (índice único do nome)
+ *   balcão 1 grava veículo com a placa P na linha velha → espera o dono (chave estrangeira)
+ *   balcão 2 criou a linha com o nome novo, e grava veículo com a MESMA placa P
+ *                                                      → espera o balcão 1 (índice da placa)
+ *
+ * O PostgreSQL desfaz uma das três com `40P01`. Quem é a vítima depende de qual delas confere o
+ * impasse primeiro (cada sessão confere uma vez, `deadlock_timeout` depois de começar a esperar):
+ * na ordem deste teste é o dono, mas o teste não depende disso — trava o desfecho para as três.
+ *
+ * O que fica travado: uma das três recebe o erro genérico e não deixa nada; as outras duas
+ * terminam como terminariam sem ela; e fica UM veículo com a placa, ligado a uma linha que existe.
+ * Nenhum dado se perde. O impasse não é eliminado, de propósito (ver
+ * docs/05-arquitetura/seguranca-e-multiempresa.md).
+ */
+describe('A tela do dono — o impasse a três entre o renomear e dois balcões com a mesma placa (medido, não eliminado)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** Só observa: registra o código de erro do banco de cada transação que falha. */
+  function errosDoBanco(): string[] {
+    const codigos: string[] = [];
+    const original = unidade.emTransacao.bind(unidade);
+    vi.spyOn(unidade, 'emTransacao').mockImplementation(async (contexto, trabalho) => {
+      try {
+        return await original(contexto, trabalho);
+      } catch (erro) {
+        const codigo = (erro as { code?: unknown }).code;
+        if (typeof codigo === 'string') codigos.push(codigo);
+        throw erro;
+      }
+    });
+    return codigos;
+  }
+
+  const INTERNO = { codigo: 'API_ERRO_INTERNO', correlacao: expect.any(String) };
+
+  test.each(['modelo', 'motorizacao'] as const)(
+    'fecha em %s: uma das três transações é desfeita com 40P01, as outras duas terminam, e fica um veículo só com a placa',
+    async (nivel) => {
+      const disputa = await disputaEm(nivel);
+      const { oficina } = disputa;
+      const placa = placaNova();
+      const codigos = errosDoBanco();
+      const pedidos = await comAuditoriaTravada(async () => {
+        // Balcão 2: criou a linha com o nome novo e está parado na auditoria dela.
+        const balcao2 = cadastrar(disputa, disputa.trioNovo, placa);
+        await esperarParados(1);
+        const segundo = await paradoEm(NA_AUDITORIA);
+        // Dono: travou a linha velha e espera o balcão 2 no índice do nome.
+        const dono = disparar(renomear(oficina.dono, nivel, disputa.velha, disputa.nomeNovo));
+        await esperarParados(2);
+        const renomeando = await paradoEm(disputa.atualiza);
+        expect(renomeando.bloqueadores).toEqual([segundo.pid]);
+        // Balcão 1: gravou o veículo com a placa P na linha velha, e a conferência da chave
+        // estrangeira espera o dono.
+        const balcao1 = cadastrar(disputa, disputa.trioVelho, placa);
+        await esperarParados(3);
+        expect((await paradoEm(/insert into oficina\.veiculo/)).bloqueadores).toEqual([
+          renomeando.pid,
+        ]);
+        return { balcao1, balcao2, dono };
+      });
+      // Solta a auditoria: o balcão 2 vai gravar o veículo, esbarra na placa do balcão 1, e o
+      // ciclo fecha.
+      const balcao1 = await pedidos.balcao1;
+      const balcao2 = await pedidos.balcao2;
+      const dono = await pedidos.dono;
+
+      // Houve impasse, um só, e nenhum outro erro de banco fora a recusa de índice que ele deixa.
+      expect(codigos.filter((codigo) => codigo === '40P01')).toHaveLength(1);
+      const situacoes = [balcao1.status, balcao2.status, dono.status];
+      expect(situacoes.filter((s) => s === 500)).toHaveLength(1);
+
+      const linhas = (await catalogoDe(oficina))[nivel];
+      const velha = linhas.find((l) => l.id === disputa.velha)!;
+      const carros = await carrosDe(oficina);
+      const linhaDoCarro = (carro: Carro): string =>
+        nivel === 'modelo' ? carro.modelo_id : carro.motorizacao_id!;
+      // Um veículo só com a placa, sempre, e ligado a uma linha que existe.
+      expect(carros).toHaveLength(1);
+      expect(linhas.map((l) => l.id)).toContain(linhaDoCarro(carros[0]!));
+      expect(await auditoriasDe(oficina, 'CRIAR')).toHaveLength(
+        // cliente, e o trio inicial (três linhas), o veículo, e as linhas que ficaram a mais.
+        1 + 3 + 1 + (linhas.length - 1),
+      );
+
+      if (dono.status === 500) {
+        // A vítima é o renomear: nada dele ficou. O balcão 1 gravou na linha velha; o balcão 2
+        // recebeu a recusa da placa, e a linha que ele tinha criado foi desfeita com ele.
+        expect(dono.body).toEqual(INTERNO);
+        expect(balcao1.status).toBe(201);
+        expect(balcao2.status).toBe(409);
+        expect(balcao2.body).toMatchObject({ codigo: 'VEI_PLACA_REPETIDA' });
+        expect(linhas.map((l) => [l.id, l.nome])).toEqual([[disputa.velha, disputa.nomeVelho]]);
+        expect(carros[0]!.id).toBe((balcao1.body as Corpo).id);
+        expect(linhaDoCarro(carros[0]!)).toBe(disputa.velha);
+        expect(await auditoriasDe(oficina, 'EDITAR')).toEqual([]);
+      } else if (balcao1.status === 500) {
+        // A vítima é o balcão 1: o balcão 2 gravou na linha nova, e o renomear foi recusado pelo
+        // índice, porque o nome agora existe.
+        expect(balcao1.body).toEqual(INTERNO);
+        expect(balcao2.status).toBe(201);
+        expect(dono.status).toBe(409);
+        expect(dono.body).toMatchObject({ codigo: 'MMO_NOME_REPETIDO' });
+        expect(velha.nome).toBe(disputa.nomeVelho);
+        expect(linhas).toHaveLength(2);
+        expect(carros[0]!.id).toBe((balcao2.body as Corpo).id);
+        expect(linhaDoCarro(carros[0]!)).not.toBe(disputa.velha);
+        expect(await auditoriasDe(oficina, 'EDITAR')).toEqual([]);
+      } else {
+        // A vítima é o balcão 2: a linha dele foi desfeita, o renomear passou, e o balcão 1
+        // gravou na linha renomeada.
+        expect(balcao2.body).toEqual(INTERNO);
+        expect(balcao1.status).toBe(201);
+        expect(dono.status).toBe(200);
+        expect(linhas.map((l) => [l.id, l.nome])).toEqual([[disputa.velha, disputa.nomeNovo]]);
+        expect(carros[0]!.id).toBe((balcao1.body as Corpo).id);
+        expect(linhaDoCarro(carros[0]!)).toBe(disputa.velha);
+        expect(await auditoriasDe(oficina, 'EDITAR')).toHaveLength(1);
+      }
+    },
+  );
+
+  test.each([
+    ['o modelo dele já existe', 'Corola', /insert into plataforma\.auditoria/],
+    ['o modelo dele é novo', 'Yaris', /insert into oficina\.modelo /],
+  ] as const)(
+    'NÃO fecha em marca, porque o veículo não tem chave para a marca: os mesmos três, com a mesma placa, e nenhum 40P01 — %s',
+    async (_caso, modeloDoBalcao1, paraEm) => {
+      const disputa = await disputaEm('marca');
+      const { oficina } = disputa;
+      const placa = placaNova();
+      const codigos = errosDoBanco();
+      const pedidos = await comAuditoriaTravada(async () => {
+        const balcao2 = cadastrar(disputa, disputa.trioNovo, placa);
+        await esperarParados(1);
+        const segundo = await paradoEm(NA_AUDITORIA);
+        const dono = disparar(renomear(oficina.dono, 'marca', disputa.velha, disputa.nomeNovo));
+        await esperarParados(2);
+        const renomeando = await paradoEm(disputa.atualiza);
+        expect(renomeando.bloqueadores).toEqual([segundo.pid]);
+        const balcao1 = cadastrar(disputa, { marca: 'Toyta', modelo: modeloDoBalcao1 }, placa);
+        await esperarParados(3);
+        const terceiro = (await paradosCom()).filter(
+          (p) => p.pid !== segundo.pid && p.pid !== renomeando.pid,
+        );
+        expect(terceiro).toHaveLength(1);
+        expect(terceiro[0]!.consulta).toMatch(paraEm);
+        return { balcao1, balcao2, dono };
+      });
+      const balcao1 = await pedidos.balcao1;
+      const balcao2 = await pedidos.balcao2;
+      const dono = await pedidos.dono;
+      expect(codigos).not.toContain('40P01');
+      const situacoes = [balcao1.status, balcao2.status, dono.status];
+      expect(situacoes).not.toContain(500);
+      // Um balcão grava, o outro recebe a recusa da placa; o dono recebe 200 ou a recusa do nome.
+      expect([balcao1.status, balcao2.status].sort()).toEqual([201, 409]);
+      expect(await carrosDe(oficina)).toHaveLength(1);
+      const marcas = (await catalogoDe(oficina)).marca;
+      if (balcao2.status === 201) {
+        expect(dono.status).toBe(409);
+        expect(marcas.map((m) => m.nome).sort()).toEqual(['Toyota', 'Toyta']);
+      } else {
+        expect(dono.status).toBe(200);
+        expect(marcas.map((m) => [m.id, m.nome])).toEqual([[disputa.velha, disputa.nomeNovo]]);
+      }
+    },
+  );
 });

@@ -85,9 +85,11 @@ export interface LinhaDoCatalogo {
   readonly arquivado: boolean;
 }
 
-/** A linha travada para renomear ou arquivar, com a forma gravada. */
+/** A linha travada para renomear ou arquivar, com a forma gravada e o nível de cima. */
 export interface LinhaTravada extends LinhaDoCatalogo {
   readonly nomeNormalizado: string;
+  /** A marca do modelo, o modelo da motorização; nulo na marca. */
+  readonly paiId: string | null;
 }
 
 export interface ModeloDaLista extends LinhaDoCatalogo {
@@ -234,14 +236,30 @@ export class MarcasEModelosRepositorio {
     nivel: Nivel,
     id: string,
   ): Promise<LinhaTravada | null> {
+    const { tabela, pai } = TABELAS[nivel];
+    const paiId = pai === null ? 'null::uuid' : `t.${pai}`;
     const { rows } = await conexao.query<LinhaTravada>(
-      `select t.id, t.nome, t.nome_normalizado as "nomeNormalizado", t.arquivado
-         from ${TABELAS[nivel].tabela} t
+      `select t.id, t.nome, t.nome_normalizado as "nomeNormalizado", t.arquivado,
+              ${paiId} as "paiId"
+         from ${tabela} t
         where t.empresa_id = $1 and t.id = $2
           for no key update`,
       [empresaId, id],
     );
     return rows[0] ?? null;
+  }
+
+  /**
+   * A forma normalizada de uma marca da oficina, sem trava: é com ela que a base é perguntada
+   * sobre um modelo (os modelos da base são de uma marca da base). Nulo se a marca não é vista.
+   */
+  async formaDaMarca(conexao: Conexao, empresaId: string, id: string): Promise<string | null> {
+    const { rows } = await conexao.query<{ forma: string }>(
+      `select t.nome_normalizado as forma from oficina.marca t
+        where t.empresa_id = $1 and t.id = $2`,
+      [empresaId, id],
+    );
+    return rows[0]?.forma ?? null;
   }
 
   /**
@@ -256,6 +274,13 @@ export class MarcasEModelosRepositorio {
    * se esperam: o renomear espera as transações em curso que penduraram linha nesta (modelo na
    * marca, motorização ou veículo no modelo), e elas esperam por ele. Com a coluna fora da
    * instrução, quem só corrige a grafia não espera ninguém e não segura ninguém.
+   *
+   * O renomear que muda a forma tem uma SEGUNDA espera, medida em 24/12/2026 e travada em teste:
+   * já com a linha travada, a gravação entra no índice único e ESPERA a transação em curso que
+   * gravou, sem confirmar, outra linha com o nome novo (o balcão cadastrando um veículo com esse
+   * nome). Se ela confirma, sai o `23505`; se desfaz, o renomear segue. É segurando a linha e
+   * parado aí que o renomear fecha o impasse a três descrito em
+   * docs/05-arquitetura/seguranca-e-multiempresa.md.
    */
   async renomear(
     conexao: Conexao,

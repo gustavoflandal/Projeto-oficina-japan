@@ -259,6 +259,21 @@ e o comentário de `emTransacao` não autoriza; o teste que afirma este limite e
 próprio `commit` e **não** confere a etiqueta. Ali o SQL da migração vai em uma consulta só e erro
 de instrução rejeita a consulta, então o caminho do erro engolido não é o mesmo; não foi medido.
 
+## O impasse a três do renomear: medido, não eliminado
+
+Medido em 24/12/2026, em PostgreSQL 16, primeiro com SQL cru (revisão da Task 6 da CAD-2A) e depois
+pelas rotas, em `apps/backend/test/integracao/marcas-e-modelos.spec.ts` ("o impasse a três"): o dono
+renomeia `Corola` para `Corolla` e espera, no índice único do nome, o balcão 2, que criou `Corolla`
+sem confirmar; o balcão 1 grava um veículo com a placa P no `Corola` e espera o dono, na chave
+estrangeira; o balcão 2 grava um veículo com a **mesma placa P** e espera o balcão 1, no índice da
+placa. O PostgreSQL desfaz uma das três com `40P01`, depois de `deadlock_timeout` (1 s); nas
+medições a vítima foi o renomear. **Desfecho, travado em teste para qualquer das três vítimas:** a
+vítima recebe o erro genérico (500) e não deixa nada gravado, as outras duas terminam, fica um
+veículo só com a placa e nenhum dado se perde. Fecha em modelo e em motorização; em marca não,
+porque o veículo não tem chave para a marca. **Não foi eliminado, por decisão:** exige a mesma placa
+em dois balcões no instante em que o dono renomeia. O `40P01` não tem nova tentativa nem código
+próprio — é o padrão da casa para erro de banco.
+
 ## Dado pessoal
 
 Os titulares são residentes no Japão: nome, contato, veículo. Hospedagem em Tóquio (ADR-0013) e

@@ -39,6 +39,7 @@ import { Autenticada, Contexto } from '../seguranca/declaracoes';
 import { lerCorpo, lerTermo } from './cliente.controller';
 import {
   LinhaDoCatalogo,
+  LinhaRenomeada,
   ListaDeMarcas,
   MarcasEModelosService,
   ModeloAberto,
@@ -131,7 +132,12 @@ export class MarcasEModelosController {
     return this.catalogo.abrirModelo(contexto, id, pedeArquivados(consulta));
   }
 
-  /** RN-10-017 [INVIOLÁVEL]: só o dono. O corpo é `{ nome }`. */
+  /**
+   * RN-10-017 [INVIOLÁVEL]: só o dono. O corpo é `{ nome }`. A resposta é a linha e `avisos`
+   * (ADR-0035), que informam e não impedem. Linha arquivada não é renomeada: 409
+   * `MMO_LINHA_ARQUIVADA`. Nome ocupado: 409 `MMO_NOME_REPETIDO`, ou `MMO_NOME_DE_ARQUIVADO` com
+   * `detalhes.linha` quando a dona do nome está arquivada.
+   */
   @Patch(':nivel/:id')
   @Autenticada('dono')
   renomear(
@@ -140,7 +146,7 @@ export class MarcasEModelosController {
     @Param('nivel') nivel: string,
     @Param('id') id: string,
     @Body() corpo: unknown,
-  ): Promise<LinhaDoCatalogo> {
+  ): Promise<LinhaRenomeada> {
     const { nome } = lerCorpo(corpoDoNome, requisicao, corpo);
     return this.catalogo.renomear(contexto, nivel, id, nome);
   }
