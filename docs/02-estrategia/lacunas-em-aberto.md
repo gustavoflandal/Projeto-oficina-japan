@@ -25,13 +25,41 @@ Uma linha por lacuna. Fechada, fica registrada com o ADR que a fechou — não s
 | LACUNA-017 | **Revogação** do token de acesso. A **renovação saiu** desta lacuna: existe desde o ADR-0021, com teto de 12 horas. Revogar continua impossível — medido na CAD-1 ao decidir o ADR-0025: **não há registro de sessão no servidor**, então sair limpa o cookie e não invalida token já copiado. A guarda **passou a consultar o banco** na CAD-1 Task 3, então o caminho de que a revogação precisa já existe | O bloqueio de oficina inadimplente valer na hora (ASS-1) | **Estreitada** em 22/12/2026, aberta quanto à revogação |
 | ~~LACUNA-018~~ **Fechada pelo ADR-0021** em 22/12/2026, **só quanto a onde a sessão mora**. O item de política de conteúdo saiu para a LACUNA-020 | Onde a sessão do navegador mora. Hoje o token fica só na memória da aba, porque a API entrega o token no corpo e não há renovação nem revogação. Guardá-lo fora do alcance de script pede cookie `HttpOnly` emitido pelo servidor. Ver o detalhe abaixo | Primeira tela depois da entrada | **Fechada** quanto a onde a sessão mora; o resto virou LACUNA-020 |
 
-| LACUNA-021 | Como acrescentar chave estrangeira composta a tabela já povoada e com `FORCE ROW LEVEL SECURITY`. Medido na CAD-1: `ADD FOREIGN KEY` falha para o dono comum, e validar oficina por oficina dentro de contexto produz restrição **falsamente** dada por validada. O caminho que funciona desliga o `FORCE` das duas tabelas pelo tempo da validação. Atinge o `[DEBITO]` da `0002:145`, que a `0002` não pode mais editar | Pagar o débito da chave composta da auditoria, que depende da LACUNA-001 | Aberta |
+| LACUNA-021 | Como acrescentar chave estrangeira composta a tabela já povoada e com `FORCE ROW LEVEL SECURITY`. Medido na CAD-1: `ADD FOREIGN KEY` falha para o dono comum, e validar oficina por oficina dentro de contexto produz restrição **falsamente** dada por validada. O caminho que funciona desliga o `FORCE` das duas tabelas pelo tempo da validação. Atinge o `[DEBITO]` da `0002:145`, que a `0002` não pode mais editar. **Medido na CAD-2A Task 4 (24/12/2026, PostgreSQL 16.15): com a tabela vazia o `ADD FOREIGN KEY` sem contexto falha do mesmo jeito** — ver o detalhe abaixo | Pagar o débito da chave composta da auditoria, que depende da LACUNA-001 | Aberta |
 | LACUNA-022 | Nome de cliente **e placa de veículo** viajam em `?busca=` na chamada do servidor do frontend para a API. Cadeia de registro de acesso costuma gravar a linha de consulta inteira, então o nome do cliente da oficina pode acabar em log que ninguém decidiu guardar. Medido na CAD-1 Task 7 | Decidir o registro de acesso, junto com a LACUNA-001 (APPI) | Aberta |
 | ~~LACUNA-023~~ **Fechada pelo ADR-0028** em 23/12/2026 | Como o dono achava um veículo arquivado para desarquivar. Hoje o único caminho é tentar cadastrar a placa de novo e ler o identificador no erro `VEI_PLACA_DE_ARQUIVADO`. Apurado na CAD-1B Task 8 | Telas de veículo (Task 9) | **Fechada** |
 | LACUNA-020 | Política de conteúdo (`Content-Security-Policy` para script) no frontend. Hoje a página só é proibida de ser embutida. Era um item do detalhe da LACUNA-018 e **não foi decidido** quando ela fechou: separado em 22/12/2026 para não ficar dado por resolvido | Defesa em profundidade contra script injetado. Não bloqueia a construção; importa antes de dado real, porque o cookie `HttpOnly` protege o token e não protege o que um script faça em nome da sessão aberta | Aberta |
 | LACUNA-019 | Se o telefone basta como contato do cliente da oficina, ou se o aviso de shaken vai precisar de outro canal gravado no cadastro (LINE, email) | Cadastro de cliente completo e aviso de shaken (DOC-06) | Aberta |
 
 ## Detalhe das lacunas
+
+### LACUNA-021 — chave composta por `ALTER TABLE` sob `FORCE`: tabela vazia (medido em 24/12/2026, CAD-2A Task 4)
+
+PostgreSQL 16.15, dono comum, política de `plataforma.aplicar_rls`. A medição está fixada em
+`apps/backend/test/integracao/chave-composta-sob-force.spec.ts`; a tabela inteira está em
+`docs/05-arquitetura/seguranca-e-multiempresa.md`, "Tabela vazia não muda o resultado".
+
+| Cenário | `ADD FOREIGN KEY` composta |
+| --- | --- |
+| Sem contexto, as duas tabelas **vazias**, `FORCE` nas duas | **falha** (`42704`; `22P02` em conexão reaproveitada) |
+| Sem contexto, `FORCE` em só uma das duas, qualquer das duas | **falha**, igual |
+| Sem contexto, `FORCE` em nenhuma | passa e valida de verdade; falha havendo linha que viola |
+| Em contexto, tabela que aponta **vazia** | passa, `convalidated = true`, verdadeiro por não haver linha |
+| Em contexto, linha **de outra oficina** que viola | **passa, `convalidated = true`, com a linha gravada** |
+| Em contexto, linha **da própria oficina** que viola | falha (`23503`) |
+| `NOT VALID` + `VALIDATE` | o mesmo do `ADD` direto, em cada célula |
+| `CHECK (false)` | entra em tabela vazia; falha em tabela povoada, sem passar pela política |
+
+Em todas as células em que a restrição ficou, ela recusa a linha nova que a viola.
+
+**O que isto responde:** a hipótese "com a tabela vazia, basta o `ALTER TABLE`" **não se
+sustenta** para migração aplicada sem contexto, que é como o migrador roda. **O que continua
+aberto:** qual caminho o projeto adota para acrescentar chave a tabela de oficina que já existe —
+desligar o `FORCE` das duas tabelas dentro da transação, ou recriar a tabela com a chave no
+`create table`. As duas foram medidas e funcionam; a escolha mexe em regra `[INVIOLÁVEL]` e é do
+dono do projeto. Acrescentar a chave dentro de um contexto, com a tabela provada vazia por
+`CHECK (false)`, também passou na medição, e **não está proposto**: usa a mesma cegueira que produz
+a validação falsa, e o plano da CAD-2A proíbe validar dentro de contexto.
 
 ### LACUNA-001 — retenção e eliminação sob a APPI (apurado em 21/12/2026, revisão da FND-2)
 

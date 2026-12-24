@@ -92,13 +92,15 @@ tabela de oficina **já povoada**, sem contexto de oficina:
 | `ADD COLUMN ... NOT NULL DEFAULT <constante>`, `SET NOT NULL` | passa |
 | `CREATE [UNIQUE] INDEX` | passa |
 | `UPDATE` de preenchimento | **falha**: `unrecognized configuration parameter "app.empresa_id"` |
-| `ADD FOREIGN KEY` | **falha** do mesmo jeito: a validação é uma consulta, e passa pela política |
+| `ADD FOREIGN KEY` | **falha** do mesmo jeito: a validação é uma consulta, e passa pela política. **Falha também com a tabela vazia** (CAD-2A Task 4, abaixo) |
 | `ADD FOREIGN KEY ... NOT VALID` seguido de `VALIDATE CONSTRAINT` | o primeiro passa, o segundo **falha** |
 
 `UPDATE` e `ADD FOREIGN KEY` passam com superusuário, que ignora a RLS (medido). Por isso o teste
 de migrações sobre banco povoado aplica a pasta real com dono comum: migrar com superusuário
 esconderia as que falham. Chave estrangeira declarada no próprio `CREATE TABLE` não valida nada, porque a tabela
-nasce vazia — é o caso de `oficina.veiculo`. ### Como validar chave sobre tabela povoada, e o que **não** fazer
+nasce vazia — é o caso de `oficina.veiculo`.
+
+### Como validar chave sobre tabela povoada, e o que **não** fazer
 
 **Não valide oficina por oficina dentro de contexto.** Medido: `ADD FOREIGN KEY` no contexto da
 oficina A **passa** e a restrição sai com `convalidated = true` **tendo uma linha da oficina B que a
@@ -115,6 +117,81 @@ está certo, e **falha** quando há linha que a viola, em vez de ficar validada 
 falsa é problema de **chave estrangeira**, cuja checagem é uma consulta à tabela referenciada e
 portanto passa pela política. Quem ler a LACUNA-021 não deve concluir que toda restrição tem o
 problema: a `0005` acrescentou um `CHECK` exatamente assim e se comportou como devia.
+
+### Tabela vazia não muda o resultado: a medição da CAD-2A Task 4
+
+Medido em 24/12/2026, em PostgreSQL 16.15, com dono comum (sem superusuário, sem `BYPASSRLS`), a
+política de `plataforma.aplicar_rls` e chave composta `(empresa_id, mae_id)` contra a restrição
+única `(empresa_id, id)`, acrescentada por `ALTER TABLE`. Cada linha abaixo é uma afirmação de
+`apps/backend/test/integracao/chave-composta-sob-force.spec.ts`, que fica na bateria: se o servidor
+mudar de comportamento, é ali que aparece. O que segue vale para essa versão e esse cenário; fora
+deles, meça.
+
+**Sem contexto de oficina — como a migração roda:**
+
+| `FORCE` em | Tabela que aponta | Tabela apontada | `ADD FOREIGN KEY` |
+| --- | --- | --- | --- |
+| as duas | **vazia** | **vazia** | **falha**: `42704 unrecognized configuration parameter "app.empresa_id"` |
+| as duas | **vazia** | povoada por duas oficinas | **falha**, igual |
+| só a que aponta | vazia | vazia ou povoada | **falha**, igual |
+| só a apontada | vazia | vazia ou povoada | **falha**, igual |
+| nenhuma | vazia | povoada | passa, `convalidated = true`, e recusa a linha que viola |
+| nenhuma | com linha que viola, de qualquer oficina | povoada | **falha** com `23503`: a validação vê a linha |
+
+Em conexão reaproveitada, em que a variável volta como texto vazio, a falha é a do cast:
+`22P02 invalid input syntax for type uuid: ""`. A tabela estar vazia não poupa nada: a política
+entra na consulta de validação e a variável é lida sem haver linha nenhuma para ler. E o `FORCE` da
+tabela **apontada** pesa tanto quanto o da que aponta — basta um dos dois.
+
+**Com contexto posto — de uma oficina, ou de um identificador que não é de oficina nenhuma:**
+
+| Tabela que aponta | Contexto | `ADD FOREIGN KEY` | `convalidated` | Linhas que violam, gravadas |
+| --- | --- | --- | --- | --- |
+| **vazia** | oficina A, ou nenhuma oficina | passa | `true` | 0 — não há linha |
+| linha da A, válida | oficina A | passa | `true` | 0 |
+| linha da A, que viola | oficina A | **falha**, `23503` | — | 1 |
+| linha da B, válida | oficina A | passa | `true` | 0, mas ninguém a conferiu |
+| linha da B, **que viola** | oficina A | **passa** | **`true`** | **1** |
+| linha de qualquer oficina, que viola | nenhuma oficina | **passa** | **`true`** | **1** |
+
+É o defeito da CAD-1, com o contorno medido: a validação confere só as linhas que a política deixa
+o dono ver. Quem a cega é o `FORCE` da tabela **que aponta** — com `FORCE` só nela, a linha da outra
+oficina que viola passa. Com `FORCE` só na **apontada**, o erro é o contrário: a validação vê a
+filha inteira, não vê a mãe da outra oficina, e recusa com `23503` uma linha **válida**.
+
+Com a tabela que aponta **vazia**, o `convalidated = true` é verdadeiro, porque não há linha
+nenhuma. Mas "vazia" aí tem de ser provado **por fora da política**: a contagem que o dono faz em
+contexto devolve zero para a tabela que tem linha de outra oficina (medido). Quem prova é um
+`CHECK`, abaixo.
+
+**O que não depende de qual linha é de quem:**
+
+- **A restrição criada recusa a linha nova que a viola, em todas as células acima** em que ela
+  ficou — mãe inexistente e mãe de outra oficina, gravando pela aplicação em contexto e pelo
+  superusuário (`23503`). Inclusive quando foi dada por validada por cima de linha antiga que a
+  viola: o defeito é da validação do que já estava gravado, não da conferência do que entra.
+- **`NOT VALID` seguido de `VALIDATE CONSTRAINT` dá, célula por célula, o mesmo resultado do `ADD`
+  direto.** O `NOT VALID` sozinho entra sem contexto, por cima de linha que viola, com
+  `convalidated = false`, e recusa a linha nova. Medido para saber: **não é remédio**, e o
+  `VALIDATE` depois cai nas mesmas tabelas acima.
+- **`CHECK (false)` não passa pela política.** Em tabela vazia entra, sem contexto ou com qualquer
+  um. Em tabela com uma linha da oficina B, falha com `23514` citando o nome da restrição — sem
+  contexto, no contexto da oficina A e no de oficina nenhuma. É a prova de tabela vazia que a
+  política não consegue enganar.
+
+**As duas saídas que não dependem de contexto, medidas:**
+
+1. **Desligar o `FORCE` das duas tabelas, acrescentar a chave e religar, numa transação só.**
+   Sem contexto: entra com `convalidated = true` com a tabela vazia, com linha válida da A e com
+   linha válida da B; falha com `23503` havendo linha que viola, de qualquer oficina, e a transação
+   desfeita deixa as duas tabelas com `FORCE` e sem a restrição. Enquanto a transação está aberta,
+   outra sessão que tente ler qualquer das duas tabelas **espera a trava** (`55P03` com
+   `lock_timeout`); nenhuma leitura foi observada com o `FORCE` desligado. O que **não** foi medido:
+   migração que desliga e confirma **sem** religar — nada no banco impede; quem acusaria é o
+   contrato de tabelas.
+2. **A chave nascendo no `CREATE TABLE`**, apontando para tabela povoada e sob `FORCE`, sem
+   contexto: entra, `convalidated = true`, e recusa a linha que viola. É o que a `0004` e a `0008`
+   fazem.
 
 **Isto atinge um débito que já está escrito no repositório.** O `[DEBITO]` de
 `apps/backend/migracoes/0002_oficina_e_usuario.sql:145` pede chave composta `(empresa_id, autor_id)`
