@@ -9,15 +9,15 @@
  * RN-10-003 [INVIOLÁVEL]: o que o veículo recebe daqui é SEMPRE identificador de linha da oficina.
  * Nome que casa com a base, pela forma normalizada, nasce na oficina com a grafia da base (adoção);
  * a base não é alterada e nenhum identificador dela sai do banco.
- * `[PREMISSA do plano: adoção é definida pelo servidor como "a forma normalizada do nome existe na
- * base, naquele nível". A API não tem como saber se o balcão clicou na sugestão ou digitou; com
- * esta definição, "toyota" digitado às pressas nasce "Toyota". O DOC-10 RN-10-003 fala em
- * "escolher uma sugestão".]`
+ * Adoção é definida pelo servidor como "a forma normalizada do nome existe na base, naquele
+ * nível": a API não tem como saber se o balcão clicou na sugestão ou digitou.
+ * ADR-0033 (Aceita): a primeira grafia cadastrada é a que vale, e a adoção é silenciosa — "toyota"
+ * digitado onde a base tem "Toyota" nasce "Toyota". RN-10-003 e RN-10-006 ganham essa ressalva.
  *
  * RN-10-005 e RN-10-010 [INVIOLÁVEL]: quem garante que o nome não se repete é o índice único.
  * `acharOuCriar` lê antes de gravar, mas a leitura é ATALHO: a gravação é `on conflict do
- * nothing`, e quem não gravou relê e usa a linha que achar, num laço com teto. A releitura acha a
- * linha de quem ganhou porque a transação da unidade de trabalho é READ COMMITTED — o teste de
+ * nothing`, e quem não gravou relê e usa a linha que achar, num laço com teto. A transação da
+ * unidade de trabalho é READ COMMITTED, e a releitura enxerga o que já foi confirmado — o teste de
  * integração afirma o nível, e as corridas, contra o PostgreSQL.
  *
  * RN-10-011 [INVIOLÁVEL]: a sugestão é feita das linhas DESTA oficina e das linhas da base, e de
@@ -56,9 +56,8 @@ export const TETO_DE_SUGESTOES = 20;
 export const TETO_DA_EXCLUSAO = 1000;
 
 /**
- * Teto do laço de `acharOuCriar`. Cada volta a mais só acontece se a linha que ocupava o nome
- * mudou de forma entre a gravação recusada e a releitura; cinco seguidas é falha, e é para ela
- * ser barulhenta que o teto existe.
+ * Teto do laço de `acharOuCriar`. Há outra volta quando a gravação é recusada; se ela não acha a
+ * linha nem consegue gravar até o teto, o laço lança, para a falha ser barulhenta.
  */
 export const TENTATIVAS_DE_ACHAR_OU_CRIAR = 5;
 
@@ -236,9 +235,9 @@ export class MarcasEModelosService {
    * O nome gravado é a grafia da base, se a base tem essa forma naquele nível; senão, o digitado.
    * A base é consultada uma vez, na primeira volta que precisar gravar.
    *
-   * Se a releitura não acha a linha que o índice acusou — ela mudou de forma entre a gravação e a
-   * releitura —, a volta seguinte tenta gravar de novo. Esgotadas as voltas, LANÇA: a gravação de
-   * quem chamou falha inteira, e nenhum identificador nulo sai daqui.
+   * Se a releitura não acha linha com a forma, a volta seguinte tenta gravar de novo. Esgotadas
+   * as voltas, LANÇA: a gravação de quem chamou falha inteira, e nenhum identificador nulo sai
+   * daqui.
    */
   private async acharOuCriar(
     conexao: Conexao,

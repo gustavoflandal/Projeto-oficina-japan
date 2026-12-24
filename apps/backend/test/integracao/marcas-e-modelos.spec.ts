@@ -22,7 +22,11 @@ import { escapeIdentifier, escapeLiteral, Pool, PoolClient } from 'pg';
 import request from 'supertest';
 import { AplicacaoModule } from '../../src/aplicacao.module';
 import { montarAplicacao } from '../../src/aplicacao';
-import { ContextoDeEmpresa, UnidadeDeTrabalho } from '../../src/banco/unidade-de-trabalho';
+import {
+  ContextoDeEmpresa,
+  Transacao,
+  UnidadeDeTrabalho,
+} from '../../src/banco/unidade-de-trabalho';
 import {
   LIMITES_DE_NOME,
   MarcasEModelosService,
@@ -949,7 +953,7 @@ describe('resolverTrio — a linha que ocupava o nome muda de forma antes da rel
     ]);
   });
 
-  test('o teto é cinco, e esgotado ele a falha é barulhenta: lança, e nada do trio fica gravado', async () => {
+  test('o teto é cinco, e esgotado ele a falha é barulhenta: lança, e nada de quem chamou é gravado', async () => {
     expect(TENTATIVAS_DE_ACHAR_OU_CRIAR).toBe(5);
     const oficina = await oficinaNova();
     const espia = adversario(oficina, TENTATIVAS_DE_ACHAR_OU_CRIAR);
@@ -961,6 +965,54 @@ describe('resolverTrio — a linha que ocupava o nome muda de forma antes da rel
     // Só as linhas do adversário: nenhuma marca "Suzuki" de quem chamou, nenhum modelo.
     expect(catalogo.marca.every((m) => m.nome !== 'Suzuki')).toBe(true);
     expect(catalogo.modelo).toEqual([]);
+    expect(await auditoriaDe(oficina)).toEqual([]);
+  });
+
+  /**
+   * O teto no segundo nível, quando já há o que desfazer. A marca nasce nesta transação e outra
+   * sessão não a enxerga (nem consegue pendurar modelo nela): por isso o ocupante do modelo é
+   * gravado e renomeado na PRÓPRIA conexão de quem chamou. O índice e o SQL são os reais.
+   */
+  test('teto esgotado no modelo, com a marca e a auditoria dela já gravadas: desfaz tudo', async () => {
+    const oficina = await oficinaNova();
+    const repositorio = aplicacao.get(MarcasEModelosRepositorio);
+    const criar = repositorio.criarSeNaoExistir.bind(repositorio);
+    const achar = repositorio.acharPelaForma.bind(repositorio);
+    const auditar = vi.spyOn(Transacao.prototype, 'auditar');
+    let gravacoes = 0;
+    let ocupante: string | null = null;
+    vi.spyOn(repositorio, 'criarSeNaoExistir').mockImplementation(async (...args) => {
+      const [conexao, empresaId, nivel, marcaId] = args;
+      if (nivel === 'modelo') {
+        gravacoes += 1;
+        const { rows } = await conexao.query<{ id: string }>(
+          `insert into oficina.modelo (empresa_id, marca_id, nome, nome_normalizado)
+           values ($1, $2, 'Jimny do vencedor', 'JIMNY') returning id`,
+          [empresaId, marcaId],
+        );
+        ocupante = rows[0]!.id;
+      }
+      return criar(...args);
+    });
+    vi.spyOn(repositorio, 'acharPelaForma').mockImplementation(async (...args) => {
+      const [conexao, , nivel] = args;
+      if (nivel === 'modelo' && ocupante !== null) {
+        await conexao.query(
+          `update oficina.modelo set nome = 'Renomeado', nome_normalizado = $2 where id = $1`,
+          [ocupante, `RENOMEADO${gravacoes}`],
+        );
+        ocupante = null;
+      }
+      return achar(...args);
+    });
+
+    await expect(resolver(oficina, 'suzuki', 'jimny', '660')).rejects.toThrow(
+      /modelo: em 5 voltas o índice único recusou a gravação/,
+    );
+    expect(gravacoes).toBe(TENTATIVAS_DE_ACHAR_OU_CRIAR);
+    // Antes de estourar, a marca foi criada e auditada: havia o que desfazer.
+    expect(auditar.mock.calls.map(([registro]) => registro.entidade)).toEqual(['oficina.marca']);
+    expect(await catalogoDe(oficina)).toEqual({ marca: [], modelo: [], motorizacao: [] });
     expect(await auditoriaDe(oficina)).toEqual([]);
   });
 });
