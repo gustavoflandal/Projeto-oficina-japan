@@ -1,6 +1,6 @@
 # ADR-0032 — A base de marcas e modelos entra como uso global, lida por função
 
-Estado: **Proposta** · 23/12/2026 · Aguarda o dono do projeto
+Estado: **Aceita** · 23/12/2026 · Afirmada pelo dono do projeto
 
 ## Contexto
 
@@ -56,7 +56,16 @@ A base de marcas e modelos entra em **`USOS_GLOBAIS`**, seguindo a mesma forma:
 - Quem implementar acrescenta o item em `USOS_GLOBAIS` **com o motivo**, e o teste de contrato passa a
   cobrá-lo, como já cobra o de hoje.
 
-## Para o dono do projeto afirmar
+## Afirmada em 23/12/2026
+
+O dono do projeto confirmou a entrada em `USOS_GLOBAIS` com leitura por função e **privilégio nenhum**
+sobre a tabela. Com isso nenhuma tabela de plataforma passa a ser lida direto pela aplicação, e a
+varredura do contrato continua valendo como está.
+
+Ele viu, junto, a consequência: **a base só muda por migração.** Modelo novo que uma oficina precise
+hoje entra como acréscimo dela, que funciona na hora; entrar na base compartilhada é versão nova.
+
+## O que foi perguntado
 
 Acrescentar item a `USOS_GLOBAIS` é, pelo próprio comentário do contrato, decisão de arquitetura. Por
 isso está como Proposta, e não como detalhe da sessão.

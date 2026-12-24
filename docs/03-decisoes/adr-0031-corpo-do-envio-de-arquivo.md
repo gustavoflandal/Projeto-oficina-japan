@@ -1,6 +1,6 @@
 # ADR-0031 — Envio de arquivo vai em corpo bruto, e `multipart/form-data` é recusado
 
-Estado: **Proposta** · 23/12/2026 · Aguarda o dono do projeto
+Estado: **Aceita** · 23/12/2026 · Afirmada pelo dono do projeto
 
 ## Contexto
 
@@ -50,7 +50,13 @@ Então aceitar `image/jpeg` ou `application/octet-stream` **preserva a garantia*
 - Quem implementar **prova a recusa**: pedido com `multipart/form-data`, com `text/plain` e sem tipo
   nenhum tem de ser recusado, com teste que morra se a lista virar lista de proibidos.
 
-## Para o dono do projeto afirmar
+## Afirmada em 23/12/2026
+
+O dono do projeto confirmou o corpo bruto com recusa de `multipart/form-data`. A exceção ao ADR-0021
+fica nomeada e estreita, e o raciocínio que a sustenta é o de que a defesa vem do tipo de conteúdo não
+ser um dos três que um formulário envia de outro site, não de ele ser JSON.
+
+## O que foi perguntado
 
 Isto abre exceção a uma decisão que você já afirmou (ADR-0021), e por isso está como Proposta. A
 exceção é estreita e o raciocínio está acima: ou ela é afirmada, ou o arquivo vai em JSON codificado,

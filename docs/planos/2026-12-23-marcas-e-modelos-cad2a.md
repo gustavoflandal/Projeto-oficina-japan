@@ -22,13 +22,13 @@ conferência antes de gravar.
 autoridade deste plano**: onde um passo divergir dela, vale ela),
 `docs/04-requisitos/00-documento-mestre.md` (DOC-00, vence sobre tudo) e
 `docs/04-requisitos/modulos/doc-03-veiculos.md` (o módulo migrado). Decisões: ADR-0030 (Aceita),
-ADR-0032 (**Proposta**), ADR-0020, ADR-0023, ADR-0026, ADR-0028.
+ADR-0032 (Aceita em 23/12/2026), ADR-0020, ADR-0023, ADR-0026, ADR-0028.
 
 **Divisão:** esta sessão é a **CAD-2A**. Os **documentos técnicos** são a **CAD-2B** e não têm
 tarefa aqui: nada de `documento_tecnico`, de `bytea`, de envio de arquivo, de teto de espaço, nem
 do bloco "Anotações da oficina" na ficha. Ficam para a CAD-2B as RN-10-021 a RN-10-034, a
 RN-10-038, a primeira metade da RN-10-036 e os dezesseis cenários de documento. **A CAD-2B depende
-do ADR-0029 (Aceita) e do ADR-0031, que ainda é Proposta** — ela não começa antes de o dono afirmar
+do ADR-0029 e do ADR-0031, ambos Aceitos em 23/12/2026** — o que ela ainda espera é a medição
 o 0031 — e da LACUNA-028 (HEIC), que é medição.
 
 **Branch:** `sessao/cad-2a`, aberta da `main` depois do merge da CAD-1B. Relatório em
@@ -39,7 +39,7 @@ o 0031 — e da LACUNA-028 (HEIC), que é medição.
 Três coisas que este plano **não** pode resolver sozinho (proibição 13 do `CLAUDE.md`: decisão que
 o dono não afirmou não é marcada como aceita):
 
-1. **O ADR-0032 está como Proposta.** As Tasks 2 e 3 o implementam. **Nenhuma delas começa antes
+1. ~~O ADR-0032 está como Proposta.~~ **Afirmado pelo dono em 23/12/2026; o portão abriu.** As Tasks 2 e 3 o implementam. **Nenhuma delas começava antes
    de ele estar Aceita em `docs/03-decisoes`.** Se o dono recusar, a Task 2 muda (a aplicação
    passaria a ter `select` direto na base) e este plano volta para revisão naquele ponto.
 2. `[CONFLITO: DOC-10 RN-10-002 e P17 vs ADR-0032]` — a RN-10-002 diz "a aplicação recebe só
@@ -251,7 +251,7 @@ git commit -m "forma normalizada da motorização: vírgula decimal vira ponto"
 
 ### Task 2: Migração 0008 — a base de plataforma e o catálogo da oficina
 
-> **Portão:** esta tarefa só começa com o **ADR-0032 Aceita**. Se ele ainda estiver como Proposta,
+> **Portão aberto:** o **ADR-0032 foi afirmado pelo dono em 23/12/2026**. (Regra original, mantida para o histórico: se ele ainda estivesse como Proposta,
 > pare e devolva ao controlador.
 >
 > **Heranças que esta tarefa carrega:**
@@ -1238,6 +1238,6 @@ veículo real); a pergunta ao DOC-07 sobre separar marca de modelo na planilha (
 `CLAUDE.md`, "Estado do projeto", que fala em "versão" (DOC-10 §8); e o mapa de telas, que precisa
 da linha "Marcas e modelos".
 
-**Para a CAD-2B:** depende do ADR-0029 e do **ADR-0031, ainda Proposta**; da LACUNA-028 (HEIC),
+**Para a CAD-2B:** depende do ADR-0029 e do ADR-0031, **ambos Aceitos em 23/12/2026**; da LACUNA-028 (HEIC),
 medida antes da tela; e herda desta sessão as tabelas `oficina.marca` e `oficina.modelo` como alvo
 do documento, com `unique (empresa_id, id)` já pronto para a chave composta.

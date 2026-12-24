@@ -37,8 +37,8 @@ vale. ADR não se apaga: substitui-se.
 | 0028 | Filtro de veículo arquivado na lista, só para o dono | Aceita |
 | 0029 | Documento técnico em `bytea`, nunca em objeto grande | Aceita |
 | 0030 | O catálogo identifica o modelo por marca, modelo, ano e motorização | Aceita |
-| 0031 | Envio de arquivo em corpo bruto; `multipart/form-data` recusado | **Proposta** |
-| 0032 | A base de marcas e modelos entra como uso global, lida por função | **Proposta** |
+| 0031 | Envio de arquivo em corpo bruto; `multipart/form-data` recusado | Aceita |
+| 0032 | A base de marcas e modelos entra como uso global, lida por função | Aceita |
 
 ## Leitura a confirmar
 
