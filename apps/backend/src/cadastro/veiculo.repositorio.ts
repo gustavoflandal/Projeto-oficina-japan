@@ -18,8 +18,14 @@
  * - NA LISTA, quem não é dono não recebe o nome nem o identificador dele: só a marca de
  *   arquivado. A máscara é da consulta, e o dado não sai do banco para a resposta.
  *   `[PREMISSA: o ADR-0027 fala do nome; tirar também o identificador é estender para negar]`
- * - NA BUSCA, o nome dele só casa para o dono que pede. Placa e modelo acham o carro para os dois.
+ * - NA BUSCA, o nome dele só casa para o dono que pede. Placa, marca e modelo acham o carro para
+ *   os dois.
  * - NA FICHA do veículo, pelo identificador, o nome vem marcado para os dois papéis (RN-02-014).
+ *
+ * Marca, modelo e motorização (DOC-10 §3.4, migração 0009): o veículo guarda `modelo_id` e
+ * `motorizacao_id`, e a marca é lida pelo modelo. Toda junção leva `empresa_id` (RN-10-004). A
+ * resposta leva os NOMES como estão gravados no catálogo da oficina, arquivados ou não, e nenhum
+ * identificador de marca, de modelo ou de motorização (RG-010).
  */
 import { Injectable } from '@nestjs/common';
 import type { Conexao } from './cliente.repositorio';
@@ -46,6 +52,9 @@ export interface VeiculoDaLista {
   readonly id: string;
   /** Como foi digitada (RN-03-004). */
   readonly placa: string;
+  /** O nome da marca como está gravado no catálogo da oficina (RN-10-009). */
+  readonly marca: string;
+  /** Só o modelo, como está gravado: "Corolla", não "Toyota Corolla". */
   readonly modelo: string;
   readonly cliente: ClienteDoVeiculo | ClienteOculto;
   /** `AAAA-MM-DD` (RG-004), ou nulo. */
@@ -58,18 +67,24 @@ export interface VeiculoDaLista {
 
 export interface FichaDoVeiculo extends VeiculoDaLista {
   readonly cliente: ClienteDoVeiculo;
+  /** Como está gravada no catálogo, ou nulo: motorização é opcional (RN-10-014). */
+  readonly motorizacao: string | null;
   readonly ano: number | null;
   readonly quilometragem: number | null;
   readonly observacao: string | null;
 }
 
-/** Os campos que o usuário preenche, com as formas normalizadas. */
+/**
+ * Os campos que o usuário preenche, com a forma normalizada da placa. `modeloId` e `motorizacaoId`
+ * são identificadores de linha do catálogo DESTA oficina, resolvidos pelo serviço na mesma
+ * transação (RN-10-003); a motorização, quando há, é do modelo apontado.
+ */
 export interface DadosDoVeiculo {
   readonly clienteId: string;
   readonly placa: string;
   readonly placaNormalizada: string;
-  readonly modelo: string;
-  readonly modeloNormalizado: string;
+  readonly modeloId: string;
+  readonly motorizacaoId: string | null;
   readonly ano: number | null;
   readonly quilometragem: number | null;
   readonly vencimentoShaken: string | null;
@@ -80,7 +95,8 @@ export interface DadosDoVeiculo {
 export interface VeiculoGravado {
   readonly clienteId: string;
   readonly placa: string;
-  readonly modelo: string;
+  readonly modeloId: string;
+  readonly motorizacaoId: string | null;
   readonly ano: number | null;
   readonly quilometragem: number | null;
   readonly vencimentoShaken: string | null;
@@ -92,7 +108,7 @@ export interface VeiculoGravado {
 export interface FiltroDeVeiculo {
   /** `normalizarPlaca`: na placa hiragana e katakana são diferentes. */
   readonly placa?: string;
-  /** `normalizarTexto`: procurada no modelo e no nome do cliente. */
+  /** `normalizarTexto`: procurada na marca seguida do modelo, e no nome do cliente. */
   readonly texto?: string;
   /** Só os veículos deste cliente (DOC-02 §6). Identificador já conferido. */
   readonly clienteId?: string;
@@ -135,14 +151,22 @@ const clienteNaLista = (mostrar: number): string => `case
  * `hoje` é o número do parâmetro com a data de hoje em JST. `cliente` não tem valor padrão: cada
  * consulta diz se leva o cliente inteiro ou a forma da lista.
  */
-const colunas = (hoje: number, cliente: string): string => `v.id, v.placa, v.modelo,
+const colunas = (hoje: number, cliente: string): string => `v.id, v.placa,
+  ma.nome as marca, mo.nome as modelo,
   ${cliente} as cliente,
   ${VENCIMENTO} as "vencimentoShaken",
   coalesce(v.vencimento_shaken < $${hoje}::date, false) as vencido,
   v.arquivado`;
 
+/** A marca vem pelo modelo. Toda junção leva a oficina (RN-10-004). */
 const DE = `oficina.veiculo v
-  join oficina.cliente c on c.empresa_id = v.empresa_id and c.id = v.cliente_id`;
+  join oficina.cliente c on c.empresa_id = v.empresa_id and c.id = v.cliente_id
+  join oficina.modelo mo on mo.empresa_id = v.empresa_id and mo.id = v.modelo_id
+  join oficina.marca ma on ma.empresa_id = mo.empresa_id and ma.id = mo.marca_id`;
+
+/** A motorização é opcional: junção externa, pela oficina, pelo modelo e pelo identificador. */
+const MOTORIZACAO = `left join oficina.motorizacao mt
+    on mt.empresa_id = v.empresa_id and mt.modelo_id = v.modelo_id and mt.id = v.motorizacao_id`;
 
 /** Termo vazio "está contido" em toda linha: se chegar aqui, é defeito de quem chamou. */
 function exigirTermo(termo: string | undefined): termo is string {
@@ -155,7 +179,7 @@ export class VeiculoRepositorio {
   async inserir(conexao: Conexao, empresaId: string, dados: DadosDoVeiculo): Promise<string> {
     const { rows } = await conexao.query<{ id: string }>(
       `insert into oficina.veiculo
-         (empresa_id, cliente_id, placa, placa_normalizada, modelo, modelo_normalizado, ano,
+         (empresa_id, cliente_id, placa, placa_normalizada, modelo_id, motorizacao_id, ano,
           quilometragem, vencimento_shaken, observacao)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        returning id`,
@@ -164,6 +188,10 @@ export class VeiculoRepositorio {
     return rows[0]!.id;
   }
 
+  /**
+   * `modelo_id` e `motorizacao_id` são gravados JUNTOS, na mesma instrução: a chave do veículo para
+   * a motorização carrega o modelo, e trocar um deixando o outro é recusado pelo banco (`23503`).
+   */
   async atualizar(
     conexao: Conexao,
     empresaId: string,
@@ -172,8 +200,8 @@ export class VeiculoRepositorio {
   ): Promise<void> {
     await conexao.query(
       `update oficina.veiculo
-          set cliente_id = $3, placa = $4, placa_normalizada = $5, modelo = $6,
-              modelo_normalizado = $7, ano = $8, quilometragem = $9, vencimento_shaken = $10,
+          set cliente_id = $3, placa = $4, placa_normalizada = $5, modelo_id = $6,
+              motorizacao_id = $7, ano = $8, quilometragem = $9, vencimento_shaken = $10,
               observacao = $11
         where empresa_id = $1 and id = $2`,
       [empresaId, id, ...this.valores(dados)],
@@ -188,8 +216,10 @@ export class VeiculoRepositorio {
     hoje: string,
   ): Promise<FichaDoVeiculo | null> {
     const { rows } = await conexao.query<FichaDoVeiculo>(
-      `select ${colunas(3, CLIENTE)}, v.ano, v.quilometragem, v.observacao
+      `select ${colunas(3, CLIENTE)}, mt.nome as motorizacao, v.ano, v.quilometragem,
+              v.observacao
          from ${DE}
+         ${MOTORIZACAO}
         where v.empresa_id = $1 and v.id = $2`,
       [empresaId, id, hoje],
     );
@@ -199,7 +229,8 @@ export class VeiculoRepositorio {
   /** A linha como está, travada até o fim da transação. */
   async travar(conexao: Conexao, empresaId: string, id: string): Promise<VeiculoGravado | null> {
     const { rows } = await conexao.query<VeiculoGravado>(
-      `select v.cliente_id as "clienteId", v.placa, v.modelo, v.ano, v.quilometragem,
+      `select v.cliente_id as "clienteId", v.placa, v.modelo_id as "modeloId",
+              v.motorizacao_id as "motorizacaoId", v.ano, v.quilometragem,
               ${VENCIMENTO} as "vencimentoShaken", v.observacao, v.arquivado
          from oficina.veiculo v
         where v.empresa_id = $1 and v.id = $2
@@ -259,9 +290,13 @@ export class VeiculoRepositorio {
     if (exigirTermo(filtro.texto)) {
       parametros.push(filtro.texto);
       const n = parametros.length;
-      condicoes.push(`strpos(v.modelo_normalizado, $${n}) > 0`);
-      // RN-02-013. Qualquer coisa que não seja `true` mantém o filtro. Placa e modelo continuam
-      // achando o carro de cliente arquivado: ali quem se procurou foi o carro (RN-02-014).
+      // RN-10-036: o termo é comparado, por trecho, com a forma normalizada da marca seguida da do
+      // modelo. "TOYOTACOROLLA" contém "toyota corolla", "corolla", "toyota" e "yotacor"
+      // normalizados, e não contém "corolla toyota".
+      condicoes.push(`strpos(ma.nome_normalizado || mo.nome_normalizado, $${n}) > 0`);
+      // RN-02-013. Qualquer coisa que não seja `true` mantém o filtro. Placa, marca e modelo
+      // continuam achando o carro de cliente arquivado: ali quem se procurou foi o carro
+      // (RN-02-014).
       const soAtivos = opcoes.incluirClientesArquivados === true ? '' : 'and not c.arquivado';
       condicoes.push(`(strpos(c.nome_normalizado, $${n}) > 0 ${soAtivos})`);
     }
@@ -290,8 +325,8 @@ export class VeiculoRepositorio {
       dados.clienteId,
       dados.placa,
       dados.placaNormalizada,
-      dados.modelo,
-      dados.modeloNormalizado,
+      dados.modeloId,
+      dados.motorizacaoId,
       dados.ano,
       dados.quilometragem,
       dados.vencimentoShaken,

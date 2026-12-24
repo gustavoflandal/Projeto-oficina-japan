@@ -95,6 +95,11 @@ export interface NomeValidado {
  * a resposta não repete o valor. Forma normalizada vazia — "-", "・・" — não nomeia nada e entraria
  * no índice único como texto vazio (RN-10-007).
  */
+export function validarNomeDoCatalogo(
+  nivel: 'marca' | 'modelo',
+  texto: string | null,
+): NomeValidado;
+export function validarNomeDoCatalogo(nivel: Nivel, texto: string | null): NomeValidado | null;
 export function validarNomeDoCatalogo(nivel: Nivel, texto: string | null): NomeValidado | null {
   if (texto === null) {
     if (nivel === 'motorizacao') return null;

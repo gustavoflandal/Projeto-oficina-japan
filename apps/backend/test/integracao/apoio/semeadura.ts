@@ -3,6 +3,7 @@
  * as oficinas por fora do mecanismo que o teste afirma.
  */
 import type { Pool } from 'pg';
+import { normalizarTexto } from '../../../src/comum/forma-normalizada';
 
 /** Resumo com o formato do argon2id. Não é senha de ninguém. */
 export const HASH_DE_TESTE =
@@ -23,4 +24,30 @@ export async function semearOficina(pool: Pool, oficina: OficinaDeTeste): Promis
      values ($1, $2, 8800, 1000, 'SOTOZEI', 'TRUNCAR', $3, '{90,60,30}')`,
     [oficina.id, oficina.nome, oficina.idiomaPadrao ?? 'pt-BR'],
   );
+}
+
+/**
+ * A marca e o modelo no catálogo da oficina (migração 0008), para o veículo semeado por fora ter
+ * a quem apontar (migração 0009). Devolve o identificador do modelo. Chamada de novo com os mesmos
+ * nomes, devolve a mesma linha. A forma normalizada é a da função de produção.
+ */
+export async function semearModelo(
+  pool: Pool,
+  empresaId: string,
+  marca = 'Toyota',
+  modelo = 'Corolla',
+): Promise<string> {
+  const { rows } = await pool.query<{ id: string }>(
+    `with ma as (
+       insert into oficina.marca (empresa_id, nome, nome_normalizado) values ($1, $2, $3)
+       on conflict (empresa_id, nome_normalizado) do update set nome = oficina.marca.nome
+       returning id
+     )
+     insert into oficina.modelo (empresa_id, marca_id, nome, nome_normalizado)
+     select $1, ma.id, $4, $5 from ma
+     on conflict (empresa_id, marca_id, nome_normalizado) do update set nome = oficina.modelo.nome
+     returning id`,
+    [empresaId, marca, normalizarTexto(marca), modelo, normalizarTexto(modelo)],
+  );
+  return rows[0]!.id;
 }

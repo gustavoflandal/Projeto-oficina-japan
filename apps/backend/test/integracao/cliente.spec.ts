@@ -35,7 +35,7 @@ import { emitirTokenDeAcesso } from '../../src/seguranca/token';
 import { BancoMigrado, criarBancoMigrado } from './apoio/banco-migrado';
 import { derrubarPapeisDescartaveis, nomeDePapelDescartavel } from './apoio/papeis-de-teste';
 import { cabecalhoDaMarca } from './apoio/marca-de-sessao';
-import { HASH_DE_TESTE, semearOficina } from './apoio/semeadura';
+import { HASH_DE_TESTE, semearOficina, semearModelo } from './apoio/semeadura';
 
 const NOME_DO_BANCO = 'oficina_teste_cliente';
 
@@ -186,11 +186,13 @@ async function veiculoSemeado(
   opcoes: { arquivado?: boolean } = {},
 ): Promise<string> {
   const placa = `T${randomBytes(5).toString('hex').toUpperCase()}`;
+  // Migração 0009: o veículo aponta para um modelo do catálogo da oficina.
+  const modeloId = await semearModelo(admin, empresaId);
   const { rows } = await admin.query<{ id: string }>(
     `insert into oficina.veiculo
-       (empresa_id, cliente_id, placa, placa_normalizada, modelo, modelo_normalizado, arquivado)
-     values ($1, $2, $3, $3, 'Toyota Corolla', 'TOYOTACOROLLA', $4) returning id`,
-    [empresaId, clienteId, placa, opcoes.arquivado ?? false],
+       (empresa_id, cliente_id, placa, placa_normalizada, modelo_id, arquivado)
+     values ($1, $2, $3, $3, $4, $5) returning id`,
+    [empresaId, clienteId, placa, modeloId, opcoes.arquivado ?? false],
   );
   return rows[0]!.id;
 }

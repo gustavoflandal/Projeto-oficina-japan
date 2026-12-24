@@ -15,13 +15,41 @@
  * Veículo arquivado abre e é editado por qualquer papel pelo identificador, e continua arquivado.
  * `[PREMISSA: o DOC-03 não diz; segue a RN-02-014, do cliente]`
  *
- * LACUNA-001: a auditoria diz que campos mudaram, nunca o conteúdo — sem placa, sem observação.
+ * LACUNA-001: a auditoria diz que campos mudaram, nunca o conteúdo — sem placa, sem observação,
+ * sem nome de marca, de modelo ou de motorização (RN-10-035 [INVIOLÁVEL]).
+ *
+ * Marca, modelo e motorização (DOC-10 §3.4, RN-10-014): chegam como NOMES, nunca como
+ * identificadores, e o veículo grava `modelo_id` e `motorizacao_id` de linhas do catálogo DESTA
+ * oficina (RN-10-003 [INVIOLÁVEL]). Três coisas que este arquivo faz, e de que os testes de
+ * integração dependem:
+ *
+ * 1. Os nomes são validados ANTES de abrir a transação; achar ou criar as linhas do catálogo
+ *    (`resolverTrio`) roda DENTRO da transação do veículo. Se a gravação do veículo falha — pela
+ *    placa repetida, por exemplo —, a exceção sobe até a unidade de trabalho, que desfaz tudo:
+ *    a marca, o modelo e a motorização criados naquele pedido e a auditoria deles. Nenhum `catch`
+ *    daqui fica entre `resolverTrio` e a unidade de trabalho; o de `gravando` está por fora dela.
+ *
+ * 2. `resolverTrio` é chamado UMA vez por transação e na mesma posição em `criar` e em `editar`:
+ *    depois das travas de linha (o veículo, na edição; o cliente) e imediatamente antes da
+ *    gravação do veículo. Quem perde a corrida por um nome novo fica parado dentro de
+ *    `resolverTrio` até a transação de quem ganhou terminar, inteira; se ela é desfeita, é quem
+ *    esperava que cria a linha.
+ *
+ * 3. Na edição os três andam juntos: ou o pedido traz `marca`, `modelo` e `motorizacao`, ou não
+ *    traz nenhum. A chave do veículo para a motorização carrega o modelo (RN-10-004), e por isso
+ *    "trocar só o modelo" não tem resposta para "e a motorização?": o pedido parcial é recusado
+ *    com 400, antes de tocar o banco, e as duas colunas são gravadas na mesma instrução.
  */
 import { BadRequestException, HttpStatus, Inject, Injectable } from '@nestjs/common';
 import { ContextoDeEmpresa, Transacao, UnidadeDeTrabalho } from '../banco/unidade-de-trabalho';
 import { ehData, hojeEmJst } from '../comum/data-jst';
 import { ErroDeNegocio } from '../comum/erro';
 import { normalizarPlaca, normalizarTexto, parecePlacaJaponesa } from '../comum/forma-normalizada';
+import {
+  MarcasEModelosService,
+  TrioValidado,
+  validarNomeDoCatalogo,
+} from './marcas-e-modelos.service';
 import { ClienteRepositorio, Conexao } from './cliente.repositorio';
 import {
   autorEhDono,
@@ -43,11 +71,16 @@ import {
 /**
  * O que vem da tela. Ausente: fica como está. Nulo ou só espaço: sem valor. Ano, quilometragem e
  * vencimento chegam sem tipo: quem os confere é o serviço, que responde com o código da regra.
+ *
+ * `marca`, `modelo` e `motorizacao` são NOMES, como estão nos campos da tela. Na edição, ou vêm os
+ * três (a motorização pode vir nula), ou nenhum.
  */
 export interface EntradaDeVeiculo {
   readonly placa?: string | null;
   readonly clienteId?: string | null;
+  readonly marca?: string | null;
   readonly modelo?: string | null;
+  readonly motorizacao?: string | null;
   readonly ano?: unknown;
   readonly quilometragem?: unknown;
   readonly vencimentoShaken?: unknown;
@@ -79,10 +112,11 @@ export interface PedidoDeLista {
 export const LIMITE_DA_LISTA_DE_VEICULOS = 200;
 
 /**
- * Teto de cada texto, em caracteres, e das formas normalizadas o dobro, como no cliente.
+ * Teto de cada texto, em caracteres, e das formas normalizadas o dobro, como no cliente. Os tetos
+ * de marca, modelo e motorização são os do catálogo (RN-10-007, `LIMITES_DE_NOME`).
  * `[PREMISSA: os números não estão no DOC-03]`
  */
-const LIMITES = { placa: 50, modelo: 200, observacao: 2000 } as const;
+const LIMITES = { placa: 50, observacao: 2000 } as const;
 
 /**
  * RN-03-006 [INVIOLÁVEL]: inteiros. As faixas só impedem o que o tipo do banco recusaria ou o que
@@ -95,15 +129,32 @@ const FAIXAS = {
 
 const ENTIDADE = 'oficina.veiculo';
 
+/** Os campos que a edição compara, na ordem em que a auditoria os lista. */
 const CAMPOS = [
   'placa',
   'clienteId',
-  'modelo',
+  'modeloId',
+  'motorizacaoId',
   'ano',
   'quilometragem',
   'vencimentoShaken',
   'observacao',
 ] as const;
+
+/**
+ * O nome do campo na auditoria: o que mudou, sem o conteúdo. Marca não aparece: o veículo não a
+ * guarda, e trocar a marca é trocar o modelo.
+ */
+const NOME_NA_AUDITORIA: Record<(typeof CAMPOS)[number], string> = {
+  placa: 'placa',
+  clienteId: 'cliente',
+  modeloId: 'modelo',
+  motorizacaoId: 'motorizacao',
+  ano: 'ano',
+  quilometragem: 'quilometragem',
+  vencimentoShaken: 'vencimentoShaken',
+  observacao: 'observacao',
+};
 
 const recusa = (codigo: string, requisito: string, campo: string): ErroDeNegocio =>
   new ErroDeNegocio(codigo, requisito, { campo });
@@ -130,11 +181,30 @@ function validarPlaca(placa: string | null): { placa: string; normalizada: strin
   return { placa, normalizada };
 }
 
-function validarModelo(modelo: string | null): { modelo: string; normalizado: string } {
-  if (modelo === null) throw recusa('VEI_MODELO_OBRIGATORIO', 'RN-03-002', 'modelo');
-  const normalizado = normalizarTexto(modelo);
-  exigirFormato(modelo, LIMITES.modelo, CONTROLE, normalizado);
-  return { modelo, normalizado };
+/**
+ * RN-10-014 e RN-10-007, pelas regras do catálogo: marca e modelo obrigatórios, motorização
+ * opcional; nome só de separador e nome acima do teto são recusados. Não toca o banco.
+ */
+function validarTrio(entrada: EntradaDeVeiculo): TrioValidado {
+  return {
+    marca: validarNomeDoCatalogo('marca', texto(entrada.marca)),
+    modelo: validarNomeDoCatalogo('modelo', texto(entrada.modelo)),
+    motorizacao: validarNomeDoCatalogo('motorizacao', texto(entrada.motorizacao)),
+  };
+}
+
+/**
+ * Na edição: `undefined` quando o pedido não traz nenhuma das três chaves — marca, modelo e
+ * motorização ficam como estão. Com as três, valida. Com uma ou duas, 400: é pedido fora do
+ * contrato, e não regra de negócio.
+ */
+function trioDaEdicao(entrada: EntradaDeVeiculo): TrioValidado | undefined {
+  const presentes = [entrada.marca, entrada.modelo, entrada.motorizacao].filter(
+    (valor) => valor !== undefined,
+  ).length;
+  if (presentes === 0) return undefined;
+  if (presentes !== 3) throw new BadRequestException();
+  return validarTrio(entrada);
 }
 
 /** O identificador em minúsculas, como o banco o devolve, para comparar com o gravado. */
@@ -166,17 +236,18 @@ function validarVencimento(valor: unknown): string | null {
 interface Campos {
   readonly placa: string | null;
   readonly clienteId: string | null;
-  readonly modelo: string | null;
   readonly ano: unknown;
   readonly quilometragem: unknown;
   readonly vencimentoShaken: unknown;
   readonly observacao: string | null;
 }
 
-function montarDados(campos: Campos): DadosDoVeiculo {
+/** Tudo o que o veículo grava, menos o modelo e a motorização, que vêm do catálogo. */
+type CamposValidados = Omit<DadosDoVeiculo, 'modeloId' | 'motorizacaoId'>;
+
+function validarCampos(campos: Campos): CamposValidados {
   const placa = validarPlaca(campos.placa);
   const clienteId = validarCliente(campos.clienteId);
-  const modelo = validarModelo(campos.modelo);
   if (campos.observacao !== null) {
     exigirFormato(campos.observacao, LIMITES.observacao, CONTROLE_FORA_QUEBRA_DE_LINHA);
   }
@@ -184,8 +255,6 @@ function montarDados(campos: Campos): DadosDoVeiculo {
     clienteId,
     placa: placa.placa,
     placaNormalizada: placa.normalizada,
-    modelo: modelo.modelo,
-    modeloNormalizado: modelo.normalizado,
     ano: validarInteiro(campos.ano, 'ano'),
     quilometragem: validarInteiro(campos.quilometragem, 'quilometragem'),
     vencimentoShaken: validarVencimento(campos.vencimentoShaken),
@@ -209,21 +278,33 @@ export class VeiculoService {
     @Inject(UnidadeDeTrabalho) private readonly unidade: UnidadeDeTrabalho,
     @Inject(VeiculoRepositorio) private readonly repositorio: VeiculoRepositorio,
     @Inject(ClienteRepositorio) private readonly clientes: ClienteRepositorio,
+    @Inject(MarcasEModelosService) private readonly catalogo: MarcasEModelosService,
   ) {}
 
-  /** RN-03-012: dono e mecânico cadastram. */
+  /**
+   * RN-03-012 e RN-10-016: dono e mecânico cadastram, e a marca, o modelo e a motorização que
+   * ainda não existem nascem nesta mesma gravação (RN-10-008 [INVIOLÁVEL]).
+   */
   async criar(contexto: ContextoDeEmpresa, entrada: EntradaDeVeiculo): Promise<VeiculoComAvisos> {
-    const dados = montarDados({
+    const campos = validarCampos({
       placa: texto(entrada.placa),
       clienteId: texto(entrada.clienteId),
-      modelo: texto(entrada.modelo),
       ano: entrada.ano ?? null,
       quilometragem: entrada.quilometragem ?? null,
       vencimentoShaken: entrada.vencimentoShaken ?? null,
       observacao: texto(entrada.observacao),
     });
-    return this.gravando(contexto, dados.placaNormalizada, async (conexao, transacao) => {
-      await this.exigirClienteAtivo(conexao, transacao.empresaId, dados.clienteId);
+    const trio = validarTrio(entrada);
+    return this.gravando(contexto, campos.placaNormalizada, async (conexao, transacao) => {
+      await this.exigirClienteAtivo(conexao, transacao.empresaId, campos.clienteId);
+      // A única chamada de `resolverTrio` desta transação, imediatamente antes de gravar o
+      // veículo. Sem `catch`: o que falhar daqui em diante sobe até a unidade de trabalho.
+      const { modeloId, motorizacaoId } = await this.catalogo.resolverTrio(
+        conexao,
+        transacao,
+        trio,
+      );
+      const dados: DadosDoVeiculo = { ...campos, modeloId, motorizacaoId };
       const id = await this.repositorio.inserir(conexao, transacao.empresaId, dados);
       await transacao.auditar({
         entidade: ENTIDADE,
@@ -236,13 +317,17 @@ export class VeiculoService {
     });
   }
 
-  /** RN-03-012: dono e mecânico editam, inclusive trocar o cliente (RN-03-013). */
+  /**
+   * RN-03-012: dono e mecânico editam, inclusive trocar o cliente (RN-03-013) e o modelo
+   * (RN-10-016). Marca, modelo e motorização vêm os três ou nenhum (`trioDaEdicao`).
+   */
   async editar(
     contexto: ContextoDeEmpresa,
     id: string,
     entrada: EntradaDeVeiculo,
   ): Promise<VeiculoComAvisos> {
     exigirId(id);
+    const trio = trioDaEdicao(entrada);
     // A placa pedida, para descrever a recusa se o índice a negar. Só ela pode colidir: a
     // gravada já é deste veículo.
     const placaPedida = normalizarPlaca(texto(entrada.placa) ?? '');
@@ -251,10 +336,9 @@ export class VeiculoService {
       if (gravado === null) throw naoEncontrado();
       const herdar = <T>(pedido: unknown, novo: T, atual: T): T =>
         pedido === undefined ? atual : novo;
-      const dados = montarDados({
+      const campos = validarCampos({
         placa: herdar(entrada.placa, texto(entrada.placa), gravado.placa),
         clienteId: herdar(entrada.clienteId, texto(entrada.clienteId), gravado.clienteId),
-        modelo: herdar(entrada.modelo, texto(entrada.modelo), gravado.modelo),
         ano: herdar(entrada.ano, entrada.ano, gravado.ano),
         quilometragem: herdar(entrada.quilometragem, entrada.quilometragem, gravado.quilometragem),
         vencimentoShaken: herdar(
@@ -264,10 +348,19 @@ export class VeiculoService {
         ),
         observacao: herdar(entrada.observacao, texto(entrada.observacao), gravado.observacao),
       });
-      const alterados = CAMPOS.filter((campo) => dados[campo] !== gravado[campo]);
-      if (alterados.includes('clienteId')) {
-        await this.exigirClienteAtivo(conexao, transacao.empresaId, dados.clienteId);
+      if (campos.clienteId !== gravado.clienteId) {
+        await this.exigirClienteAtivo(conexao, transacao.empresaId, campos.clienteId);
       }
+      // Sem as três chaves no pedido, modelo e motorização ficam os gravados, e o catálogo não é
+      // lido: o veículo de modelo arquivado continua editável nos outros campos. Com elas, é a
+      // única chamada de `resolverTrio` desta transação, na mesma posição de `criar`: depois das
+      // travas de linha e imediatamente antes de gravar o veículo. O modelo e a motorização
+      // gravados saem os dois desta chamada: `resolverTrio` acha ou cria a motorização dentro do
+      // modelo que devolve, e devolve nulo quando o pedido não traz motorização.
+      const { modeloId, motorizacaoId } =
+        trio === undefined ? gravado : await this.catalogo.resolverTrio(conexao, transacao, trio);
+      const dados: DadosDoVeiculo = { ...campos, modeloId, motorizacaoId };
+      const alterados = CAMPOS.filter((campo) => dados[campo] !== gravado[campo]);
       if (alterados.length > 0) {
         await this.repositorio.atualizar(conexao, transacao.empresaId, id, dados);
         await transacao.auditar({
@@ -275,7 +368,7 @@ export class VeiculoService {
           entidadeId: id,
           acao: 'EDITAR',
           requisito: 'RN-03-012',
-          depois: { campos: alterados.map((c) => (c === 'clienteId' ? 'cliente' : c)) },
+          depois: { campos: alterados.map((campo) => NOME_NA_AUDITORIA[campo]) },
         });
       }
       return this.comAvisos(conexao, transacao.empresaId, id, [
@@ -296,8 +389,8 @@ export class VeiculoService {
   }
 
   /**
-   * Por placa, modelo ou cliente (DOC-03 §6), pela forma normalizada, e opcionalmente só os
-   * veículos de um cliente.
+   * Por placa, marca e modelo juntos (RN-10-036) ou cliente (DOC-03 §6), pela forma normalizada,
+   * e opcionalmente só os veículos de um cliente.
    *
    * RN-02-013 [INVIOLÁVEL] e ADR-0027: o papel é lido no banco nesta transação, em todo pedido de
    * lista. Só o dono recebe o nome de cliente arquivado, e só o dono que pede tem a busca casando

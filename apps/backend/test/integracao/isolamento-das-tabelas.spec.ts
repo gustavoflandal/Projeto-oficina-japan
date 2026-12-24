@@ -88,18 +88,27 @@ function cliente(
   ];
 }
 
+/**
+ * Migração 0009: o veículo aponta para o modelo — e, se tiver, para a motorização — do catálogo
+ * da oficina. Sem o modelo dito, é o semeado da oficina; para oficina sem modelo semeado, um
+ * identificador que não existe, e quem recusa é a chave.
+ */
 const INSERIR_VEICULO = `insert into oficina.veiculo
-    (id, empresa_id, cliente_id, placa, placa_normalizada, modelo, modelo_normalizado)
+    (id, empresa_id, cliente_id, placa, placa_normalizada, modelo_id, motorizacao_id)
   values ($1, $2, $3, $4, $5, $6, $7)`;
+/** A posição de cada valor em INSERIR_VEICULO, para o caso que troca um deles. */
+const NO_VEICULO = { clienteId: 2, placaNormalizada: 4, modeloId: 5, motorizacaoId: 6 } as const;
 function veiculo(
   id: string,
   empresaId: string,
   clienteId: string,
   placa: string,
+  modeloId: string = MODELO_DE[empresaId] ?? randomUUID(),
+  motorizacaoId: string | null = null,
 ): [string, unknown[]] {
   return [
     INSERIR_VEICULO,
-    [id, empresaId, clienteId, placa, normalizarPlaca(placa), 'Toyota Corolla', 'TOYOTACOROLLA'],
+    [id, empresaId, clienteId, placa, normalizarPlaca(placa), modeloId, motorizacaoId],
   ];
 }
 
@@ -212,6 +221,11 @@ async function oficinasVisiveis(cliente: PoolClient, t: TabelaReal): Promise<str
   return rows.map((linha) => linha.oficina);
 }
 
+/** Tabela, ENABLE e FORCE numa linha de texto: a comparação mostra qual tabela ficou sem qual. */
+const estadoDaRls = (
+  linhas: readonly { tabela: string; habilitada: boolean; forcada: boolean }[],
+): string[] => linhas.map((l) => `${l.tabela}:${String(l.habilitada)}:${String(l.forcada)}`);
+
 async function comConexao<T>(pool: Pool, trabalho: (c: PoolClient) => Promise<T>): Promise<T> {
   const conexao = await pool.connect();
   try {
@@ -271,14 +285,15 @@ beforeAll(async () => {
     cliente(CLIENTE_DA_A, OFICINA_A, 'Gustavo Silva', '090-1234-5678'),
     cliente(OUTRO_CLIENTE_DA_A, OFICINA_A, '鈴木一郎'),
     cliente(CLIENTE_DA_B, OFICINA_B, '山田太郎', '(03) 1234ー5678'),
-    veiculo(VEICULO_DA_A, OFICINA_A, CLIENTE_DA_A, '品川 300 あ 12-34'),
-    veiculo(VEICULO_DA_B, OFICINA_B, CLIENTE_DA_B, '袖ヶ浦 300 さ 56-78'),
+    // O catálogo antes do veículo, que aponta para o modelo (migração 0009).
     marca(MARCA_DA_A, OFICINA_A, 'Toyota'),
     marca(MARCA_DA_B, OFICINA_B, 'Honda'),
     modelo(MODELO_DA_A, OFICINA_A, MARCA_DA_A, 'Corolla'),
     modelo(MODELO_DA_B, OFICINA_B, MARCA_DA_B, 'N-BOX'),
     motorizacao(MOTORIZACAO_DA_A, OFICINA_A, MODELO_DA_A, '1.8 híbrido'),
     motorizacao(MOTORIZACAO_DA_B, OFICINA_B, MODELO_DA_B, '660 turbo'),
+    veiculo(VEICULO_DA_A, OFICINA_A, CLIENTE_DA_A, '品川 300 あ 12-34'),
+    veiculo(VEICULO_DA_B, OFICINA_B, CLIENTE_DA_B, '袖ヶ浦 300 さ 56-78'),
   ]) {
     await admin.query(sql, valores);
   }
@@ -884,7 +899,7 @@ describe('Parâmetros da oficina: dinheiro inteiro, fuso fixo e domínios fechad
 describe('Veículo só se liga a cliente da mesma oficina: chave estrangeira composta', () => {
   const CHAVE = /violates foreign key constraint "veiculo_cliente_da_mesma_oficina"/;
 
-  test('as chaves estrangeiras do veículo são a da oficina e a composta — nenhuma só em cliente_id', async () => {
+  test('as chaves estrangeiras do veículo são a da oficina e as três compostas — nenhuma só em cliente_id, em modelo_id ou em motorizacao_id', async () => {
     const { rows } = await admin.query(
       `select conname::text as nome, confrelid::regclass::text as alvo,
               confdeltype::text as ao_apagar, confupdtype::text as ao_alterar,
@@ -919,6 +934,26 @@ describe('Veículo só se liga a cliente da mesma oficina: chave estrangeira com
         adiavel: false,
         colunas: ['empresa_id'],
         colunas_do_alvo: ['id'],
+      },
+      // Migração 0009 (RN-10-004 [INVIOLÁVEL]): as duas carregam a oficina.
+      {
+        nome: 'veiculo_modelo_da_mesma_oficina',
+        alvo: 'oficina.modelo',
+        ao_apagar: 'a',
+        ao_alterar: 'a',
+        adiavel: false,
+        colunas: ['empresa_id', 'modelo_id'],
+        colunas_do_alvo: ['empresa_id', 'id'],
+      },
+      // E esta carrega também o modelo: a motorização tem de ser do modelo do veículo.
+      {
+        nome: 'veiculo_motorizacao_do_mesmo_modelo',
+        alvo: 'oficina.motorizacao',
+        ao_apagar: 'a',
+        ao_alterar: 'a',
+        adiavel: false,
+        colunas: ['empresa_id', 'modelo_id', 'motorizacao_id'],
+        colunas_do_alvo: ['empresa_id', 'modelo_id', 'id'],
       },
     ]);
   });
@@ -968,7 +1003,7 @@ describe('Veículo só se liga a cliente da mesma oficina: chave estrangeira com
     await expect(
       unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql, valores)),
     ).rejects.toThrow(CHAVE);
-    valores[2] = null;
+    valores[NO_VEICULO.clienteId] = null;
     await expect(
       unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql, valores)),
     ).rejects.toThrow(/null value in column "cliente_id"/);
@@ -1004,6 +1039,253 @@ describe('Veículo só se liga a cliente da mesma oficina: chave estrangeira com
 });
 
 /**
+ * Migração 0009 (RN-10-004 [INVIOLÁVEL]): o veículo aponta para o modelo por chave que carrega a
+ * oficina, e para a motorização por chave que carrega a oficina E o modelo. As duas entraram por
+ * ALTER TABLE, pelo caminho do ADR-0034; aqui se afirma o que elas recusam depois de postas.
+ */
+describe('Veículo só se liga a modelo da mesma oficina, e a motorização do mesmo modelo', () => {
+  const DO_MODELO = 'veiculo_modelo_da_mesma_oficina';
+  const DA_MOTORIZACAO = 'veiculo_motorizacao_do_mesmo_modelo';
+  const FIT_DA_B = '0b000000-0000-4000-8000-0000000000f2';
+  const MOTOR_DO_FIT = '0b000000-0000-4000-8000-000000000102';
+
+  /** Tenta dentro de um ponto de salvamento e diz o que o banco respondeu. */
+  async function tentar(c: PoolClient, sql: string, valores: unknown[]): Promise<unknown> {
+    await c.query('savepoint tentativa');
+    try {
+      const { rowCount } = await c.query(sql, valores);
+      await c.query('rollback to savepoint tentativa');
+      return { gravou: rowCount };
+    } catch (erro) {
+      await c.query('rollback to savepoint tentativa');
+      const { code, constraint, column } = erro as Record<string, unknown>;
+      return { code, ...(constraint === undefined ? { column } : { constraint }) };
+    }
+  }
+  const RECUSA_DO_MODELO = { code: '23503', constraint: DO_MODELO };
+  const RECUSA_DA_MOTORIZACAO = { code: '23503', constraint: DA_MOTORIZACAO };
+
+  test('as duas chaves estão validadas, e as três tabelas continuam com ENABLE e FORCE', async () => {
+    const { rows: chaves } = await admin.query(
+      `select conname::text as nome, convalidated as validada from pg_constraint
+        where conrelid = 'oficina.veiculo'::regclass and conname = any($1) order by 1`,
+      [[DO_MODELO, DA_MOTORIZACAO]],
+    );
+    expect(chaves).toEqual([
+      { nome: DO_MODELO, validada: true },
+      { nome: DA_MOTORIZACAO, validada: true },
+    ]);
+    const { rows: rls } = await admin.query(
+      `select oid::regclass::text as tabela, relrowsecurity as habilitada,
+              relforcerowsecurity as forcada
+         from pg_class
+        where oid in ('oficina.veiculo'::regclass, 'oficina.modelo'::regclass,
+                      'oficina.motorizacao'::regclass)
+        order by 1`,
+    );
+    expect(estadoDaRls(rls)).toEqual([
+      'oficina.modelo:true:true',
+      'oficina.motorizacao:true:true',
+      'oficina.veiculo:true:true',
+    ]);
+  });
+
+  test('a oficina A não cadastra veículo ligado a modelo da B', async () => {
+    const antes = await totalVistoPeloAdmin('oficina.veiculo');
+    const [sql, valores] = veiculo(
+      randomUUID(),
+      OFICINA_A,
+      CLIENTE_DA_A,
+      '品川 501 た 11-11',
+      MODELO_DA_B,
+    );
+    await expect(
+      unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql, valores)),
+    ).rejects.toMatchObject(RECUSA_DO_MODELO);
+    expect(await totalVistoPeloAdmin('oficina.veiculo')).toBe(antes);
+  });
+
+  test('é a chave, e não a política, que recusa: o superusuário, que ignora a RLS, também não liga', async () => {
+    const [sql, valores] = veiculo(
+      randomUUID(),
+      OFICINA_A,
+      CLIENTE_DA_A,
+      '品川 501 た 22-22',
+      MODELO_DA_B,
+    );
+    await expect(admin.query(sql, valores)).rejects.toMatchObject(RECUSA_DO_MODELO);
+    await expect(
+      admin.query('update oficina.veiculo set modelo_id = $1 where id = $2', [
+        MODELO_DA_B,
+        VEICULO_DA_A,
+      ]),
+    ).rejects.toMatchObject(RECUSA_DO_MODELO);
+  });
+
+  test('modelo inexistente e veículo sem modelo são recusados; não há valor padrão que os deixe entrar (RN-10-014, RN-10-020)', async () => {
+    const [sql, valores] = veiculo(
+      randomUUID(),
+      OFICINA_A,
+      CLIENTE_DA_A,
+      '品川 501 た 33-33',
+      randomUUID(),
+    );
+    await expect(
+      unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql, valores)),
+    ).rejects.toMatchObject(RECUSA_DO_MODELO);
+    valores[NO_VEICULO.modeloId] = null;
+    await expect(
+      unidade.emTransacao(contextoDa(OFICINA_A), (c) => c.query(sql, valores)),
+    ).rejects.toMatchObject({ code: '23502', column: 'modelo_id' });
+    // Sem citar a coluna, como faria um insert escrito antes da 0009.
+    await expect(
+      admin.query(
+        `insert into oficina.veiculo (empresa_id, cliente_id, placa, placa_normalizada)
+         values ($1, $2, '品川 501 た 44-44', '品川501た4444')`,
+        [OFICINA_A, CLIENTE_DA_A],
+      ),
+    ).rejects.toMatchObject({ code: '23502', column: 'modelo_id' });
+    await expect(
+      admin.query('update oficina.veiculo set modelo_id = null where id = $1', [VEICULO_DA_A]),
+    ).rejects.toMatchObject({ code: '23502', column: 'modelo_id' });
+    const { rows } = await admin.query(
+      `select column_default as padrao from information_schema.columns
+        where table_schema = 'oficina' and table_name = 'veiculo'
+          and column_name in ('modelo_id', 'motorizacao_id')`,
+    );
+    expect(rows).toEqual([{ padrao: null }, { padrao: null }]);
+  });
+
+  /**
+   * Na oficina B: Honda, com o N-BOX (semeado, com a "660 turbo") e um Fit criado aqui, com a
+   * "1.5". Tudo dentro de uma transação desfeita, como a aplicação e depois como o superusuário.
+   */
+  async function comOFit<T>(pool: Pool, trabalho: (c: PoolClient) => Promise<T>): Promise<T> {
+    return emTransacaoDesfeita(pool, pool === admin ? null : OFICINA_B, async (c) => {
+      await c.query(...modelo(FIT_DA_B, OFICINA_B, MARCA_DA_B, 'Fit'));
+      await c.query(...motorizacao(MOTOR_DO_FIT, OFICINA_B, FIT_DA_B, '1.5'));
+      return trabalho(c);
+    });
+  }
+  const daB = (modeloId: string, motorizacaoId: string | null): [string, unknown[]] =>
+    veiculo(randomUUID(), OFICINA_B, CLIENTE_DA_B, `仮 ${randomUUID()}`, modeloId, motorizacaoId);
+
+  // DOC-10 §5, com o nome que tem lá. RN-10-004 [INVIOLÁVEL].
+  test.each([
+    ['a aplicação', () => app],
+    ['o superusuário, que ignora a RLS', () => admin],
+  ])('motorização de outro modelo é recusada pelo banco — %s', async (_quem, pool) => {
+    const respostas = await comOFit(pool(), async (c) => ({
+      // Dado a motorização "660 turbo" do modelo "N-BOX"; quando se grava um veículo do modelo
+      // "Fit" apontando para essa motorização.
+      fitComMotorDoNBox: await tentar(c, ...daB(FIT_DA_B, MOTORIZACAO_DA_B)),
+      nBoxComMotorDoFit: await tentar(c, ...daB(MODELO_DA_B, MOTOR_DO_FIT)),
+      // O controle: cada modelo com a motorização dele entra.
+      fitComMotorDoFit: await tentar(c, ...daB(FIT_DA_B, MOTOR_DO_FIT)),
+      nBoxComMotorDoNBox: await tentar(c, ...daB(MODELO_DA_B, MOTORIZACAO_DA_B)),
+      // Motorização de outra oficina, e motorização que não existe.
+      comMotorDaOficinaA: await tentar(c, ...daB(MODELO_DA_B, MOTORIZACAO_DA_A)),
+      comMotorInexistente: await tentar(c, ...daB(MODELO_DA_B, randomUUID())),
+    }));
+    expect(respostas).toEqual({
+      fitComMotorDoNBox: RECUSA_DA_MOTORIZACAO,
+      nBoxComMotorDoFit: RECUSA_DA_MOTORIZACAO,
+      fitComMotorDoFit: { gravou: 1 },
+      nBoxComMotorDoNBox: { gravou: 1 },
+      comMotorDaOficinaA: RECUSA_DA_MOTORIZACAO,
+      comMotorInexistente: RECUSA_DA_MOTORIZACAO,
+    });
+  });
+
+  test('veículo sem motorização entra: a chave não confere coluna nula (RN-10-014)', async () => {
+    const respostas = await comOFit(app, async (c) => [
+      await tentar(c, ...daB(FIT_DA_B, null)),
+      await tentar(c, ...daB(MODELO_DA_B, null)),
+    ]);
+    expect(respostas).toEqual([{ gravou: 1 }, { gravou: 1 }]);
+  });
+
+  /**
+   * O foco de revisão 1 do plano, no banco: o veículo do N-BOX com a "660 turbo" não muda de
+   * modelo levando a motorização antiga. Quem troca o modelo grava as duas colunas juntas.
+   */
+  test('trocar só o modelo de um veículo que tem motorização é recusado; trocar os dois juntos, ou limpar a motorização junto, entra', async () => {
+    const respostas = await comOFit(app, async (c) => {
+      const [sql, valores] = daB(MODELO_DA_B, MOTORIZACAO_DA_B);
+      await c.query(sql, valores);
+      const id = valores[0];
+      return {
+        soOModelo: await tentar(c, 'update oficina.veiculo set modelo_id = $1 where id = $2', [
+          FIT_DA_B,
+          id,
+        ]),
+        osDoisJuntos: await tentar(
+          c,
+          'update oficina.veiculo set modelo_id = $1, motorizacao_id = $2 where id = $3',
+          [FIT_DA_B, MOTOR_DO_FIT, id],
+        ),
+        modeloNovoSemMotorizacao: await tentar(
+          c,
+          'update oficina.veiculo set modelo_id = $1, motorizacao_id = null where id = $2',
+          [FIT_DA_B, id],
+        ),
+      };
+    });
+    expect(respostas).toEqual({
+      soOModelo: RECUSA_DA_MOTORIZACAO,
+      osDoisJuntos: { gravou: 1 },
+      modeloNovoSemMotorizacao: { gravou: 1 },
+    });
+  });
+
+  test('é a chave composta que segura: com chave só em modelo_id, a mesma ligação cruzada entra, debaixo da política', async () => {
+    const cruzado = await emTransacaoDesfeita(dono, OFICINA_A, async (c) => {
+      await c.query(
+        `alter table oficina.veiculo
+           drop constraint ${DO_MODELO},
+           add constraint so_modelo_id foreign key (modelo_id) references oficina.modelo (id)`,
+      );
+      const [sql, valores] = veiculo(
+        randomUUID(),
+        OFICINA_A,
+        CLIENTE_DA_A,
+        '品川 501 た 55-55',
+        MODELO_DA_B,
+      );
+      await c.query(sql, valores);
+      const { rows } = await c.query(
+        `select empresa_id::text as oficina, modelo_id::text as modelo
+           from oficina.veiculo where placa = '品川 501 た 55-55'`,
+      );
+      return rows;
+    });
+    expect(cruzado).toEqual([{ oficina: OFICINA_A, modelo: MODELO_DA_B }]);
+    // Desfeita a transação, a chave composta continua lá e a linha cruzada não ficou.
+    const { rows } = await admin.query(
+      `select (select count(*)::int from oficina.veiculo v
+                 join oficina.modelo m on m.id = v.modelo_id
+                where m.empresa_id <> v.empresa_id) as cruzados,
+              (select count(*)::int from pg_constraint
+                where conrelid = 'oficina.veiculo'::regclass and conname = $1) as chave`,
+      [DO_MODELO],
+    );
+    expect(rows).toEqual([{ cruzados: 0, chave: 1 }]);
+  });
+
+  test('o índice dos veículos de um modelo é por oficina e modelo', async () => {
+    const { rows } = await admin.query(
+      `select pg_get_indexdef('oficina.veiculo_por_modelo'::regclass) as definicao`,
+    );
+    expect(rows).toEqual([
+      {
+        definicao:
+          'CREATE INDEX veiculo_por_modelo ON oficina.veiculo USING btree (empresa_id, modelo_id)',
+      },
+    ]);
+  });
+});
+
+/**
  * O que a forma normalizada da placa NUNCA contém, um a um: todo espaço, todo traço de pontuação
  * (categoria Pd), o sinal de menos, ・ e ー com as formas de meia largura, o ヶ pequeno (dobrado
  * em ケ) e a letra latina minúscula. A restrição veiculo_placa_normalizada_na_forma recusa cada
@@ -1027,6 +1309,19 @@ const NUNCA_NA_FORMA: number[] = [
   ...Array.from({ length: 26 }, (_, n) => 0x61 + n),
 ];
 const nomeDe = (ponto: number) => `U+${ponto.toString(16).toUpperCase().padStart(4, '0')}`;
+
+/** As formas de largura total do ASCII, de ！ a ～: o que o teclado japonês produz em modo 全角. */
+const LARGURA_TOTAL = Array.from({ length: 0xff5e - 0xff01 + 1 }, (_, n) => 0xff01 + n);
+/** A pontuação e o kana de meia largura, de ｡ a ﾟ: o que ele produz em modo 半角カナ. */
+const MEIA_LARGURA = Array.from({ length: 0xff9f - 0xff61 + 1 }, (_, n) => 0xff61 + n);
+/**
+ * Migração 0009: o piso da placa passa a recusar também as duas faixas. Conjunto, e não soma: a
+ * lista já tinha U+FF0D, U+FF65 e U+FF70, que caem nelas. O hiragana NÃO entra: na placa ele é
+ * identificador, e normalizarPlaca não o dobra.
+ */
+const NUNCA_NA_PLACA: number[] = [
+  ...new Set([...NUNCA_NA_FORMA, ...LARGURA_TOTAL, ...MEIA_LARGURA]),
+];
 
 /**
  * Foco de revisão 5 — placa repetida por concorrência (RN-03-003 [INVIOLÁVEL]).
@@ -1263,6 +1558,15 @@ describe('Placa única por oficina, pela forma normalizada', () => {
     }
     expect(NUNCA_NA_FORMA.filter((ponto) => produzidos.has(ponto)).map(nomeDe)).toEqual([]);
     expect(new Set(NUNCA_NA_FORMA).size).toBe(NUNCA_NA_FORMA.length);
+    // Migração 0009: nem os da largura total e do kana de meia largura. É o que autoriza o piso
+    // a recusá-los: se normalizarPlaca produzisse um deles, o banco recusaria placa legítima.
+    expect(NUNCA_NA_PLACA.filter((ponto) => produzidos.has(ponto)).map(nomeDe)).toEqual([]);
+    expect(NUNCA_NA_PLACA.length).toBe(
+      NUNCA_NA_FORMA.length + LARGURA_TOTAL.length + MEIA_LARGURA.length - 3,
+    );
+    // E o hiragana, que o piso do catálogo recusa, a placa PRODUZ: não pode entrar na lista dela.
+    expect(produzidos.has(0x3042)).toBe(true);
+    expect(NUNCA_NA_PLACA).not.toContain(0x3042);
   });
 
   test.each(NUNCA_NA_FORMA.map((ponto) => [nomeDe(ponto), ponto] as const))(
@@ -1276,7 +1580,7 @@ describe('Placa única por oficina, pela forma normalizada', () => {
         `品川304あ1234${caractere}`,
       ]) {
         const [sql, valores] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_A, '品川 304 あ 12-34');
-        valores[4] = forma;
+        valores[NO_VEICULO.placaNormalizada] = forma;
         await expect(
           emTransacaoDesfeita(app, OFICINA_A, (c) => c.query(sql, valores)),
         ).rejects.toThrow(/violates check constraint "veiculo_placa_normalizada_na_forma"/);
@@ -1298,10 +1602,130 @@ describe('Placa única por oficina, pela forma normalizada', () => {
   ])('a forma normalizada de %j é aceita pela restrição', async (placa) => {
     await emTransacaoDesfeita(admin, null, async (c) => {
       const [sql, valores] = veiculo(randomUUID(), OFICINA_B, CLIENTE_DA_B, `${placa} 9`);
-      valores[4] = `${normalizarPlaca(placa)}9`;
+      valores[NO_VEICULO.placaNormalizada] = `${normalizarPlaca(placa)}9`;
       expect((await c.query(sql, valores)).rowCount).toBe(1);
     });
   });
+
+  /**
+   * Migração 0009 — o reforço do piso da placa (débito da migração 0008, que já recusava as duas
+   * faixas no catálogo). Uma gravação por ponto de código e por posição, dentro de uma transação
+   * do superusuário, que ignora a RLS e não ignora CHECK; o que NÃO for recusado pela restrição
+   * certa aparece na lista, com o ponto de código.
+   */
+  async function gravarForma(c: PoolClient, forma: string): Promise<string> {
+    const [sql, valores] = veiculo(randomUUID(), OFICINA_A, CLIENTE_DA_A, `仮 ${randomUUID()}`);
+    valores[NO_VEICULO.placaNormalizada] = forma;
+    await c.query('savepoint tentativa');
+    try {
+      await c.query(sql, valores);
+      await c.query('rollback to savepoint tentativa');
+      return 'gravou';
+    } catch (erro) {
+      await c.query('rollback to savepoint tentativa');
+      return (erro as { constraint?: string }).constraint ?? (erro as Error).message;
+    }
+  }
+  const PISO = 'veiculo_placa_normalizada_na_forma';
+
+  test('a coluna normalizada recusa cada forma de largura total (U+FF01–FF5E) e cada kana de meia largura (U+FF61–FF9F), no começo, no meio e no fim', async () => {
+    const faixas = [...LARGURA_TOTAL, ...MEIA_LARGURA];
+    expect(faixas).toHaveLength(94 + 63);
+    const outras = await emTransacaoDesfeita(admin, null, async (c) => {
+      const vistas = new Map<string, string>();
+      for (const ponto of faixas) {
+        const caractere = String.fromCodePoint(ponto);
+        for (const forma of [
+          `${caractere}品川305あ1234`,
+          `品川305${caractere}あ1234`,
+          `品川305あ1234${caractere}`,
+        ]) {
+          const resposta = await gravarForma(c, forma);
+          if (resposta !== PISO) vistas.set(`${nomeDe(ponto)} em ${forma}`, resposta);
+        }
+      }
+      return [...vistas];
+    });
+    expect(outras).toEqual([]);
+  });
+
+  /**
+   * O risco do reforço é recusar placa legítima em kana. A forma normalizada de cada placa abaixo
+   * é gravada como a aplicação a gravaria — o que normalizarPlaca devolve, sem prefixo nem sufixo.
+   */
+  test('a forma crua de largura total e de kana de meia largura é recusada, e a placa legítima em kana continua entrando', async () => {
+    const CRUAS = [
+      '品川３００あ１２３４',
+      'ＡＢＣ１２３',
+      'ｼﾅｶﾞﾜ300ｱ1234',
+      'ｽｽﾞｷ500ﾀ1234',
+      '品川300ｱ1234',
+      '品川300あ12３4',
+    ];
+    const LEGITIMAS = [
+      // Região em kanji, uso em hiragana: a placa japonesa comum.
+      '品川 306 あ 12-34',
+      // Região em hiragana.
+      'なにわ 506 た 12-34',
+      // Katakana de largura total, na região e no uso.
+      'スズキ 506 ア 12-34',
+      '袖ヶ浦 306 サ 56-78',
+      // Digitada em kana de meia largura e em largura total: o NFKC dobra, e a forma entra.
+      'ｼﾅｶﾞﾜ 306 ｱ 12-34',
+      '品川　３０６　あ　５６－７８',
+      'ＡＢＣ－３０６',
+    ];
+    for (const crua of CRUAS) expect(normalizarPlaca(crua), crua).not.toBe(crua);
+    const respostas = await emTransacaoDesfeita(admin, null, async (c) => {
+      const vistas: Record<string, string> = {};
+      for (const crua of CRUAS) vistas[crua] = await gravarForma(c, crua);
+      for (const placa of LEGITIMAS) vistas[placa] = await gravarForma(c, normalizarPlaca(placa));
+      return vistas;
+    });
+    expect(respostas).toEqual({
+      ...Object.fromEntries(CRUAS.map((crua) => [crua, PISO])),
+      ...Object.fromEntries(LEGITIMAS.map((placa) => [placa, 'gravou'])),
+    });
+    // A premissa das legítimas em kana: a forma gravada TEM kana — o caso não passou por ter
+    // virado outra coisa no caminho.
+    expect(normalizarPlaca('スズキ 506 ア 12-34')).toBe('スズキ506ア1234');
+    expect(normalizarPlaca('ｼﾅｶﾞﾜ 306 ｱ 12-34')).toBe('シナガワ306ア1234');
+    expect(normalizarPlaca('なにわ 506 た 12-34')).toBe('なにわ506た1234');
+  });
+
+  test('o duplicado que o reforço fecha: a placa crua de largura total não entra mais ao lado da forma normalizada', async () => {
+    // O veículo semeado da oficina A tem a forma "品川300あ1234". As duas abaixo são a MESMA placa
+    // escrita crua: textos diferentes, que o índice único deixaria entrar como outra chave.
+    const cruas = ['品川３００あ１２３４', '品川300あ１２３４'];
+    for (const crua of cruas) {
+      expect(crua).not.toBe('品川300あ1234');
+      expect(normalizarPlaca(crua)).toBe('品川300あ1234');
+    }
+    const respostas = await emTransacaoDesfeita(admin, null, async (c) => [
+      await gravarForma(c, cruas[0]!),
+      await gravarForma(c, cruas[1]!),
+      // E a forma normalizada de verdade é recusada pelo índice, que é quem garante a RN-03-003.
+      await gravarForma(c, '品川300あ1234'),
+    ]);
+    expect(respostas).toEqual([PISO, PISO, 'veiculo_placa_unica_por_oficina']);
+  });
+
+  /**
+   * LIMITE CONHECIDO, como no catálogo (migração 0008): o piso é uma lista, e não a normalização.
+   * Forma crua que só difira da normalizada por algo fora da lista PASSA. Se um destes passar a
+   * ser recusado, o comentário da migração 0009 tem de mudar junto.
+   */
+  test.each([
+    ['símbolo de largura total fora das faixas (￥, U+FFE5)', '品川307あ12￥34'],
+    ['espaço de largura zero (invisível, categoria Cf)', '品川307あ1234\u200B'],
+    ['algarismo circulado', '品川307あ123④'],
+  ])(
+    'o que o piso da placa NÃO pega: %s passa, embora não seja forma normalizada',
+    async (_caso, crua) => {
+      expect(normalizarPlaca(crua)).not.toBe(crua);
+      expect(await emTransacaoDesfeita(admin, null, (c) => gravarForma(c, crua))).toBe('gravou');
+    },
+  );
 
   test('a placa é gravada e devolvida como foi digitada (RN-03-004)', async () => {
     const { rows } = await admin.query(
@@ -1324,10 +1748,7 @@ describe('Placa única por oficina, pela forma normalizada', () => {
  */
 describe('Catálogo de marcas e modelos: o piso da forma normalizada (migração 0008)', () => {
   const HIRAGANA_DOBRADO = Array.from({ length: 0x3096 - 0x3041 + 1 }, (_, n) => 0x3041 + n);
-  /** As formas de largura total do ASCII, de ！ a ～: o que o teclado japonês produz em modo 全角. */
-  const LARGURA_TOTAL = Array.from({ length: 0xff5e - 0xff01 + 1 }, (_, n) => 0xff01 + n);
-  /** A pontuação e o kana de meia largura, de ｡ a ﾟ: o que ele produz em modo 半角カナ. */
-  const MEIA_LARGURA = Array.from({ length: 0xff9f - 0xff61 + 1 }, (_, n) => 0xff61 + n);
+  // LARGURA_TOTAL e MEIA_LARGURA estão no módulo: o piso da placa (migração 0009) usa as mesmas.
   // Conjunto, e não soma: a lista da placa já tinha U+FF0D, U+FF65 e U+FF70, que caem nas faixas.
   const NUNCA_NO_NOME: number[] = [
     ...new Set([...NUNCA_NA_FORMA, ...HIRAGANA_DOBRADO, ...LARGURA_TOTAL, ...MEIA_LARGURA]),
@@ -1686,9 +2107,6 @@ describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
       cliente_id: 'uuid NO',
       placa: 'text NO',
       placa_normalizada: 'text NO',
-      modelo: 'text NO',
-      // Migração 0007: a busca por modelo (DOC-03 §6).
-      modelo_normalizado: 'text NO',
       ano: 'integer YES',
       quilometragem: 'integer YES',
       vencimento_shaken: 'date YES',
@@ -1696,6 +2114,10 @@ describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
       arquivado: 'boolean NO',
       criado_em: 'timestamp with time zone NO',
       alterado_em: 'timestamp with time zone NO',
+      // Migração 0009: o texto livre do modelo e a forma normalizada dele saíram (DOC-10 §3.4).
+      // O modelo é obrigatório; a motorização, não. A marca não é coluna: vem pelo modelo.
+      modelo_id: 'uuid NO',
+      motorizacao_id: 'uuid YES',
     });
   });
 
@@ -1742,7 +2164,6 @@ describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
   const veiculoInvalido: [string, string, unknown][] = [
     ['placa em branco', 'placa', '   '],
     ['placa só de espaço de largura total', 'placa', '\u3000'],
-    ['modelo em branco', 'modelo', ' \u3000 '],
     ['quilometragem negativa', 'quilometragem', -1],
     ['ano zero', 'ano', 0],
   ];
@@ -1794,7 +2215,6 @@ describe('Cliente e veículo: tipos e domínios (RG-002, RG-004)', () => {
     expect(rows).toEqual([
       { coluna: 'cliente.nome_normalizado', ordenacao: 'C' },
       { coluna: 'cliente.telefone_normalizado', ordenacao: 'C' },
-      { coluna: 'veiculo.modelo_normalizado', ordenacao: 'C' },
       { coluna: 'veiculo.placa_normalizada', ordenacao: 'C' },
     ]);
   });

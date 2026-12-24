@@ -10,6 +10,12 @@
  * 3. ano e quilometragem com fração (RG-002);
  * 4. arquivado voltando pela porta dos fundos (foco de revisão 4).
  *
+ * CAD-2A (DOC-10): o veículo aponta para marca, modelo e motorização cadastrados. Os cenários do
+ * DOC-10 §5 que passam pelo cadastro de veículo estão no fim, com o nome que têm lá, seguidos de:
+ * 5. trocar o modelo de um veículo que já tem motorização (foco de revisão 1 do plano da CAD-2A);
+ * 6. a corrida de ponta a ponta por um nome novo, com dois veículos e disputa real: quem perde
+ *    espera a transação inteira de quem ganhou, e cria a linha se quem ganhou cair.
+ *
  * "Vencido" depende do dia: todo teste que o afirma fixa o relógio (só o `Date`), e as sessões são
  * emitidas já dentro dele.
  */
@@ -19,6 +25,8 @@ import { escapeIdentifier, escapeLiteral, Pool } from 'pg';
 import request from 'supertest';
 import { AplicacaoModule } from '../../src/aplicacao.module';
 import { montarAplicacao } from '../../src/aplicacao';
+import { ClienteRepositorio } from '../../src/cadastro/cliente.repositorio';
+import { MarcasEModelosService } from '../../src/cadastro/marcas-e-modelos.service';
 import { VeiculoRepositorio } from '../../src/cadastro/veiculo.repositorio';
 import { carregarConfiguracao, Configuracao } from '../../src/config/configuracao';
 import { POOL_BANCO } from '../../src/infra/infra.module';
@@ -27,7 +35,7 @@ import { emitirTokenDeAcesso } from '../../src/seguranca/token';
 import { BancoMigrado, criarBancoMigrado } from './apoio/banco-migrado';
 import { cabecalhoDaMarca } from './apoio/marca-de-sessao';
 import { derrubarPapeisDescartaveis, nomeDePapelDescartavel } from './apoio/papeis-de-teste';
-import { HASH_DE_TESTE, semearOficina } from './apoio/semeadura';
+import { HASH_DE_TESTE, semearModelo, semearOficina } from './apoio/semeadura';
 
 const NOME_DO_BANCO = 'oficina_teste_veiculo';
 
@@ -83,7 +91,9 @@ function chamar(verbo: Verbo, trilha: string, sessao: string, corpo?: unknown) {
 interface Ficha {
   id: string;
   placa: string;
+  marca: string;
   modelo: string;
+  motorizacao: string | null;
   cliente: { id: string; nome: string; arquivado: boolean };
   ano: number | null;
   quilometragem: number | null;
@@ -93,7 +103,18 @@ interface Ficha {
   arquivado: boolean;
 }
 type Gravado = Ficha & { avisos: string[] };
-type Item = Pick<Ficha, 'id' | 'placa' | 'modelo' | 'cliente' | 'vencimentoShaken' | 'vencido'>;
+type Item = Pick<
+  Ficha,
+  'id' | 'placa' | 'marca' | 'modelo' | 'cliente' | 'vencimentoShaken' | 'vencido'
+>;
+
+/** A marca e o modelo de quem não diz outro. */
+const TOYOTA_COROLLA = { marca: 'Toyota', modelo: 'Corolla' } as const;
+/**
+ * O mesmo, para o `PATCH`: na edição os três andam juntos, e a motorização vem dita, ainda que
+ * nula. É o que o formulário manda quando regrava a ficha inteira.
+ */
+const TRIO_COROLLA = { ...TOYOTA_COROLLA, motorizacao: null } as const;
 
 async function clienteNovo(oficina: Oficina, nome = 'Gustavo Silva'): Promise<string> {
   const resposta = await chamar('post', '/clientes', oficina.dono, { nome });
@@ -103,10 +124,7 @@ async function clienteNovo(oficina: Oficina, nome = 'Gustavo Silva'): Promise<st
 
 /** Cadastra pela rota e exige o 201: semeadura que falha calada estragaria o cenário seguinte. */
 async function cadastrar(sessao: string, corpo: Corpo): Promise<Gravado> {
-  const resposta = await chamar('post', '/veiculos', sessao, {
-    modelo: 'Toyota Corolla',
-    ...corpo,
-  });
+  const resposta = await chamar('post', '/veiculos', sessao, { ...TOYOTA_COROLLA, ...corpo });
   expect(resposta.status, JSON.stringify(resposta.body)).toBe(201);
   return resposta.body as Gravado;
 }
@@ -145,13 +163,99 @@ async function contar(empresaId: string): Promise<number> {
   return rows[0]!.n;
 }
 
-/** A tabela inteira, por fora da RLS: o que um pedido recusado não pode mudar. */
+/**
+ * As tabelas inteiras, por fora da RLS: o que um pedido recusado não pode mudar. O catálogo entra
+ * porque a gravação do veículo cria marca, modelo e motorização na mesma transação: pedido
+ * recusado que deixasse uma dessas linhas para trás apareceria aqui.
+ */
 async function retrato(): Promise<unknown> {
   const { rows } = await admin.query(
     `select (select json_agg(v order by v.id) from oficina.veiculo v) as veiculos,
+            (select json_agg(m order by m.id) from oficina.marca m) as marcas,
+            (select json_agg(m order by m.id) from oficina.modelo m) as modelos,
+            (select json_agg(m order by m.id) from oficina.motorizacao m) as motorizacoes,
             (select count(*)::int from plataforma.auditoria) as auditoria`,
   );
   return rows[0];
+}
+
+/** O catálogo da oficina, por fora da RLS, em texto: "Marca", "Marca/Modelo", "Marca/Modelo/Motor". */
+async function catalogoDe(
+  empresaId: string,
+): Promise<{ marcas: string[]; modelos: string[]; motorizacoes: string[] }> {
+  const { rows } = await admin.query<{
+    marcas: string[];
+    modelos: string[];
+    motorizacoes: string[];
+  }>(
+    `select
+       coalesce((select array_agg(ma.nome order by ma.nome_normalizado, ma.id)
+                   from oficina.marca ma where ma.empresa_id = $1), '{}') as marcas,
+       coalesce((select array_agg(ma.nome || '/' || mo.nome
+                                  order by ma.nome_normalizado, mo.nome_normalizado, mo.id)
+                   from oficina.modelo mo join oficina.marca ma on ma.id = mo.marca_id
+                  where mo.empresa_id = $1), '{}') as modelos,
+       coalesce((select array_agg(ma.nome || '/' || mo.nome || '/' || mt.nome
+                                  order by ma.nome_normalizado, mo.nome_normalizado,
+                                           mt.nome_normalizado, mt.id)
+                   from oficina.motorizacao mt
+                   join oficina.modelo mo on mo.id = mt.modelo_id
+                   join oficina.marca ma on ma.id = mo.marca_id
+                  where mt.empresa_id = $1), '{}') as motorizacoes`,
+    [empresaId],
+  );
+  return rows[0]!;
+}
+
+/** Para onde o veículo aponta, lido por fora da RLS. */
+async function vinculoDe(veiculoId: string): Promise<{
+  modeloId: string;
+  motorizacaoId: string | null;
+  marcaId: string;
+  daOficina: string;
+}> {
+  const { rows } = await admin.query<{
+    modeloId: string;
+    motorizacaoId: string | null;
+    marcaId: string;
+    daOficina: string;
+  }>(
+    `select v.modelo_id as "modeloId", v.motorizacao_id as "motorizacaoId",
+            mo.marca_id as "marcaId", mo.empresa_id::text as "daOficina"
+       from oficina.veiculo v join oficina.modelo mo on mo.id = v.modelo_id
+      where v.id = $1`,
+    [veiculoId],
+  );
+  return rows[0]!;
+}
+
+/** A auditoria da oficina desde a linha dada, por fora da RLS. */
+async function auditoriaDe(empresaId: string, depoisDe = 0): Promise<AuditoriaLida[]> {
+  const { rows } = await admin.query<AuditoriaLida>(
+    `select id::int as id, entidade, entidade_id as "entidadeId", acao, requisito,
+            autor_id as "autorId", antes, depois
+       from plataforma.auditoria where empresa_id = $1 and id > $2 order by id`,
+    [empresaId, depoisDe],
+  );
+  return rows;
+}
+interface AuditoriaLida {
+  id: number;
+  entidade: string;
+  entidadeId: string;
+  acao: string;
+  requisito: string;
+  autorId: string | null;
+  antes: unknown;
+  depois: unknown;
+}
+const ultimaAuditoria = async (empresaId: string): Promise<number> =>
+  (await auditoriaDe(empresaId)).at(-1)?.id ?? 0;
+
+async function sugestoes(sessao: string, consulta: string): Promise<string[]> {
+  const resposta = await chamar('get', `/marcas-e-modelos/sugestoes?${consulta}`, sessao);
+  expect(resposta.status, JSON.stringify(resposta.body)).toBe(200);
+  return (resposta.body as { sugestoes: { nome: string }[] }).sugestoes.map((s) => s.nome);
 }
 
 const erro = (codigo: string, campo?: string, detalhes?: Record<string, unknown>) => ({
@@ -192,12 +296,67 @@ function rotasDeVeiculo(): { verbo: Verbo; trilha: string }[] {
     );
 }
 
+/** Uma sessão da API parada numa trava: em que tipo de trava, e por causa de quem. */
+interface Espera {
+  pid: number;
+  /** `relation`: a trava da tabela. `transactionid`: o fim da transação de outra sessão. */
+  tipo: string;
+  /** A tabela esperada, quando a trava é de tabela. */
+  tabela: string | null;
+  /** As sessões que seguram o que esta espera (`pg_blocking_pids`). */
+  bloqueadores: number[];
+}
+
+/** As sessões da API que estão esperando trava, lidas do servidor — não se conta tempo. */
+async function esperasDaApi(): Promise<Espera[]> {
+  const { rows } = await admin.query<Espera>(
+    `select a.pid, l.locktype as tipo,
+            case when l.locktype = 'relation' then l.relation::regclass::text end as tabela,
+            pg_blocking_pids(a.pid) as bloqueadores
+       from pg_stat_activity a
+       join pg_locks l on l.pid = a.pid and not l.granted
+      where a.datname = current_database() and a.usename = $1
+      order by a.pid`,
+    [papelDaApi],
+  );
+  return rows;
+}
+
+/** Espera o servidor chegar ao estado pedido, ou falha dizendo em que estado ele ficou. */
+async function ateQue(
+  descricao: string,
+  chegou: (esperas: Espera[]) => boolean,
+): Promise<Espera[]> {
+  let esperas: Espera[] = [];
+  for (let tentativa = 0; tentativa < 800; tentativa += 1) {
+    esperas = await esperasDaApi();
+    if (chegou(esperas)) return esperas;
+    await new Promise((resolver) => setTimeout(resolver, 10));
+  }
+  throw new Error(`${descricao}: o servidor ficou em ${JSON.stringify(esperas)}`);
+}
+
+const naTabelaDoVeiculo = (e: Espera): boolean =>
+  e.tipo === 'relation' && e.tabela === 'oficina.veiculo';
+const naTransacaoDeOutro = (e: Espera): boolean => e.tipo === 'transactionid';
+
 /**
  * Dispara os pedidos com a tabela travada contra escrita (e livre para leitura e `for update`), e
- * só solta quando TODOS estão parados na trava. Assim não há sorte: quem confere em aplicação e
- * depois grava já fez a conferência, todos juntos, antes de qualquer um gravar.
+ * só solta quando TODOS estão parados. Assim não há sorte: quem confere em aplicação e depois
+ * grava já fez a conferência, todos juntos, antes de qualquer um gravar.
+ *
+ * `esperado` diz ONDE cada um tem de estar parado, e não só quantos: `naTabela` é quem chegou à
+ * gravação do veículo; `naTransacao` é quem está dentro de `resolverTrio`, esperando o fim da
+ * transação de quem criou primeiro a marca, o modelo ou a motorização. Sem dizer, todos têm de
+ * estar na gravação do veículo — é o que o caso da placa repetida precisa.
  */
-async function aoMesmoTempo(pedidos: (() => request.Test)[]): Promise<request.Response[]> {
+async function aoMesmoTempo(
+  pedidos: (() => request.Test)[],
+  esperado: { naTabela: number; naTransacao: number } = {
+    naTabela: pedidos.length,
+    naTransacao: 0,
+  },
+): Promise<request.Response[]> {
   const travador = await admin.connect();
   let respostas: Promise<request.Response>[] = [];
   try {
@@ -205,17 +364,15 @@ async function aoMesmoTempo(pedidos: (() => request.Test)[]): Promise<request.Re
     await travador.query('lock table oficina.veiculo in share row exclusive mode');
     // `then` é o que dispara o pedido do supertest.
     respostas = pedidos.map((pedido) => pedido().then((resposta) => resposta));
-    let parados = 0;
-    for (let tentativa = 0; tentativa < 400 && parados < pedidos.length; tentativa += 1) {
-      await new Promise((resolver) => setTimeout(resolver, 10));
-      const { rows } = await admin.query<{ n: number }>(
-        `select count(*)::int as n from pg_stat_activity
-          where datname = current_database() and usename = $1 and wait_event_type = 'Lock'`,
-        [papelDaApi],
-      );
-      parados = rows[0]!.n;
-    }
-    expect(parados, 'os pedidos não chegaram juntos à gravação').toBe(pedidos.length);
+    const contagem = (esperas: Espera[]) => ({
+      naTabela: esperas.filter(naTabelaDoVeiculo).length,
+      naTransacao: esperas.filter(naTransacaoDeOutro).length,
+    });
+    const esperas = await ateQue('os pedidos não chegaram juntos à gravação', (lidas) => {
+      const { naTabela, naTransacao } = contagem(lidas);
+      return naTabela === esperado.naTabela && naTransacao === esperado.naTransacao;
+    });
+    expect(contagem(esperas)).toEqual(esperado);
   } finally {
     await travador.query('rollback');
     travador.release();
@@ -298,7 +455,8 @@ describe('DOC-03 §5 — cenários', () => {
     const resposta = await chamar('post', '/veiculos', oficina.dono, {
       placa: segunda,
       clienteId,
-      modelo: 'Honda Fit',
+      marca: 'Honda',
+      modelo: 'Fit',
     });
     expect(resposta.status, JSON.stringify(resposta.body)).toBe(409);
     expect(resposta.body).toEqual(erro('VEI_PLACA_REPETIDA', 'placa', { veiculo: existente.id }));
@@ -327,7 +485,7 @@ describe('DOC-03 §5 — cenários', () => {
     const resposta = await chamar('post', '/veiculos', oficina.mecanico, {
       placa: '品川 300 あ 12-34',
       clienteId,
-      modelo: 'Toyota Corolla',
+      ...TOYOTA_COROLLA,
     });
     expect(resposta.status).toBe(409);
     // Código próprio, e o identificador para a tela levar até quem desarquivar.
@@ -358,7 +516,7 @@ describe('DOC-03 §5 — cenários', () => {
       const resposta = await chamar('post', '/veiculos', oficina.dono, {
         placa,
         clienteId,
-        modelo: 'Toyota Corolla',
+        ...TOYOTA_COROLLA,
       });
       expect(resposta.status, JSON.stringify(placa)).toBe(422);
       expect((resposta.body as { campo: string }).campo).toBe('placa');
@@ -408,7 +566,7 @@ describe('DOC-03 §5 — cenários', () => {
     for (const extra of [{}, { clienteId: null }, { clienteId: '  ' }]) {
       const resposta = await chamar('post', '/veiculos', oficina.dono, {
         placa: '品川 300 あ 12-34',
-        modelo: 'Toyota Corolla',
+        ...TOYOTA_COROLLA,
         ...extra,
       });
       expect(resposta.status).toBe(422);
@@ -577,13 +735,18 @@ describe('Placa repetida por concorrência (foco de revisão 5)', () => {
     // Um cliente por pedido: a trava do cliente não pode ser o que os põe em fila.
     const clientes: string[] = [];
     for (let i = 0; i < O_MESMO_CARRO.length; i += 1) clientes.push(await clienteNovo(oficina));
+    // E a marca e o modelo já no catálogo, pelo mesmo motivo: se fossem novos, o primeiro pedido
+    // os criaria e os outros sete ficariam em fila dentro de `resolverTrio`, um atrás do outro —
+    // e não seria o índice da placa a segurar. Com o catálogo pronto, os oito chegam juntos à
+    // gravação do veículo, e `aoMesmoTempo` exige exatamente isso: oito parados na tabela.
+    await semearModelo(admin, oficina.id, TOYOTA_COROLLA.marca, TOYOTA_COROLLA.modelo);
     const respostas = await aoMesmoTempo(
       O_MESMO_CARRO.map(
         (placa, i) => () =>
           chamar('post', '/veiculos', oficina.dono, {
             placa,
             clienteId: clientes[i],
-            modelo: 'Toyota Corolla',
+            ...TOYOTA_COROLLA,
           }),
       ),
     );
@@ -630,7 +793,7 @@ describe('Placa repetida por concorrência (foco de revisão 5)', () => {
 describe('Toda rota de veículo, lida do Express', () => {
   const corpoValido = (clienteId: string) => ({
     placa: `Z ${randomUUID().slice(0, 8)}`,
-    modelo: 'Toyota Corolla',
+    ...TRIO_COROLLA,
     clienteId,
   });
 
@@ -700,6 +863,11 @@ describe('Toda rota de veículo, lida do Express', () => {
       { arquivado: true },
       { empresaId: oficina.id },
       { placaNormalizada: 'X' },
+      // Marca, modelo e motorização entram por NOME: identificador e forma normalizada não.
+      { modeloId: randomUUID() },
+      { marcaId: randomUUID() },
+      { motorizacaoId: randomUUID() },
+      { modeloNormalizado: 'COROLLA' },
     ]) {
       const resposta = await chamar('post', '/veiculos', oficina.dono, {
         ...corpoValido(clienteId),
@@ -738,7 +906,7 @@ describe('Ano e quilometragem são inteiros (RG-002)', () => {
       ] as const) {
         const resposta = await chamar(verbo, trilha, oficina.dono, {
           placa: 'I 2',
-          modelo: 'Toyota Corolla',
+          ...TRIO_COROLLA,
           clienteId,
           [campo]: valor,
         });
@@ -804,7 +972,7 @@ describe('Arquivado não volta pela porta dos fundos', () => {
       ] as const) {
         const resposta = await chamar(verbo, trilha, sessao, {
           placa: 'C 2',
-          modelo: 'Toyota Corolla',
+          ...TRIO_COROLLA,
           clienteId: arquivado,
         });
         expect(resposta.status, verbo).toBe(422);
@@ -841,7 +1009,7 @@ describe('Arquivado não volta pela porta dos fundos', () => {
       ]);
       resposta = chamar('post', '/veiculos', oficina.dono, {
         placa: 'C 4',
-        modelo: 'Toyota Corolla',
+        ...TOYOTA_COROLLA,
         clienteId,
       }).then((r) => r);
       await new Promise((resolver) => setTimeout(resolver, 300));
@@ -891,7 +1059,7 @@ describe('Vencido se apura em JST (RN-03-007 e RN-03-008)', () => {
     ]) {
       const resposta = await chamar('post', '/veiculos', oficina.dono, {
         placa: 'J 2',
-        modelo: 'Toyota Corolla',
+        ...TOYOTA_COROLLA,
         clienteId,
         vencimentoShaken,
       });
@@ -909,12 +1077,13 @@ describe('Lista e busca (DOC-03 §6)', () => {
     const yamada = await clienteNovo(oficina, 'ヤマダ');
     await cadastrar(oficina.dono, {
       placa: '品川 300 あ 12-34',
-      modelo: 'Toyota Corolla',
+      ...TOYOTA_COROLLA,
       clienteId: gustavo,
     });
     await cadastrar(oficina.dono, {
       placa: '横浜 500 さ 56-78',
-      modelo: 'ホンダ　フィット',
+      marca: 'ホンダ',
+      modelo: 'フィット',
       clienteId: yamada,
     });
     const achados = async (busca: string) => placas(await listar(oficina.dono, busca));
@@ -923,6 +1092,8 @@ describe('Lista e busca (DOC-03 §6)', () => {
     expect(await achados('corolla')).toEqual(['品川 300 あ 12-34']);
     expect(await achados('silva')).toEqual(['品川 300 あ 12-34']);
     expect(await achados('ふぃっと')).toEqual(['横浜 500 さ 56-78']);
+    // Marca e modelo juntos, como eram no texto livre "ホンダ　フィット" (RN-10-036).
+    expect(await achados('ほんだ　ふぃっと')).toEqual(['横浜 500 さ 56-78']);
     expect(await achados('やまだ')).toEqual(['横浜 500 さ 56-78']);
     // Curinga é caractere comum; termo que normaliza para vazio é busca ausente.
     expect(await achados('%')).toEqual([]);
@@ -936,7 +1107,7 @@ describe('Lista e busca (DOC-03 §6)', () => {
     const oficina = await oficinaNova();
     const clienteId = await clienteNovo(oficina);
     const veiculo = await cadastrar(oficina.dono, { placa: 'N 1', clienteId, modelo: 'Prius' });
-    await editar(oficina.dono, veiculo.id, { modelo: 'Aqua' });
+    await editar(oficina.dono, veiculo.id, { marca: 'Toyota', modelo: 'Aqua', motorizacao: null });
     expect(await listar(oficina.dono, 'prius')).toEqual([]);
     expect(await listar(oficina.dono, 'aqua')).toHaveLength(1);
   });
@@ -950,21 +1121,34 @@ describe('Lista e busca (DOC-03 §6)', () => {
   test('corta em 200 e avisa, e a resposta só leva o que a tela usa', async () => {
     const oficina = await oficinaNova();
     const clienteId = await clienteNovo(oficina);
+    const modeloId = await semearModelo(admin, oficina.id, 'Honda', 'Fit');
     await admin.query(
       `insert into oficina.veiculo
-         (empresa_id, cliente_id, placa, placa_normalizada, modelo, modelo_normalizado)
-       select $1, $2, 'L' || lpad(n::text, 4, '0'), 'L' || lpad(n::text, 4, '0'), 'Fit', 'FIT'
+         (empresa_id, cliente_id, placa, placa_normalizada, modelo_id)
+       select $1, $2, 'L' || lpad(n::text, 4, '0'), 'L' || lpad(n::text, 4, '0'), $3
          from generate_series(1, 201) as n`,
-      [oficina.id, clienteId],
+      [oficina.id, clienteId, modeloId],
     );
     const resposta = await chamar('get', '/veiculos', oficina.dono);
     const corpo = resposta.body as { veiculos: Item[]; cortada: boolean };
     expect(corpo.cortada).toBe(true);
     expect(corpo.veiculos).toHaveLength(200);
     expect(corpo.veiculos[0]!.placa).toBe('L0001');
+    // Marca e modelo em campos separados, e nenhum identificador de catálogo (RG-010).
     expect(Object.keys(corpo.veiculos[0]!).sort()).toEqual(
-      ['arquivado', 'cliente', 'id', 'modelo', 'placa', 'vencido', 'vencimentoShaken'].sort(),
+      [
+        'arquivado',
+        'cliente',
+        'id',
+        'marca',
+        'modelo',
+        'placa',
+        'vencido',
+        'vencimentoShaken',
+      ].sort(),
     );
+    expect(corpo.veiculos[0]).toMatchObject({ marca: 'Honda', modelo: 'Fit' });
+    expect(resposta.text).not.toContain(modeloId);
   });
 });
 
@@ -992,10 +1176,13 @@ describe('Isolamento entre oficinas (RN-03-001)', () => {
     }
     const cruzado = await chamar('post', '/veiculos', b.dono, {
       placa: 'O 2',
+      marca: 'Honda',
       modelo: 'Fit',
       clienteId: clienteDaA,
     });
     expect(cruzado.body).toEqual(erro('VEI_CLIENTE_NAO_ENCONTRADO', 'clienteId'));
+    // O pedido recusado não deixou marca nem modelo no catálogo da B.
+    expect(await catalogoDe(b.id)).toEqual({ marcas: [], modelos: [], motorizacoes: [] });
     const transferido = await chamar('patch', `/veiculos/${daA.id}`, a.dono, {
       clienteId: clienteDaB,
     });
@@ -1006,7 +1193,7 @@ describe('Isolamento entre oficinas (RN-03-001)', () => {
 });
 
 describe('Obrigatórios, limites e auditoria', () => {
-  test('placa, modelo e cliente não se apagam na edição; texto grande demais é recusado', async () => {
+  test('placa, marca, modelo e cliente não se apagam na edição; texto grande demais é recusado', async () => {
     const oficina = await oficinaNova();
     const clienteId = await clienteNovo(oficina);
     const veiculo = await cadastrar(oficina.dono, { placa: 'B 1', clienteId });
@@ -1014,8 +1201,13 @@ describe('Obrigatórios, limites e auditoria', () => {
     for (const [corpo, codigo] of [
       [{ placa: null }, 'VEI_PLACA_OBRIGATORIA'],
       [{ placa: '・・' }, 'VEI_PLACA_SO_SEPARADOR'],
-      [{ modelo: '\u3000' }, 'VEI_MODELO_OBRIGATORIO'],
-      [{ modelo: null }, 'VEI_MODELO_OBRIGATORIO'],
+      // RN-10-014: os códigos são os do catálogo; VEI_MODELO_OBRIGATORIO deixou de existir.
+      [{ ...TRIO_COROLLA, modelo: '\u3000' }, 'MMO_MODELO_OBRIGATORIO'],
+      [{ ...TRIO_COROLLA, modelo: null }, 'MMO_MODELO_OBRIGATORIO'],
+      [{ ...TRIO_COROLLA, marca: '\u3000' }, 'MMO_MARCA_OBRIGATORIA'],
+      [{ ...TRIO_COROLLA, marca: null }, 'MMO_MARCA_OBRIGATORIA'],
+      [{ ...TRIO_COROLLA, modelo: '・・' }, 'MMO_NOME_SO_SEPARADOR'],
+      [{ ...TRIO_COROLLA, motorizacao: '-' }, 'MMO_NOME_SO_SEPARADOR'],
       [{ clienteId: null }, 'VEI_CLIENTE_OBRIGATORIO'],
       [{ clienteId: 'x' }, 'VEI_CLIENTE_NAO_ENCONTRADO'],
     ] as const) {
@@ -1025,12 +1217,16 @@ describe('Obrigatórios, limites e auditoria', () => {
     for (const corpo of [
       { placa: 'A'.repeat(51) },
       { placa: '\uFDFA'.repeat(20) },
-      { modelo: 'm'.repeat(201) },
+      // RN-10-007: 60 caracteres para marca e modelo, 40 para motorização.
+      { ...TRIO_COROLLA, modelo: 'm'.repeat(61) },
+      { ...TRIO_COROLLA, marca: 'm'.repeat(61) },
+      { ...TRIO_COROLLA, motorizacao: 'm'.repeat(41) },
+      { ...TRIO_COROLLA, modelo: 'Coro\u0000lla' },
       { observacao: 'o'.repeat(2001) },
       { placa: 'B\u00002' },
     ]) {
       const resposta = await chamar('patch', `/veiculos/${veiculo.id}`, oficina.dono, corpo);
-      expect(resposta.status, Object.keys(corpo)[0]).toBe(400);
+      expect(resposta.status, JSON.stringify(corpo).slice(0, 80)).toBe(400);
     }
     expect(await retrato()).toEqual(antes);
   });
@@ -1337,5 +1533,1108 @@ describe('Os veículos de um cliente (GET /veiculos?cliente=, DOC-02 §6)', () =
       const resposta = await chamar('get', `/veiculos?${consulta}`, a.dono);
       expect(resposta.status, consulta).toBe(400);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CAD-2A — os cenários do DOC-10 §5 que passam pelo cadastro de veículo, com o nome que têm lá
+// ---------------------------------------------------------------------------
+
+describe('DOC-10 §5 — cenários que passam pelo cadastro de veículo', () => {
+  async function montar() {
+    const oficina = await oficinaNova();
+    const clienteId = await clienteNovo(oficina);
+    let placa = 0;
+    /** Um veículo novo, com placa própria. */
+    const novo = (sessao: string, corpo: Corpo): Promise<Gravado> =>
+      cadastrar(sessao, { placa: `D10 ${(placa += 1)}`, clienteId, ...corpo });
+    /** O mesmo pedido, sem exigir o 201: para afirmar a recusa. */
+    const pedir = (sessao: string, corpo: Corpo) =>
+      chamar('post', '/veiculos', sessao, { placa: `D10 ${(placa += 1)}`, clienteId, ...corpo });
+    return { oficina, clienteId, novo, pedir };
+  }
+
+  // RN-10-005 [INVIOLÁVEL], RN-10-006, RN-10-009
+  test('o mesmo modelo escrito de três jeitos é um só', async () => {
+    const { oficina, novo } = await montar();
+    // Dado a marca "Toyota" com o modelo "Corolla" nesta oficina
+    const primeiro = await novo(oficina.dono, { marca: 'Toyota', modelo: 'Corolla' });
+    // Quando o balcão cadastra um veículo com marca "TOYOTA" e modelo "ｃｏｒｏｌｌａ"
+    const segundo = await novo(oficina.dono, { marca: 'TOYOTA', modelo: 'ｃｏｒｏｌｌａ' });
+    const terceiro = await novo(oficina.mecanico, { marca: 'toyota', modelo: 'COROLLA' });
+    // Então o veículo é gravado; e continua existindo um único modelo "Corolla" na marca "Toyota"
+    expect(await catalogoDe(oficina.id)).toEqual({
+      marcas: ['Toyota'],
+      modelos: ['Toyota/Corolla'],
+      motorizacoes: [],
+    });
+    const alvo = await vinculoDe(primeiro.id);
+    expect(await vinculoDe(segundo.id)).toEqual(alvo);
+    expect(await vinculoDe(terceiro.id)).toEqual(alvo);
+    // E a ficha do veículo mostra "Toyota Corolla" — como estava gravado, e não como foi pedido.
+    for (const ficha of [segundo, terceiro, await abrir(oficina.mecanico, segundo.id)]) {
+      expect(ficha).toMatchObject({ marca: 'Toyota', modelo: 'Corolla', motorizacao: null });
+    }
+    expect((await listar(oficina.dono)).map((i) => `${i.marca} ${i.modelo}`)).toEqual([
+      'Toyota Corolla',
+      'Toyota Corolla',
+      'Toyota Corolla',
+    ]);
+  });
+
+  // RN-10-006
+  test('hífen e espaço não criam modelo novo', async () => {
+    const { oficina, novo } = await montar();
+    // Dado a marca "Honda" com o modelo "N-BOX" nesta oficina
+    await novo(oficina.dono, { marca: 'Honda', modelo: 'N-BOX' });
+    // Quando o balcão cadastra um veículo com marca "Honda" e modelo "N BOX"
+    for (const modelo of ['N BOX', 'NBOX', 'Ｎ－ＢＯＸ', 'n‐box']) {
+      expect((await novo(oficina.dono, { marca: 'Honda', modelo })).modelo, modelo).toBe('N-BOX');
+    }
+    // Então o veículo é gravado; e continua existindo um único modelo na marca "Honda"
+    expect((await catalogoDe(oficina.id)).modelos).toEqual(['Honda/N-BOX']);
+    expect(await contar(oficina.id)).toBe(5);
+  });
+
+  // RN-10-008 [INVIOLÁVEL], RN-10-016
+  test('o balcão não trava por modelo que não está no catálogo', async () => {
+    const { oficina, novo } = await montar();
+    // Dado que não existe o modelo "Hijet Jumbo" na base nem nesta oficina
+    const { rows } = await admin.query(
+      `select count(*)::int as n from plataforma.modelo_base where nome_normalizado = 'HIJETJUMBO'`,
+    );
+    expect(rows).toEqual([{ n: 0 }]);
+    expect(await sugestoes(oficina.mecanico, 'nivel=modelo&marca=Daihatsu&termo=hijet')).toEqual(
+      [],
+    );
+    // Quando o mecânico cadastra um veículo com marca "Daihatsu" e modelo "Hijet Jumbo"
+    const gravado = await novo(oficina.mecanico, { marca: 'Daihatsu', modelo: 'Hijet Jumbo' });
+    // Então o veículo é gravado
+    expect(gravado).toMatchObject({ marca: 'Daihatsu', modelo: 'Hijet Jumbo' });
+    // E o modelo "Hijet Jumbo" passa a ser sugerido nesta oficina
+    for (const sessao of [oficina.mecanico, oficina.dono]) {
+      expect(await sugestoes(sessao, 'nivel=modelo&marca=Daihatsu&termo=hijet')).toEqual([
+        'Hijet Jumbo',
+      ]);
+      expect(await sugestoes(sessao, 'nivel=marca&termo=daih')).toEqual(['Daihatsu']);
+    }
+  });
+
+  // RN-10-003 [INVIOLÁVEL], ADR-0033
+  test('escolher sugestão da base cria a linha na oficina', async () => {
+    // Dado que a base tem a marca "Suzuki" com o modelo "Jimny"
+    await admin.query(
+      `with ma as (
+         insert into plataforma.marca_base (nome, nome_normalizado) values ('Suzuki', 'SUZUKI')
+         on conflict (nome_normalizado) do update set nome = plataforma.marca_base.nome
+         returning id
+       )
+       insert into plataforma.modelo_base (marca_base_id, nome, nome_normalizado)
+       select ma.id, 'Jimny', 'JIMNY' from ma
+       on conflict (marca_base_id, nome_normalizado) do nothing`,
+    );
+    const base = async (): Promise<unknown> =>
+      (
+        await admin.query(
+          `select (select json_agg(b order by b.id) from plataforma.marca_base b) as marcas,
+                  (select json_agg(b order by b.id) from plataforma.modelo_base b) as modelos`,
+        )
+      ).rows[0];
+    const baseAntes = await base();
+    // E que esta oficina ainda não tem a marca "Suzuki"
+    const { oficina, novo } = await montar();
+    expect((await catalogoDe(oficina.id)).marcas).toEqual([]);
+    expect(await sugestoes(oficina.dono, 'nivel=marca&termo=suz')).toEqual(['Suzuki']);
+    // Quando o balcão cadastra um veículo escolhendo a sugestão "Suzuki" e "Jimny"
+    const gravado = await novo(oficina.dono, { marca: 'Suzuki', modelo: 'Jimny' });
+    // Então a oficina passa a ter a marca "Suzuki" e o modelo "Jimny"
+    expect(await catalogoDe(oficina.id)).toEqual({
+      marcas: ['Suzuki'],
+      modelos: ['Suzuki/Jimny'],
+      motorizacoes: [],
+    });
+    // E o veículo fica ligado ao modelo da oficina
+    const vinculo = await vinculoDe(gravado.id);
+    expect(vinculo.daOficina).toBe(oficina.id);
+    const { rows: naBase } = await admin.query(
+      `select (select count(*)::int from plataforma.modelo_base where id = $1) as modelo,
+              (select count(*)::int from plataforma.marca_base where id = $2) as marca`,
+      [vinculo.modeloId, vinculo.marcaId],
+    );
+    expect(naBase).toEqual([{ modelo: 0, marca: 0 }]);
+    // E nenhuma linha da base é alterada
+    expect(await base()).toEqual(baseAntes);
+
+    // ADR-0033: a adoção é silenciosa. Em outra oficina, quem DIGITA "suzuki" e "JIMNY" recebe a
+    // grafia da base, e a base continua como estava.
+    const outra = await montar();
+    const digitado = await outra.novo(outra.oficina.mecanico, { marca: 'suzuki', modelo: 'JIMNY' });
+    expect(digitado).toMatchObject({ marca: 'Suzuki', modelo: 'Jimny' });
+    expect((await catalogoDe(outra.oficina.id)).modelos).toEqual(['Suzuki/Jimny']);
+    expect(await base()).toEqual(baseAntes);
+  });
+
+  // RN-10-010, RN-10-005 [INVIOLÁVEL]
+  test('dois balcões cadastram o mesmo modelo novo ao mesmo tempo', async () => {
+    const oficina = await oficinaNova();
+    // Um cliente por pedido: a trava do cliente não pode ser o que os põe em fila.
+    const clientes: string[] = [];
+    for (let i = 0; i < 8; i += 1) clientes.push(await clienteNovo(oficina));
+    // Dado que esta oficina não tem o modelo "Every" na marca "Suzuki" — a marca, tem.
+    await semearModelo(admin, oficina.id, 'Suzuki', 'Alto');
+    // Quando dois cadastros de veículo com modelo "Every" são gravados simultaneamente — oito,
+    // de placas diferentes. Um cria o modelo e chega à gravação do veículo; os outros sete ficam
+    // parados DENTRO de `resolverTrio`, esperando a transação dele.
+    const respostas = await aoMesmoTempo(
+      clientes.map(
+        (clienteId, i) => () =>
+          chamar('post', '/veiculos', i % 2 === 0 ? oficina.dono : oficina.mecanico, {
+            placa: `EV ${i}`,
+            clienteId,
+            marca: 'Suzuki',
+            modelo: i % 2 === 0 ? 'Every' : 'ＥＶＥＲＹ',
+          }),
+      ),
+      { naTabela: 1, naTransacao: 7 },
+    );
+    // Então os dois veículos são gravados
+    expect(respostas.map((r) => r.status)).toEqual(Array(8).fill(201));
+    expect(await contar(oficina.id)).toBe(8);
+    // E existe um único modelo "Every" na marca "Suzuki"
+    const catalogo = await catalogoDe(oficina.id);
+    expect(catalogo.modelos.map((m) => m.normalize('NFKC').toUpperCase())).toEqual([
+      'SUZUKI/ALTO',
+      'SUZUKI/EVERY',
+    ]);
+    const vinculos = await Promise.all(
+      respostas.map((r) => vinculoDe((r.body as Gravado).id).then((v) => v.modeloId)),
+    );
+    expect(new Set(vinculos).size).toBe(1);
+    // Todos mostram a grafia de quem criou, e a criação foi auditada uma vez só.
+    expect(new Set(respostas.map((r) => (r.body as Gravado).modelo)).size).toBe(1);
+    const criacoes = (await auditoriaDe(oficina.id)).filter(
+      (linha) => linha.entidade === 'oficina.modelo' && linha.acao === 'CRIAR',
+    );
+    expect(criacoes.map((linha) => linha.entidadeId)).toEqual([vinculos[0]]);
+  });
+
+  // RN-10-007
+  test('recusar modelo que é só separador', async () => {
+    const { oficina, pedir } = await montar();
+    const antes = await retrato();
+    // Quando o balcão cadastra um veículo com marca "Toyota" e modelo "・・"
+    for (const modelo of ['・・', '-', 'ー', '\u200B']) {
+      const resposta = await pedir(oficina.dono, { marca: 'Toyota', modelo });
+      // Então o cadastro é recusado
+      expect(resposta.status, JSON.stringify(modelo)).toBe(422);
+      expect(resposta.body).toEqual(erro('MMO_NOME_SO_SEPARADOR', 'modelo'));
+      expect(requisitoDaRecusa(resposta.body)).toBe('RN-10-007');
+    }
+    // E a marca "Toyota", que vinha certa no mesmo pedido, não ficou no catálogo.
+    expect(await retrato()).toEqual(antes);
+    expect((await catalogoDe(oficina.id)).marcas).toEqual([]);
+  });
+
+  // RN-10-014
+  test('recusar veículo sem modelo', async () => {
+    const { oficina, pedir } = await montar();
+    const antes = await retrato();
+    // Quando o balcão cadastra um veículo com marca "Toyota" e sem modelo
+    for (const extra of [{}, { modelo: null }, { modelo: '  ' }, { modelo: '\u3000' }]) {
+      const resposta = await pedir(oficina.dono, { marca: 'Toyota', ...extra });
+      // Então o cadastro é recusado
+      expect(resposta.status, JSON.stringify(extra)).toBe(422);
+      expect(resposta.body).toEqual(erro('MMO_MODELO_OBRIGATORIO', 'modelo'));
+      expect(requisitoDaRecusa(resposta.body)).toBe('RN-10-014');
+    }
+    // A marca também é obrigatória.
+    for (const extra of [{}, { marca: null }, { marca: ' ' }]) {
+      const resposta = await pedir(oficina.dono, { modelo: 'Corolla', ...extra });
+      expect(resposta.status, JSON.stringify(extra)).toBe(422);
+      expect(resposta.body).toEqual(erro('MMO_MARCA_OBRIGATORIA', 'marca'));
+    }
+    expect(await retrato()).toEqual(antes);
+  });
+
+  // RN-10-006
+  test('motorização com vírgula e com ponto é a mesma', async () => {
+    const { oficina, novo } = await montar();
+    // Dado o modelo "Fit" com a motorização "1.5"
+    const primeiro = await novo(oficina.dono, {
+      marca: 'Honda',
+      modelo: 'Fit',
+      motorizacao: '1.5',
+    });
+    expect(primeiro.motorizacao).toBe('1.5');
+    // Quando o balcão cadastra um veículo "Honda Fit" com motorização "1,5"
+    const segundo = await novo(oficina.dono, { marca: 'Honda', modelo: 'Fit', motorizacao: '1,5' });
+    const terceiro = await novo(oficina.dono, {
+      marca: 'Honda',
+      modelo: 'Fit',
+      motorizacao: '１，５',
+    });
+    // Então o veículo é gravado; e continua existindo uma única motorização no modelo "Fit"
+    expect((await catalogoDe(oficina.id)).motorizacoes).toEqual(['Honda/Fit/1.5']);
+    expect(segundo.motorizacao).toBe('1.5');
+    expect(terceiro.motorizacao).toBe('1.5');
+    const alvo = (await vinculoDe(primeiro.id)).motorizacaoId;
+    expect(alvo).not.toBeNull();
+    expect((await vinculoDe(segundo.id)).motorizacaoId).toBe(alvo);
+    expect((await vinculoDe(terceiro.id)).motorizacaoId).toBe(alvo);
+    // Limite conhecido do DOC-10 §4.1, dito e não consertado: unidade não é dobrada.
+    await novo(oficina.dono, { marca: 'Honda', modelo: 'Fit', motorizacao: '1.5L' });
+    expect((await catalogoDe(oficina.id)).motorizacoes).toEqual([
+      'Honda/Fit/1.5',
+      'Honda/Fit/1.5L',
+    ]);
+  });
+
+  // RN-10-014
+  test('cadastrar veículo sem motorização e sem ano', async () => {
+    const { oficina, novo } = await montar();
+    // Quando o balcão cadastra um veículo com marca "Nissan" e modelo "Note", sem motorização e
+    // sem ano
+    const gravado = await novo(oficina.dono, { marca: 'Nissan', modelo: 'Note' });
+    // Então o veículo é gravado
+    expect(gravado).toMatchObject({
+      marca: 'Nissan',
+      modelo: 'Note',
+      motorizacao: null,
+      ano: null,
+    });
+    expect(await vinculoDe(gravado.id)).toMatchObject({ motorizacaoId: null });
+    // Motorização nula ou em branco é "sem motorização", e não nome vazio no catálogo.
+    for (const motorizacao of [null, '  ', '\u3000']) {
+      expect(
+        (await novo(oficina.dono, { marca: 'Nissan', modelo: 'Note', motorizacao })).motorizacao,
+      ).toBeNull();
+    }
+    expect((await catalogoDe(oficina.id)).motorizacoes).toEqual([]);
+  });
+
+  // RG-002 [INVIOLÁVEL], RN-03-006, RN-10-014
+  test('recusar ano fracionado', async () => {
+    const { oficina, pedir } = await montar();
+    const antes = await retrato();
+    // Quando o balcão grava o ano "2015,5" num veículo
+    for (const ano of ['2015,5', 2015.5, '2015.5']) {
+      const resposta = await pedir(oficina.dono, { marca: 'Toyota', modelo: 'Corolla', ano });
+      // Então a gravação é recusada
+      expect(resposta.status, String(ano)).toBe(422);
+      expect(resposta.body).toEqual(erro('VEI_ANO_INVALIDO', 'ano'));
+    }
+    // Recusado, e não arredondado: nem veículo, nem marca, nem modelo ficaram.
+    expect(await retrato()).toEqual(antes);
+  });
+
+  // RN-10-011 [INVIOLÁVEL]
+  test('as duas oficinas podem ter o mesmo nome sem se enxergarem', async () => {
+    const [a, b] = [await montar(), await montar()];
+    // Dado que a oficina A criou o modelo "Hijet Jumbo" na marca "Daihatsu"
+    const daA = await a.novo(a.oficina.dono, {
+      marca: 'Daihatsu',
+      modelo: 'Hijet Jumbo',
+      motorizacao: '660',
+    });
+    const vinculoDaA = await vinculoDe(daA.id);
+    const catalogoDaA = await catalogoDe(a.oficina.id);
+    // Quando o balcão da oficina B cadastra um veículo com o modelo "Hijet Jumbo"
+    const jaExistiaNaA = await chamar('post', '/veiculos', b.oficina.dono, {
+      placa: 'MM 1',
+      clienteId: b.clienteId,
+      marca: 'Daihatsu',
+      modelo: 'Hijet Jumbo',
+      motorizacao: '660',
+    });
+    // Então o veículo é gravado
+    expect(jaExistiaNaA.status, JSON.stringify(jaExistiaNaA.body)).toBe(201);
+    // E a resposta não diz que o nome já existia: é igual, campo a campo, à de um cadastro com
+    // nomes que ninguém tinha, feito na mesma oficina B.
+    const inedito = await chamar('post', '/veiculos', b.oficina.dono, {
+      placa: 'MM 2',
+      clienteId: b.clienteId,
+      marca: 'Marca Que Ninguém Tinha',
+      modelo: 'Modelo Que Ninguém Tinha',
+      motorizacao: 'motor inédito',
+    });
+    expect(inedito.status, JSON.stringify(inedito.body)).toBe(201);
+    const semOQueFoiPedido = (corpo: Gravado) => ({
+      ...corpo,
+      id: 'id',
+      placa: 'placa',
+      marca: 'marca',
+      modelo: 'modelo',
+      motorizacao: 'motorizacao',
+    });
+    expect(semOQueFoiPedido(jaExistiaNaA.body as Gravado)).toEqual(
+      semOQueFoiPedido(inedito.body as Gravado),
+    );
+    expect(Object.keys(jaExistiaNaA.body as object).sort()).toEqual(
+      Object.keys(inedito.body as object).sort(),
+    );
+    expect(jaExistiaNaA.body).toMatchObject({
+      marca: 'Daihatsu',
+      modelo: 'Hijet Jumbo',
+      motorizacao: '660',
+      avisos: (inedito.body as Gravado).avisos,
+    });
+    // Nada da A na resposta, e a linha da B é da B.
+    for (const idDaA of [vinculoDaA.modeloId, vinculoDaA.marcaId, vinculoDaA.motorizacaoId!]) {
+      expect(jaExistiaNaA.text).not.toContain(idDaA);
+    }
+    const vinculoDaB = await vinculoDe((jaExistiaNaA.body as Gravado).id);
+    expect(vinculoDaB.daOficina).toBe(b.oficina.id);
+    expect(vinculoDaB.modeloId).not.toBe(vinculoDaA.modeloId);
+    expect(vinculoDaB.marcaId).not.toBe(vinculoDaA.marcaId);
+    expect(vinculoDaB.motorizacaoId).not.toBe(vinculoDaA.motorizacaoId);
+    // E o catálogo da A não mudou.
+    expect(await catalogoDe(a.oficina.id)).toEqual(catalogoDaA);
+    // A B não acha o carro da A pela marca e pelo modelo que as duas têm.
+    expect(placas(await listar(b.oficina.dono, 'hijet jumbo'))).toEqual(['MM 1']);
+  });
+
+  // RN-10-019 [INVIOLÁVEL], RN-10-009
+  test('nome de modelo arquivado não trava o balcão nem duplica', async () => {
+    const { oficina, novo } = await montar();
+    // Dado o modelo "Probox" arquivado na marca "Toyota" — arquivado por fora: a rota em que o
+    // dono arquiva é da tela de marcas e modelos (Task 6).
+    const antigo = await novo(oficina.dono, { marca: 'Toyota', modelo: 'Probox' });
+    const { modeloId } = await vinculoDe(antigo.id);
+    await admin.query('update oficina.modelo set arquivado = true where id = $1', [modeloId]);
+    const arquivado = async (): Promise<boolean> =>
+      (await admin.query('select arquivado from oficina.modelo where id = $1', [modeloId])).rows[0]
+        .arquivado as boolean;
+    // Quando o mecânico cadastra um veículo com marca "Toyota" e modelo "probox"
+    const gravado = await novo(oficina.mecanico, { marca: 'Toyota', modelo: 'probox' });
+    // Então o veículo é gravado, ligado ao modelo que já existia
+    expect((await vinculoDe(gravado.id)).modeloId).toBe(modeloId);
+    expect(gravado).toMatchObject({ marca: 'Toyota', modelo: 'Probox' });
+    expect((await catalogoDe(oficina.id)).modelos).toEqual(['Toyota/Probox']);
+    // E o modelo "Probox" continua arquivado
+    expect(await arquivado()).toBe(true);
+    // E ele continua fora da sugestão
+    for (const sessao of [oficina.mecanico, oficina.dono]) {
+      expect(await sugestoes(sessao, 'nivel=modelo&marca=Toyota&termo=pro')).toEqual([]);
+      expect(await sugestoes(sessao, 'nivel=modelo&marca=Toyota')).toEqual([]);
+    }
+    // O carro de modelo arquivado aparece na lista e é achado pelo nome do modelo: o arquivado
+    // sai da SUGESTÃO, e o veículo continua mostrando o nome (RN-10-019).
+    expect(placas(await listar(oficina.mecanico, 'probox'))).toHaveLength(2);
+    // O mesmo com a marca arquivada.
+    const { marcaId } = await vinculoDe(antigo.id);
+    await admin.query('update oficina.marca set arquivado = true where id = $1', [marcaId]);
+    const outro = await novo(oficina.mecanico, { marca: 'TOYOTA', modelo: 'Probox' });
+    expect((await vinculoDe(outro.id)).marcaId).toBe(marcaId);
+    expect((await catalogoDe(oficina.id)).marcas).toEqual(['Toyota']);
+    const { rows } = await admin.query('select arquivado from oficina.marca where id = $1', [
+      marcaId,
+    ]);
+    expect(rows).toEqual([{ arquivado: true }]);
+  });
+
+  // RN-10-036
+  test('a busca de veículo acha por marca e modelo juntos', async () => {
+    const { oficina, clienteId } = await montar();
+    // Dado um veículo "Toyota Corolla"
+    await cadastrar(oficina.dono, { placa: 'BU 1', clienteId, marca: 'Toyota', modelo: 'Corolla' });
+    // O controle: outro carro, que nenhum dos termos abaixo pode trazer junto.
+    await cadastrar(oficina.dono, { placa: 'BU 2', clienteId, marca: 'Honda', modelo: 'Fit' });
+    const achados = async (busca: string) => placas(await listar(oficina.mecanico, busca));
+    // Quando o balcão procura por "toyota corolla" na lista de veículos; então o veículo aparece
+    for (const busca of ['toyota corolla', 'corolla', 'toyota', 'ＣＯＲＯＬＬＡ', 'yotacor']) {
+      expect(await achados(busca), busca).toEqual(['BU 1']);
+    }
+    // O termo é comparado com a marca SEGUIDA do modelo, nessa ordem.
+    expect(await achados('corolla toyota')).toEqual([]);
+    expect(await achados('fit')).toEqual(['BU 2']);
+    expect(await achados('honda fit')).toEqual(['BU 2']);
+    // A motorização não entra na busca: a lista não tem coluna dela (DOC-10 §6).
+    await cadastrar(oficina.dono, {
+      placa: 'BU 3',
+      clienteId,
+      marca: 'Mazda',
+      modelo: 'Demio',
+      motorizacao: 'skyactiv',
+    });
+    expect(await achados('skyactiv')).toEqual([]);
+  });
+});
+
+describe('Marca, modelo e motorização no cadastro: o que a resposta leva e o que a auditoria guarda', () => {
+  // RN-10-016, RN-10-008 [INVIOLÁVEL]
+  test('o mecânico cadastra veículo com marca, modelo e motorização novos, e a ficha os devolve', async () => {
+    const oficina = await oficinaNova();
+    const clienteId = await clienteNovo(oficina);
+    const gravado = await cadastrar(oficina.mecanico, {
+      placa: 'MC 1',
+      clienteId,
+      marca: 'Mitsuoka',
+      modelo: 'Viewt',
+      motorizacao: '1.3 especial',
+      ano: 2015,
+    });
+    expect(gravado).toMatchObject({
+      marca: 'Mitsuoka',
+      modelo: 'Viewt',
+      motorizacao: '1.3 especial',
+      ano: 2015,
+    });
+    expect(await catalogoDe(oficina.id)).toEqual({
+      marcas: ['Mitsuoka'],
+      modelos: ['Mitsuoka/Viewt'],
+      motorizacoes: ['Mitsuoka/Viewt/1.3 especial'],
+    });
+    // A ficha: os campos, e nenhum identificador de catálogo em lugar nenhum do texto (RG-010).
+    const resposta = await chamar('get', `/veiculos/${gravado.id}`, oficina.mecanico);
+    expect(Object.keys(resposta.body as object).sort()).toEqual(
+      [
+        'ano',
+        'arquivado',
+        'cliente',
+        'id',
+        'marca',
+        'modelo',
+        'motorizacao',
+        'observacao',
+        'placa',
+        'quilometragem',
+        'vencido',
+        'vencimentoShaken',
+      ].sort(),
+    );
+    const vinculo = await vinculoDe(gravado.id);
+    for (const id of [vinculo.modeloId, vinculo.marcaId, vinculo.motorizacaoId!]) {
+      expect(resposta.text).not.toContain(id);
+      expect(JSON.stringify(gravado)).not.toContain(id);
+    }
+  });
+
+  // RN-10-035 [INVIOLÁVEL], LACUNA-001
+  test('a auditoria do cadastro tem CRIAR do veículo e de cada linha de catálogo criada, e nenhuma traz nome nem placa', async () => {
+    const oficina = await oficinaNova();
+    const clienteId = await clienteNovo(oficina);
+    const desde = await ultimaAuditoria(oficina.id);
+    const gravado = await cadastrar(oficina.mecanico, {
+      placa: '品川 300 あ 77-78',
+      clienteId,
+      marca: 'Mitsuoka',
+      modelo: 'Viewt',
+      motorizacao: '1.3 especial',
+      observacao: 'reservada',
+    });
+    const vinculo = await vinculoDe(gravado.id);
+    const linhas = await auditoriaDe(oficina.id, desde);
+    const linha = (entidade: string, entidadeId: string | null, requisito: string) => ({
+      id: expect.any(Number),
+      entidade,
+      entidadeId,
+      acao: 'CRIAR',
+      requisito,
+      autorId: oficina.mecanicoId,
+      antes: null,
+      depois: { arquivado: false },
+    });
+    // Na ordem em que foram gravadas: de cima para baixo no catálogo, e o veículo por último.
+    expect(linhas).toEqual([
+      linha('oficina.marca', vinculo.marcaId, 'RN-10-008'),
+      linha('oficina.modelo', vinculo.modeloId, 'RN-10-008'),
+      linha('oficina.motorizacao', vinculo.motorizacaoId, 'RN-10-008'),
+      linha('oficina.veiculo', gravado.id, 'RN-03-012'),
+    ]);
+    const { rows } = await admin.query<{ texto: string }>(
+      `select a::text as texto from plataforma.auditoria a where a.empresa_id = $1 and a.id > $2`,
+      [oficina.id, desde],
+    );
+    const tudo = rows.map((r) => r.texto).join('\n');
+    expect(rows).toHaveLength(4);
+    // Só texto que identificador, data e hora não formam por acaso: nada de algarismo solto.
+    for (const proibido of [
+      'Mitsuoka',
+      'MITSUOKA',
+      'Viewt',
+      'VIEWT',
+      'especial',
+      'ESPECIAL',
+      '品川',
+      'あ',
+      'reservada',
+    ]) {
+      expect(tudo, proibido).not.toContain(proibido);
+    }
+    // O controle: o texto lido é mesmo o das quatro linhas, com a entidade de cada uma.
+    expect(tudo).toContain('oficina.motorizacao');
+    // O segundo carro do mesmo modelo não cria nada no catálogo: só o veículo é auditado.
+    const marco = await ultimaAuditoria(oficina.id);
+    await cadastrar(oficina.dono, {
+      placa: 'AU 2',
+      clienteId,
+      marca: 'mitsuoka',
+      modelo: 'VIEWT',
+      motorizacao: '1,3 Especial',
+    });
+    expect((await auditoriaDe(oficina.id, marco)).map((l) => `${l.acao} ${l.entidade}`)).toEqual([
+      'CRIAR oficina.veiculo',
+    ]);
+  });
+
+  /**
+   * A obrigação nomeada da Task 3: o desfazer funciona QUANDO A EXCEÇÃO SOBE até a unidade de
+   * trabalho. Aqui a gravação do veículo falha depois de `resolverTrio` ter criado três linhas, e
+   * nenhuma delas pode ficar — nem a auditoria delas.
+   */
+  test('veículo recusado pela placa repetida não deixa marca, modelo, motorização nem auditoria para trás', async () => {
+    const oficina = await oficinaNova();
+    const clienteId = await clienteNovo(oficina);
+    const existente = await cadastrar(oficina.dono, { placa: 'RB 1', clienteId });
+    const editavel = await cadastrar(oficina.dono, { placa: 'RB 2', clienteId });
+    const antes = await retrato();
+    const novos = { marca: 'Mitsuoka', modelo: 'Viewt', motorizacao: '1.3 especial' };
+    // No cadastro e na edição: os dois resolvem o trio antes de gravar o veículo.
+    for (const [verbo, trilha] of [
+      ['post', '/veiculos'],
+      ['patch', `/veiculos/${editavel.id}`],
+    ] as const) {
+      const resposta = await chamar(verbo, trilha, oficina.mecanico, {
+        placa: 'rb-1',
+        clienteId,
+        ...novos,
+      });
+      expect(resposta.status, verbo).toBe(409);
+      expect(resposta.body).toEqual(erro('VEI_PLACA_REPETIDA', 'placa', { veiculo: existente.id }));
+      expect(await retrato(), verbo).toEqual(antes);
+    }
+    expect(await catalogoDe(oficina.id)).toEqual({
+      marcas: ['Toyota'],
+      modelos: ['Toyota/Corolla'],
+      motorizacoes: [],
+    });
+    // O controle: o mesmo pedido, com a placa livre, grava os três.
+    await cadastrar(oficina.mecanico, { placa: 'RB 3', clienteId, ...novos });
+    expect((await catalogoDe(oficina.id)).motorizacoes).toEqual(['Mitsuoka/Viewt/1.3 especial']);
+  });
+
+  test('cliente arquivado ou inexistente recusa o cadastro antes de qualquer linha de catálogo', async () => {
+    const oficina = await oficinaNova();
+    const arquivado = await clienteNovo(oficina, 'Arquivado');
+    await arquivar(oficina.dono, 'clientes', arquivado);
+    const antes = await retrato();
+    for (const [clienteId, codigo] of [
+      [arquivado, 'VEI_CLIENTE_ARQUIVADO'],
+      [randomUUID(), 'VEI_CLIENTE_NAO_ENCONTRADO'],
+    ] as const) {
+      const resposta = await chamar('post', '/veiculos', oficina.dono, {
+        placa: 'CA 1',
+        clienteId,
+        marca: 'Mitsuoka',
+        modelo: 'Viewt',
+      });
+      expect(resposta.body).toEqual(erro(codigo, 'clienteId'));
+    }
+    expect(await retrato()).toEqual(antes);
+  });
+});
+
+/**
+ * A obrigação nomeada da Task 3, presa aqui: `resolverTrio` é chamado UMA vez por transação e
+ * sempre na mesma posição — depois das travas de linha, imediatamente antes de gravar o veículo.
+ * Dois trios numa transação, ou o trio antes da trava do veículo numa rota e depois na outra,
+ * abrem espera em cruz entre duas gravações.
+ *
+ * Os espiões só anotam a ordem e deixam a chamada seguir: quem responde é o PostgreSQL.
+ */
+describe('resolverTrio: uma vez por transação, na mesma posição', () => {
+  async function ordemDasChamadas(pedido: () => request.Test): Promise<string[]> {
+    const ordem: string[] = [];
+    const anotar = (alvo: object, metodo: string, nome: string): { mockRestore(): void } => {
+      const metodos = alvo as Record<string, (...args: unknown[]) => unknown>;
+      const original = metodos[metodo]!;
+      return vi.spyOn(metodos, metodo).mockImplementation((...args) => {
+        ordem.push(nome);
+        return original.apply(alvo, args);
+      });
+    };
+    const veiculos = aplicacao.get(VeiculoRepositorio);
+    const espioes = [
+      anotar(veiculos, 'travar', 'trava do veículo'),
+      anotar(aplicacao.get(ClienteRepositorio), 'travarParaVinculo', 'trava do cliente'),
+      anotar(aplicacao.get(MarcasEModelosService), 'resolverTrio', 'resolverTrio'),
+      anotar(veiculos, 'inserir', 'grava o veículo'),
+      anotar(veiculos, 'atualizar', 'grava o veículo'),
+    ];
+    try {
+      const resposta = await pedido();
+      expect([200, 201], JSON.stringify(resposta.body)).toContain(resposta.status);
+    } finally {
+      for (const espiao of espioes) espiao.mockRestore();
+    }
+    return ordem;
+  }
+
+  test('no cadastro e em cada forma de edição, a ordem é a mesma e o trio é resolvido no máximo uma vez', async () => {
+    const oficina = await oficinaNova();
+    const [um, outro] = [await clienteNovo(oficina), await clienteNovo(oficina)];
+    const novos = { marca: 'Mitsuoka', modelo: 'Viewt', motorizacao: '1.3' };
+    expect(
+      await ordemDasChamadas(() =>
+        chamar('post', '/veiculos', oficina.dono, { placa: 'OR 1', clienteId: um, ...novos }),
+      ),
+    ).toEqual(['trava do cliente', 'resolverTrio', 'grava o veículo']);
+    const { veiculos } = (await chamar('get', '/veiculos', oficina.dono)).body as {
+      veiculos: Item[];
+    };
+    const trilha = `/veiculos/${veiculos[0]!.id}`;
+    // Trio novo, com e sem troca de cliente.
+    expect(
+      await ordemDasChamadas(() =>
+        chamar('patch', trilha, oficina.dono, { marca: 'Honda', modelo: 'Fit', motorizacao: null }),
+      ),
+    ).toEqual(['trava do veículo', 'resolverTrio', 'grava o veículo']);
+    expect(
+      await ordemDasChamadas(() =>
+        chamar('patch', trilha, oficina.dono, { clienteId: outro, ...novos }),
+      ),
+    ).toEqual(['trava do veículo', 'trava do cliente', 'resolverTrio', 'grava o veículo']);
+    // O mesmo trio de volta: resolve uma vez, e não há o que gravar.
+    expect(await ordemDasChamadas(() => chamar('patch', trilha, oficina.dono, novos))).toEqual([
+      'trava do veículo',
+      'resolverTrio',
+    ]);
+    // Sem o trio no pedido, o catálogo não é chamado.
+    expect(
+      await ordemDasChamadas(() => chamar('patch', trilha, oficina.dono, { ano: 2015 })),
+    ).toEqual(['trava do veículo', 'grava o veículo']);
+  });
+
+  test('editar veículo que não existe, ou de outra oficina, com marca e modelo novos: 404, e nada fica no catálogo de ninguém', async () => {
+    const [a, b] = [await oficinaNova(), await oficinaNova()];
+    const daA = await cadastrar(a.dono, { placa: 'NE 1', clienteId: await clienteNovo(a) });
+    const antes = await retrato();
+    for (const id of [randomUUID(), daA.id]) {
+      const resposta = await chamar('patch', `/veiculos/${id}`, b.mecanico, {
+        marca: 'Mitsuoka',
+        modelo: 'Viewt',
+        motorizacao: '1.3',
+      });
+      expect(resposta.status).toBe(404);
+      expect(resposta.body).toEqual(erro('VEI_NAO_ENCONTRADO'));
+    }
+    expect(await retrato()).toEqual(antes);
+    expect(await catalogoDe(b.id)).toEqual({ marcas: [], modelos: [], motorizacoes: [] });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. Trocar o modelo de um veículo que já tem motorização (foco de revisão 1 da CAD-2A)
+// ---------------------------------------------------------------------------
+
+/**
+ * A chave do veículo para a motorização carrega o modelo (RN-10-004 [INVIOLÁVEL]): a motorização
+ * do Fit não acompanha o veículo para o N-BOX. "Não era Fit, era N-BOX" é a edição mais comum do
+ * balcão, e tem de gravar — nunca 500, nunca `23503` chegando à tela.
+ */
+describe('Trocar o modelo de um veículo que já tem motorização (foco de revisão 1)', () => {
+  async function hondaFit15() {
+    const oficina = await oficinaNova();
+    const clienteId = await clienteNovo(oficina);
+    const veiculo = await cadastrar(oficina.dono, {
+      placa: 'TM 1',
+      clienteId,
+      marca: 'Honda',
+      modelo: 'Fit',
+      motorizacao: '1.5',
+      quilometragem: 80000,
+    });
+    return { oficina, clienteId, veiculo, antes: await vinculoDe(veiculo.id) };
+  }
+
+  test('do Fit 1.5 para o N-BOX, sem motorização: grava, e a ficha volta com o modelo novo e sem motorização', async () => {
+    const { oficina, veiculo, antes } = await hondaFit15();
+    const desde = await ultimaAuditoria(oficina.id);
+    // O N-BOX ainda não existe na oficina: nasce nesta edição, pelo mecânico (RN-10-016).
+    const resposta = await chamar('patch', `/veiculos/${veiculo.id}`, oficina.mecanico, {
+      marca: 'Honda',
+      modelo: 'N-BOX',
+      motorizacao: null,
+    });
+    expect(resposta.status, JSON.stringify(resposta.body)).toBe(200);
+    expect(resposta.body).toMatchObject({
+      id: veiculo.id,
+      marca: 'Honda',
+      modelo: 'N-BOX',
+      motorizacao: null,
+      quilometragem: 80000,
+    });
+    expect(await abrir(oficina.dono, veiculo.id)).toMatchObject({
+      marca: 'Honda',
+      modelo: 'N-BOX',
+      motorizacao: null,
+    });
+    const depois = await vinculoDe(veiculo.id);
+    expect(depois.modeloId).not.toBe(antes.modeloId);
+    expect(depois.marcaId).toBe(antes.marcaId);
+    expect(depois.motorizacaoId).toBeNull();
+    // A "1.5" continua existindo, intacta, no Fit.
+    expect(await catalogoDe(oficina.id)).toEqual({
+      marcas: ['Honda'],
+      modelos: ['Honda/Fit', 'Honda/N-BOX'],
+      motorizacoes: ['Honda/Fit/1.5'],
+    });
+    // A auditoria: o modelo criado, e a edição dizendo QUE campos mudaram, sem conteúdo.
+    expect(
+      (await auditoriaDe(oficina.id, desde)).map((l) => [l.acao, l.entidade, l.depois]),
+    ).toEqual([
+      ['CRIAR', 'oficina.modelo', { arquivado: false }],
+      ['EDITAR', 'oficina.veiculo', { campos: ['modelo', 'motorizacao'] }],
+    ]);
+  });
+
+  test('do Fit 1.5 para o N-BOX 660 turbo: a motorização passa a ser a do N-BOX, e a 1.5 fica no Fit', async () => {
+    const { oficina, clienteId, veiculo, antes } = await hondaFit15();
+    // O N-BOX já existe, com a motorização dele, em outro carro.
+    const outro = await cadastrar(oficina.dono, {
+      placa: 'TM 2',
+      clienteId,
+      marca: 'Honda',
+      modelo: 'N-BOX',
+      motorizacao: '660 turbo',
+    });
+    const doNBox = await vinculoDe(outro.id);
+    const gravado = await editar(oficina.dono, veiculo.id, {
+      marca: 'honda',
+      modelo: 'n box',
+      motorizacao: '６６０　ｔｕｒｂｏ',
+    });
+    expect(gravado).toMatchObject({ marca: 'Honda', modelo: 'N-BOX', motorizacao: '660 turbo' });
+    expect(await vinculoDe(veiculo.id)).toEqual(doNBox);
+    const catalogo = await catalogoDe(oficina.id);
+    expect(catalogo.motorizacoes).toEqual(['Honda/Fit/1.5', 'Honda/N-BOX/660 turbo']);
+    // A "1.5" do Fit é a mesma linha de antes, ligada ao mesmo modelo.
+    const { rows } = await admin.query(
+      'select modelo_id, nome, arquivado from oficina.motorizacao where id = $1',
+      [antes.motorizacaoId],
+    );
+    expect(rows).toEqual([{ modelo_id: antes.modeloId, nome: '1.5', arquivado: false }]);
+
+    // O mesmo NOME de motorização em outro modelo é outra linha: "1.5" no N-BOX não é a do Fit.
+    const comUmCinco = await editar(oficina.dono, veiculo.id, {
+      marca: 'Honda',
+      modelo: 'N-BOX',
+      motorizacao: '1.5',
+    });
+    expect(comUmCinco.motorizacao).toBe('1.5');
+    const agora = await vinculoDe(veiculo.id);
+    expect(agora.modeloId).toBe(doNBox.modeloId);
+    expect(agora.motorizacaoId).not.toBe(antes.motorizacaoId);
+    expect((await catalogoDe(oficina.id)).motorizacoes).toEqual([
+      'Honda/Fit/1.5',
+      'Honda/N-BOX/1.5',
+      'Honda/N-BOX/660 turbo',
+    ]);
+  });
+
+  test('trocar a marca leva o modelo junto: o mesmo nome de modelo em outra marca é outra linha', async () => {
+    const { oficina, veiculo, antes } = await hondaFit15();
+    const gravado = await editar(oficina.dono, veiculo.id, {
+      marca: 'Toyota',
+      modelo: 'Fit',
+      motorizacao: '1.5',
+    });
+    expect(gravado).toMatchObject({ marca: 'Toyota', modelo: 'Fit', motorizacao: '1.5' });
+    const depois = await vinculoDe(veiculo.id);
+    expect(depois.marcaId).not.toBe(antes.marcaId);
+    expect(depois.modeloId).not.toBe(antes.modeloId);
+    expect(depois.motorizacaoId).not.toBe(antes.motorizacaoId);
+    expect((await catalogoDe(oficina.id)).motorizacoes).toEqual([
+      'Honda/Fit/1.5',
+      'Toyota/Fit/1.5',
+    ]);
+  });
+
+  test('marca, modelo e motorização andam juntos na edição: uma ou duas das três chaves é 400, e o veículo não muda', async () => {
+    const { oficina, veiculo } = await hondaFit15();
+    const antes = await retrato();
+    for (const corpo of [
+      // O primeiro é o que morde: marca e modelo novos, e a motorização antiga ficando por não
+      // ter sido dita. Gravado assim, o banco recusa com `23503` e o balcão recebe 500.
+      { marca: 'Honda', modelo: 'N-BOX' },
+      { modelo: 'N-BOX' },
+      { marca: 'Honda' },
+      { motorizacao: '660 turbo' },
+      { motorizacao: null },
+      { marca: 'Honda', motorizacao: null },
+      { modelo: 'N-BOX', motorizacao: null },
+      // Com outro campo junto, a recusa é do pedido inteiro: a quilometragem não é gravada.
+      { marca: 'Honda', modelo: 'N-BOX', quilometragem: 90000 },
+    ]) {
+      for (const sessao of [oficina.dono, oficina.mecanico]) {
+        const resposta = await chamar('patch', `/veiculos/${veiculo.id}`, sessao, corpo);
+        // 400, e nunca 500: nenhum `23503` chega ao balcão.
+        expect(resposta.status, JSON.stringify(corpo)).toBe(400);
+        expect(resposta.text, JSON.stringify(corpo)).not.toMatch(/23503|foreign key|violates/i);
+      }
+    }
+    expect(await retrato()).toEqual(antes);
+    expect(await abrir(oficina.dono, veiculo.id)).toMatchObject({
+      marca: 'Honda',
+      modelo: 'Fit',
+      motorizacao: '1.5',
+      quilometragem: 80000,
+    });
+    // Nenhuma falha de servidor ficou registrada por causa desses pedidos.
+    expect(registroDeExecucao.join('\n')).not.toMatch(/veiculo_motorizacao_do_mesmo_modelo/);
+  });
+
+  test('editar só a quilometragem de um veículo cujo modelo está arquivado: grava, e marca, modelo e motorização não mudam', async () => {
+    const { oficina, veiculo, antes } = await hondaFit15();
+    await admin.query('update oficina.modelo set arquivado = true where id = $1', [antes.modeloId]);
+    const desde = await ultimaAuditoria(oficina.id);
+    const gravado = await editar(oficina.mecanico, veiculo.id, { quilometragem: 90000 });
+    expect(gravado).toMatchObject({
+      marca: 'Honda',
+      modelo: 'Fit',
+      motorizacao: '1.5',
+      quilometragem: 90000,
+    });
+    expect(await vinculoDe(veiculo.id)).toEqual(antes);
+    const { rows } = await admin.query('select arquivado from oficina.modelo where id = $1', [
+      antes.modeloId,
+    ]);
+    expect(rows).toEqual([{ arquivado: true }]);
+    expect(
+      (await auditoriaDe(oficina.id, desde)).map((l) => [l.acao, l.entidade, l.depois]),
+    ).toEqual([['EDITAR', 'oficina.veiculo', { campos: ['quilometragem'] }]]);
+    // E o formulário que regrava a ficha inteira, com o trio de volta, também grava: o nome do
+    // modelo arquivado liga à linha que existe, e ela continua arquivada (RN-10-019).
+    const inteiro = await editar(oficina.mecanico, veiculo.id, {
+      marca: 'Honda',
+      modelo: 'Fit',
+      motorizacao: '1.5',
+      quilometragem: 91000,
+    });
+    expect(inteiro.quilometragem).toBe(91000);
+    expect(await vinculoDe(veiculo.id)).toEqual(antes);
+    expect(
+      (await admin.query('select arquivado from oficina.modelo where id = $1', [antes.modeloId]))
+        .rows,
+    ).toEqual([{ arquivado: true }]);
+  });
+
+  test('o mesmo trio que já estava gravado, escrito de outro jeito: 200, nada muda e a auditoria não registra edição', async () => {
+    const { oficina, veiculo, antes } = await hondaFit15();
+    const retratoAntes = await retrato();
+    const gravado = await editar(oficina.mecanico, veiculo.id, {
+      marca: 'HONDA',
+      modelo: 'ｆｉｔ',
+      motorizacao: '1,5',
+    });
+    expect(gravado).toMatchObject({ marca: 'Honda', modelo: 'Fit', motorizacao: '1.5' });
+    expect(await vinculoDe(veiculo.id)).toEqual(antes);
+    // Nem linha de catálogo nova, nem linha de auditoria, nem `alterado_em` mexido.
+    expect(await retrato()).toEqual(retratoAntes);
+  });
+
+  test('tirar a motorização de um veículo, e pôr de volta, sem trocar o modelo', async () => {
+    const { oficina, veiculo, antes } = await hondaFit15();
+    const sem = await editar(oficina.dono, veiculo.id, {
+      marca: 'Honda',
+      modelo: 'Fit',
+      motorizacao: null,
+    });
+    expect(sem.motorizacao).toBeNull();
+    expect(await vinculoDe(veiculo.id)).toEqual({ ...antes, motorizacaoId: null });
+    const desde = await ultimaAuditoria(oficina.id);
+    const com = await editar(oficina.dono, veiculo.id, {
+      marca: 'Honda',
+      modelo: 'Fit',
+      motorizacao: '1.5',
+    });
+    expect(com.motorizacao).toBe('1.5');
+    expect(await vinculoDe(veiculo.id)).toEqual(antes);
+    expect((await auditoriaDe(oficina.id, desde)).map((l) => [l.acao, l.depois])).toEqual([
+      ['EDITAR', { campos: ['motorizacao'] }],
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6. A corrida por um nome novo, de ponta a ponta, com dois veículos
+// ---------------------------------------------------------------------------
+
+/**
+ * A Task 3 provou o laço de `acharOuCriar` com a disputa injetada. Aqui a disputa é real: dois
+ * pedidos HTTP, duas transações do papel da API, o mesmo nome novo.
+ *
+ * O primeiro pedido é segurado DEPOIS de `resolverTrio` — parado na trava da tabela do veículo,
+ * com a marca e o modelo já gravados e não confirmados. Só então o segundo é disparado, e o caso
+ * exige vê-lo parado numa trava de transação cujo bloqueador é o primeiro: ele espera o FIM da
+ * transação de quem ganhou, e não só a instrução que criou a marca. Nada disso é medido por tempo.
+ */
+describe('Corrida por marca e modelo novos, de ponta a ponta (RN-10-010)', () => {
+  const NOVOS = { marca: 'Mitsuoka', modelo: 'Viewt' } as const;
+
+  /**
+   * Dispara `primeiro` e espera vê-lo parado na gravação do veículo; dispara `segundo` e espera
+   * vê-lo parado na transação do primeiro; lê o que está confirmado no banco nesse instante; solta.
+   */
+  async function emFila(
+    oficinaId: string,
+    primeiro: () => request.Test,
+    segundo: () => request.Test,
+  ) {
+    const travador = await admin.connect();
+    let aResposta: Promise<request.Response>;
+    let bResposta: Promise<request.Response>;
+    let confirmadoDuranteAEspera: unknown;
+    try {
+      await travador.query('begin');
+      await travador.query('lock table oficina.veiculo in share row exclusive mode');
+      aResposta = primeiro().then((r) => r);
+      const [a] = await ateQue(
+        'o primeiro pedido não chegou à gravação do veículo',
+        (esperas) => esperas.length === 1 && naTabelaDoVeiculo(esperas[0]!),
+      );
+      bResposta = segundo().then((r) => r);
+      const esperas = await ateQue(
+        'o segundo pedido não ficou esperando a transação do primeiro',
+        (lidas) => lidas.length === 2 && lidas.some(naTransacaoDeOutro),
+      );
+      const b = esperas.find(naTransacaoDeOutro)!;
+      // O segundo espera a TRANSAÇÃO do primeiro, que continua aberta e parada no veículo.
+      expect(b.bloqueadores).toEqual([a!.pid]);
+      expect(esperas.find((e) => e.pid === a!.pid)).toMatchObject({
+        tipo: 'relation',
+        tabela: 'oficina.veiculo',
+      });
+      // Enquanto isso, nada do primeiro está confirmado: quem lê de fora não vê marca nem modelo.
+      confirmadoDuranteAEspera = await catalogoDe(oficinaId);
+    } finally {
+      await travador.query('rollback');
+      travador.release();
+    }
+    return {
+      a: await aResposta,
+      b: await bResposta,
+      confirmadoDuranteAEspera,
+    };
+  }
+
+  test('quem perde espera a transação inteira de quem ganhou, e pendura o veículo na marca e no modelo dela', async () => {
+    const oficina = await oficinaNova();
+    const [clienteA, clienteB] = [await clienteNovo(oficina), await clienteNovo(oficina)];
+    const { a, b, confirmadoDuranteAEspera } = await emFila(
+      oficina.id,
+      () =>
+        chamar('post', '/veiculos', oficina.dono, { placa: 'CR 1', clienteId: clienteA, ...NOVOS }),
+      () =>
+        chamar('post', '/veiculos', oficina.mecanico, {
+          placa: 'CR 2',
+          clienteId: clienteB,
+          marca: 'ＭＩＴＳＵＯＫＡ',
+          modelo: 'viewt',
+        }),
+    );
+    expect(confirmadoDuranteAEspera).toEqual({ marcas: [], modelos: [], motorizacoes: [] });
+    expect([a.status, b.status]).toEqual([201, 201]);
+    // Uma marca e um modelo, com a grafia de quem ganhou; os dois veículos no mesmo modelo.
+    expect(await catalogoDe(oficina.id)).toEqual({
+      marcas: ['Mitsuoka'],
+      modelos: ['Mitsuoka/Viewt'],
+      motorizacoes: [],
+    });
+    expect(b.body).toMatchObject({ marca: 'Mitsuoka', modelo: 'Viewt' });
+    const [doA, doB] = [
+      await vinculoDe((a.body as Gravado).id),
+      await vinculoDe((b.body as Gravado).id),
+    ];
+    expect(doB).toEqual(doA);
+    // Quem criou as duas linhas foi o primeiro — o dono —, e o segundo não criou nada.
+    const criacoes = (await auditoriaDe(oficina.id)).filter(
+      (l) => l.acao === 'CRIAR' && l.entidade !== 'oficina.cliente',
+    );
+    expect(criacoes.map((l) => [l.entidade, l.autorId])).toEqual([
+      ['oficina.marca', oficina.donoId],
+      ['oficina.modelo', oficina.donoId],
+      ['oficina.veiculo', oficina.donoId],
+      ['oficina.veiculo', oficina.mecanicoId],
+    ]);
+  });
+
+  test('se quem ganhou cai por placa repetida, quem esperava cria a marca e o modelo', async () => {
+    const oficina = await oficinaNova();
+    const [clienteA, clienteB] = [await clienteNovo(oficina), await clienteNovo(oficina)];
+    const ocupada = await cadastrar(oficina.dono, { placa: 'CR 9', clienteId: clienteA });
+    const desde = await ultimaAuditoria(oficina.id);
+    const { a, b, confirmadoDuranteAEspera } = await emFila(
+      oficina.id,
+      // O primeiro cria a marca, o modelo e uma motorização — e vai cair na placa, que já existe.
+      () =>
+        chamar('post', '/veiculos', oficina.dono, {
+          placa: 'cr-9',
+          clienteId: clienteA,
+          ...NOVOS,
+          motorizacao: '1.3 do que caiu',
+        }),
+      () =>
+        chamar('post', '/veiculos', oficina.mecanico, {
+          placa: 'CR 10',
+          clienteId: clienteB,
+          ...NOVOS,
+        }),
+    );
+    expect(confirmadoDuranteAEspera).toEqual({
+      marcas: ['Toyota'],
+      modelos: ['Toyota/Corolla'],
+      motorizacoes: [],
+    });
+    expect(a.status).toBe(409);
+    expect(a.body).toEqual(erro('VEI_PLACA_REPETIDA', 'placa', { veiculo: ocupada.id }));
+    expect(b.status, JSON.stringify(b.body)).toBe(201);
+    expect(b.body).toMatchObject({ marca: 'Mitsuoka', modelo: 'Viewt', motorizacao: null });
+    // A marca e o modelo existem, uma vez cada; a motorização de quem caiu foi desfeita com ele.
+    expect(await catalogoDe(oficina.id)).toEqual({
+      marcas: ['Mitsuoka', 'Toyota'],
+      modelos: ['Mitsuoka/Viewt', 'Toyota/Corolla'],
+      motorizacoes: [],
+    });
+    expect(await contar(oficina.id)).toBe(2);
+    // Quem criou foi quem esperava — o mecânico. De quem caiu não ficou linha nenhuma de auditoria.
+    const linhas = await auditoriaDe(oficina.id, desde);
+    expect(linhas.map((l) => [l.acao, l.entidade, l.autorId])).toEqual([
+      ['CRIAR', 'oficina.marca', oficina.mecanicoId],
+      ['CRIAR', 'oficina.modelo', oficina.mecanicoId],
+      ['CRIAR', 'oficina.veiculo', oficina.mecanicoId],
+    ]);
+    const doB = await vinculoDe((b.body as Gravado).id);
+    expect(linhas.map((l) => l.entidadeId)).toEqual([
+      doB.marcaId,
+      doB.modeloId,
+      (b.body as Gravado).id,
+    ]);
+  });
+
+  test('a corrida entre uma edição e um cadastro pelo mesmo modelo novo termina com as duas gravações e um modelo só', async () => {
+    const oficina = await oficinaNova();
+    const [clienteA, clienteB] = [await clienteNovo(oficina), await clienteNovo(oficina)];
+    const editado = await cadastrar(oficina.dono, { placa: 'CR 20', clienteId: clienteA });
+    const { a, b } = await emFila(
+      oficina.id,
+      () =>
+        chamar('post', '/veiculos', oficina.dono, {
+          placa: 'CR 21',
+          clienteId: clienteB,
+          marca: 'Toyota',
+          modelo: 'Sienta',
+        }),
+      () =>
+        chamar('patch', `/veiculos/${editado.id}`, oficina.mecanico, {
+          marca: 'toyota',
+          modelo: 'SIENTA',
+          motorizacao: null,
+        }),
+    );
+    expect([a.status, b.status]).toEqual([201, 200]);
+    expect((await catalogoDe(oficina.id)).modelos).toEqual(['Toyota/Corolla', 'Toyota/Sienta']);
+    expect(await vinculoDe(editado.id)).toEqual(await vinculoDe((a.body as Gravado).id));
+    expect(b.body).toMatchObject({ marca: 'Toyota', modelo: 'Sienta' });
   });
 });

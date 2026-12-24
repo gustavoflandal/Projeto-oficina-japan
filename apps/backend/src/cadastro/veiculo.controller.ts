@@ -30,14 +30,20 @@ import type { FichaDoVeiculo } from './veiculo.repositorio';
 import { ListaDeVeiculos, VeiculoComAvisos, VeiculoService } from './veiculo.service';
 
 /**
- * A forma do corpo, estrita: `arquivado`, a oficina e as formas normalizadas são recusados. Ano,
- * quilometragem e vencimento passam sem tipo, para o serviço recusar com o código da regra.
+ * A forma do corpo, estrita: `arquivado`, a oficina, as formas normalizadas e identificador de
+ * marca, de modelo ou de motorização são recusados. Ano, quilometragem e vencimento passam sem
+ * tipo, para o serviço recusar com o código da regra.
+ *
+ * `marca`, `modelo` e `motorizacao` são NOMES (DOC-10 §3.4). No `PATCH`, ou vêm os três — a
+ * motorização pode vir `null` —, ou nenhum; uma ou duas chaves é 400, conferido no serviço.
  */
 const opcional = z.string().nullable().optional();
 const corpoDoVeiculo = z.strictObject({
   placa: opcional,
   clienteId: opcional,
+  marca: opcional,
   modelo: opcional,
+  motorizacao: opcional,
   ano: z.unknown().optional(),
   quilometragem: z.unknown().optional(),
   vencimentoShaken: z.unknown().optional(),
@@ -61,7 +67,7 @@ export class VeiculoController {
   }
 
   /**
-   * `?busca=` procura por placa, modelo ou cliente. `?cliente=<id>` traz só os veículos dele
+   * `?busca=` procura por placa, por marca e modelo juntos (RN-10-036) ou por cliente. `?cliente=<id>` traz só os veículos dele
    * (DOC-02 §6).
    *
    * `?arquivados=incluir` PEDE os veículos arquivados junto (ADR-0028). É pedido, não permissão: o
