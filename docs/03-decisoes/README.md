@@ -3,7 +3,7 @@
 Um arquivo por decisão, no modelo de `docs/_modelos/adr-modelo.md`. Decisão não registrada não
 vale. ADR não se apaga: substitui-se.
 
-Último número usado: **0035**.
+Último número usado: **0036**.
 
 | ADR | Decisão | Estado |
 | --- | --- | --- |
@@ -42,6 +42,7 @@ vale. ADR não se apaga: substitui-se.
 | 0033 | A primeira grafia cadastrada é a que vale; adoção silenciosa | Aceita |
 | 0034 | Chave estrangeira nova desliga o `FORCE` na transação e religa | Aceita |
 | 0035 | Renomear é livre e avisa quando o nome existe na base | Aceita |
+| 0036 | LACUNA-001 estreitada a quatro entregas; mínimo de informações como princípio | Aceita |
 
 ## Leitura a confirmar
 
