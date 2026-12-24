@@ -3,8 +3,14 @@
  * fazia a bateria terminar com "Unhandled Error 57P01" de vez em quando; se sobrar, a derrubada
  * tem de acusar quem sobrou, e não seguir calada.
  */
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Client } from 'pg';
+import { pastaPadraoDeMigracoes } from '../../src/banco/migrar';
 import { criarBancoDeTeste } from './apoio/banco-de-teste';
+import { criarBancoMigradoCom } from './apoio/banco-migrado';
+import { PREFIXO_DE_PAPEL_DESCARTAVEL } from './apoio/papeis-de-teste';
 
 async function bancoExiste(nome: string): Promise<boolean> {
   const cliente = new Client({ connectionString: process.env.TESTE_BANCO_URL_ADMIN });
@@ -93,5 +99,74 @@ describe('Derrubada do banco de teste', () => {
     expect(await bancoExiste('oficina_teste_apoio_resto')).toBe(false);
     // O primeiro apoio aponta para um banco que já não existe: derrubar de novo não reclama.
     await banco.derrubar();
+  });
+});
+
+/**
+ * O apoio que cria o banco migrado, quando o PREPARO falha. Quem chama não recebe nada para
+ * derrubar, então é o apoio que tem de não deixar sobra — sem depender de outro arquivo de teste
+ * rodar depois e recriar o mesmo banco. O caminho que causou isto na CAD-2A: migração que falha
+ * (a 0009 com defeito plantado) no `beforeAll` de um arquivo, e o papel dono ficando no cluster
+ * para o caso "Resíduo no cluster" de outro arquivo acusar, ou não, conforme a ordem.
+ */
+describe('Banco migrado cujo preparo falha', () => {
+  const NOME = 'oficina_teste_apoio_preparo_falha';
+  const PAPEL_DONO = `${PREFIXO_DE_PAPEL_DESCARTAVEL}dono_apoio_preparo_falha`;
+  const pastas: string[] = [];
+
+  /** A pasta real e, depois dela, uma migração que falha DEPOIS de criar uma tabela. */
+  function pastaQueFalha(): string {
+    const pasta = mkdtempSync(join(tmpdir(), 'oficina-apoio-'));
+    pastas.push(pasta);
+    cpSync(pastaPadraoDeMigracoes(), pasta, { recursive: true });
+    writeFileSync(
+      join(pasta, '9999_falha_no_preparo.sql'),
+      `create table oficina.sobra_do_preparo (id int);
+       do $$ begin raise exception 'falha_plantada_no_preparo'; end $$;`,
+    );
+    return pasta;
+  }
+
+  async function noCluster(): Promise<{ papeis: string[]; bancos: string[]; conexoes: number }> {
+    const cliente = new Client({ connectionString: process.env.TESTE_BANCO_URL_ADMIN });
+    await cliente.connect();
+    try {
+      const { rows } = await cliente.query<{
+        papeis: string[];
+        bancos: string[];
+        conexoes: number;
+      }>(
+        `select coalesce((select array_agg(rolname::text) from pg_roles where rolname = $2), '{}')
+                  as papeis,
+                coalesce((select array_agg(datname::text) from pg_database where datname = $1), '{}')
+                  as bancos,
+                (select count(*)::int from pg_stat_activity where datname = $1) as conexoes`,
+        [NOME, PAPEL_DONO],
+      );
+      return rows[0]!;
+    } finally {
+      await cliente.end();
+    }
+  }
+  const NADA = { papeis: [], bancos: [], conexoes: 0 };
+
+  afterAll(() => {
+    for (const pasta of pastas) rmSync(pasta, { recursive: true, force: true });
+  });
+
+  test('a migração que falha no preparo sobe com o erro dela, e não fica papel dono, banco nem conexão no cluster', async () => {
+    expect(await noCluster()).toEqual(NADA);
+    await expect(criarBancoMigradoCom(NOME, pastaQueFalha())).rejects.toThrow(
+      /Falha na migração 9999_falha_no_preparo: falha_plantada_no_preparo/,
+    );
+    expect(await noCluster()).toEqual(NADA);
+  });
+
+  test('o controle: com a pasta real o preparo entrega o banco com o papel dono, e a derrubada de sempre os tira', async () => {
+    const banco = await criarBancoMigradoCom(NOME, pastaPadraoDeMigracoes());
+    expect(banco.papelDono).toBe(PAPEL_DONO);
+    expect(await noCluster()).toMatchObject({ papeis: [PAPEL_DONO], bancos: [NOME] });
+    await banco.derrubar();
+    expect(await noCluster()).toEqual(NADA);
   });
 });
