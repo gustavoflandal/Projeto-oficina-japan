@@ -1317,16 +1317,24 @@ describe('Placa única por oficina, pela forma normalizada', () => {
  *
  * As cinco tabelas com nome têm a restrição <tabela>_nome_normalizado_na_forma. Ela parte da lista
  * da placa (NUNCA_NA_FORMA, que o caso "todo espaço e todo traço" fecha contra as classes do Node)
- * e acrescenta o hiragana de ぁ a ゖ, que normalizarTexto dobra em katakana; a da motorização
- * acrescenta ainda a vírgula e as três formas que o NFKC dobra nela. Sem o piso, a forma crua
- * gravada na coluna por engano faria do índice único um índice da coluna crua, em silêncio.
+ * e acrescenta o hiragana de ぁ a ゖ, que normalizarTexto dobra em katakana, as formas de largura
+ * total do ASCII e o kana de meia largura, que o NFKC dobra; a da motorização acrescenta ainda a
+ * vírgula e as três formas que o NFKC dobra nela. O piso pega o engano mais provável — o nome cru
+ * gravado na coluna normalizada — e não é a normalização: o que ele não pega está afirmado abaixo.
  */
 describe('Catálogo de marcas e modelos: o piso da forma normalizada (migração 0008)', () => {
   const HIRAGANA_DOBRADO = Array.from({ length: 0x3096 - 0x3041 + 1 }, (_, n) => 0x3041 + n);
-  const NUNCA_NO_NOME: number[] = [...NUNCA_NA_FORMA, ...HIRAGANA_DOBRADO];
+  /** As formas de largura total do ASCII, de ！ a ～: o que o teclado japonês produz em modo 全角. */
+  const LARGURA_TOTAL = Array.from({ length: 0xff5e - 0xff01 + 1 }, (_, n) => 0xff01 + n);
+  /** A pontuação e o kana de meia largura, de ｡ a ﾟ: o que ele produz em modo 半角カナ. */
+  const MEIA_LARGURA = Array.from({ length: 0xff9f - 0xff61 + 1 }, (_, n) => 0xff61 + n);
+  // Conjunto, e não soma: a lista da placa já tinha U+FF0D, U+FF65 e U+FF70, que caem nas faixas.
+  const NUNCA_NO_NOME: number[] = [
+    ...new Set([...NUNCA_NA_FORMA, ...HIRAGANA_DOBRADO, ...LARGURA_TOTAL, ...MEIA_LARGURA]),
+  ];
   /** A vírgula e o que o NFKC dobra nela: ， de largura total, ︐ vertical e ﹐ pequena. */
   const VIRGULAS = [0x2c, 0xff0c, 0xfe10, 0xfe50];
-  const NUNCA_NA_MOTORIZACAO: number[] = [...NUNCA_NO_NOME, ...VIRGULAS];
+  const NUNCA_NA_MOTORIZACAO: number[] = [...new Set([...NUNCA_NO_NOME, ...VIRGULAS])];
 
   const MARCA_BASE = '0c000000-0000-4000-8000-0000000000e1';
 
@@ -1465,7 +1473,7 @@ describe('Catálogo de marcas e modelos: o piso da forma normalizada (migração
       // Toda resposta que não foi a recusa pela restrição certa aparece aqui, com o ponto de código.
       expect([...respostas]).toEqual([]);
       expect(t.nunca.length).toBeGreaterThanOrEqual(
-        NUNCA_NA_FORMA.length + HIRAGANA_DOBRADO.length,
+        HIRAGANA_DOBRADO.length + LARGURA_TOTAL.length + MEIA_LARGURA.length,
       );
     },
   );
@@ -1475,8 +1483,34 @@ describe('Catálogo de marcas e modelos: o piso da forma normalizada (migração
     async (t) => {
       const nomes =
         t.tabela === 'oficina.motorizacao'
-          ? ['1.5', '1,5', '1.8 híbrido', '660 turbo', '２．０ ディーゼル', '1NZ-FE', 'でぃーぜる']
-          : ['Toyota', 'N-BOX', 'CR-V', 'Citroën', 'フィット', 'ふぃっと', 'ＣＯＲＯＬＬＡ', 'A,B'];
+          ? [
+              '1.5',
+              '1,5',
+              '1.8 híbrido',
+              '660 turbo',
+              '２．０ ディーゼル',
+              '1NZ-FE',
+              'でぃーぜる',
+              'ターボ',
+              'ﾀｰﾎﾞ',
+              '１．５Ｌ',
+            ]
+          : [
+              'Toyota',
+              'N-BOX',
+              'CR-V',
+              'Citroën',
+              'フィット',
+              'ふぃっと',
+              'ＣＯＲＯＬＬＡ',
+              'A,B',
+              'スズキ',
+              'ｽｽﾞｷ',
+              '日産',
+              'ニッサン',
+              '光岡自動車',
+              'Ｍａｚｄａ ３',
+            ];
       const respostas = await ensaio(async (c) => {
         const vistas: [string, string][] = [];
         // O prefixo afasta a forma das linhas semeadas: quem recusar aqui é o piso, e não o
@@ -1489,6 +1523,78 @@ describe('Catálogo de marcas e modelos: o piso da forma normalizada (migração
       expect(respostas).toEqual(nomes.map((nome) => [nome, 'gravou']));
     },
   );
+
+  /**
+   * O reforço da largura total e do kana de meia largura tem um risco: recusar nome legítimo em
+   * kana ou kanji. A forma normalizada de katakana de largura total e de kanji é ela mesma, e tem
+   * de continuar entrando, gravada sem prefixo nenhum, como a aplicação a gravaria.
+   */
+  test.each(TABELAS_COM_NOME)(
+    '$tabela: a forma crua de largura total e de kana de meia largura é recusada, e kana e kanji legítimos continuam entrando',
+    async (t) => {
+      const CRUAS = [
+        'ＳＵＢＡＲＵ',
+        'ｓｕｂａｒｕ',
+        'ｽｽﾞｷ',
+        'Ｎ－ＢＯＸ',
+        'ﾎﾝﾀﾞ',
+        '１．５',
+        'ＡＢＣ１２３',
+        'ｱ',
+      ];
+      const LEGITIMAS = ['スズキ', '日産', 'ホンダ', 'ニッサン', '光岡自動車', 'トヨタ86', '三菱'];
+      for (const crua of CRUAS) expect(t.normalizar(crua), crua).not.toBe(crua);
+      // A premissa das legítimas: já são a própria forma normalizada.
+      for (const legitima of LEGITIMAS) expect(t.normalizar(legitima), legitima).toBe(legitima);
+      const respostas = await ensaio(async (c) => {
+        const vistas: Record<string, string> = {};
+        for (const forma of [...CRUAS, ...LEGITIMAS])
+          vistas[forma] = await tentar(c, t.inserir(forma));
+        return vistas;
+      });
+      expect(respostas).toEqual({
+        ...Object.fromEntries(CRUAS.map((crua) => [crua, t.restricao])),
+        ...Object.fromEntries(LEGITIMAS.map((legitima) => [legitima, 'gravou'])),
+      });
+    },
+  );
+
+  test('o duplicado que o reforço fecha: "ＳＵＢＡＲＵ" cru não entra mais ao lado de "SUBARU"', async () => {
+    const respostas = await ensaio(async (c) => {
+      await c.query(
+        `insert into oficina.marca (empresa_id, nome, nome_normalizado) values ($1, 'Subaru', 'SUBARU')`,
+        [OFICINA_A],
+      );
+      const inserir = TABELAS_COM_NOME.find((t) => t.tabela === 'oficina.marca')!.inserir;
+      return [await tentar(c, inserir('ＳＵＢＡＲＵ')), await tentar(c, inserir('ｽﾊﾞﾙ'))];
+    });
+    expect(respostas).toEqual([
+      'marca_nome_normalizado_na_forma',
+      'marca_nome_normalizado_na_forma',
+    ]);
+  });
+
+  /**
+   * LIMITE CONHECIDO, afirmado para o comentário da migração não prometer mais do que o banco faz.
+   * O piso é uma lista, e não a normalização: forma crua que só difira da normalizada por algo
+   * fora da lista PASSA. Fechar isso seria reimplementar normalizarTexto em SQL, e duas
+   * implementações divergem. Quem garante a forma é a aplicação; o piso é a segunda trava, parcial.
+   * Se um destes passar a ser recusado, o comentário da migração tem de mudar junto.
+   */
+  test.each([
+    ['letra minúscula fora de a–z', 'CITROëN'],
+    ['espaço de largura zero (invisível, categoria Cf)', 'SUBARU\u200B'],
+    ['ligadura de compatibilidade', 'ﬁAT'],
+    ['algarismo circulado', 'MAZDA③'],
+  ])('o que o piso NÃO pega: %s passa, embora não seja forma normalizada', async (_caso, crua) => {
+    expect(normalizarTexto(crua)).not.toBe(crua);
+    const respostas = await ensaio(async (c) => {
+      const vistas: string[] = [];
+      for (const t of TABELAS_COM_NOME) vistas.push(await tentar(c, t.inserir(crua)));
+      return vistas;
+    });
+    expect(respostas).toEqual(Array(TABELAS_COM_NOME.length).fill('gravou'));
+  });
 
   test('só a motorização recusa a vírgula: em marca e modelo ela é texto do nome', async () => {
     const respostas = await ensaio(async (c) => {

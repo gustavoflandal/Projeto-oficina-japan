@@ -51,20 +51,42 @@
 --
 -- Forma normalizada (DOC-10 §4.1, RN-10-006): quem a calcula e grava é a APLICAÇÃO
 -- (comum/forma-normalizada.ts — normalizarTexto e, na motorização, normalizarMotorizacao). O
--- banco não a refaz; guarda com ordenação "C", indexa e garante a unicidade. Cada tabela tem o
--- PISO, e não a normalização: a restrição <tabela>_nome_normalizado_na_forma recusa, por ponto de
--- código, o que a forma normalizada nunca contém. Sem ela, forma crua gravada na coluna por
--- engano faria do índice único um índice da coluna crua, em silêncio, e "Corolla" e "COROLLA"
--- entrariam os dois. A lista é a da restrição veiculo_placa_normalizada_na_forma (migração 0004,
--- onde cada classe está explicada: espaço, traço de pontuação Pd, menos, ・ e ー com as formas de
--- meia largura, o ヶ pequeno e a letra latina minúscula), MAIS:
+-- banco não a refaz; guarda com ordenação "C", indexa e garante a unicidade.
+--
+-- Cada tabela tem um PISO, a restrição <tabela>_nome_normalizado_na_forma. Ele NÃO é a
+-- normalização e NÃO garante que a coluna guarda a forma normalizada: recusa, por ponto de código,
+-- uma lista do que a forma normalizada nunca contém. Serve para que o engano mais provável — a
+-- aplicação gravar o nome CRU na coluna normalizada — seja recusado em vez de fazer do índice
+-- único, em silêncio, um índice da coluna crua.
+--
+-- O que o piso PEGA — a lista da restrição veiculo_placa_normalizada_na_forma (migração 0004, onde
+-- cada classe está explicada: espaço, traço de pontuação Pd, menos, ・ e ー com as formas de meia
+-- largura, o ヶ pequeno e a letra latina minúscula de a a z), MAIS:
 --   - o hiragana de ぁ a ゖ (U+3041 a U+3096), que normalizarTexto dobra em katakana e
 --     normalizarPlaca não dobra;
+--   - as formas de LARGURA TOTAL do ASCII, de ！ a ～ (U+FF01 a U+FF5E): "ＳＵＢＡＲＵ" e "ｓｕｂａｒｕ";
+--   - a pontuação e o KANA DE MEIA LARGURA, de ｡ a ﾟ (U+FF61 a U+FF9F): "ｽｽﾞｷ".
+--     São as duas formas cruas que o teclado japonês de fato produz, e o NFKC dobra todas;
 --   - na motorização, a vírgula e as três formas que o NFKC dobra nela — ， U+FF0C, ︐ U+FE10 e
 --     ﹐ U+FE50 —, porque normalizarMotorizacao troca a vírgula por ponto.
+-- Katakana de largura total e kanji NÃO estão na lista: "スズキ" e "日産" são forma normalizada
+-- legítima, e entram.
+--
+-- O que o piso NÃO PEGA, e não é esquecimento: letra minúscula fora de a–z ("é", "ñ", cirílico,
+-- grego), caractere invisível (categoria Cf, como o espaço de largura zero), seletor de variação,
+-- e as demais formas de compatibilidade que o NFKC dobra (ligaduras como "ﬁ", algarismos e letras
+-- circulados ou sobrescritos, hangul de meia largura, "㈱"). Forma crua que só difira da
+-- normalizada por um desses passa pelo piso, e o índice único não acusa o duplicado. Fechar isso
+-- exigiria reimplementar normalizarTexto em SQL — NFKC, maiúscula e as classes do Unicode —, e o
+-- projeto evita isso de propósito: duas implementações da mesma normalização divergem, e a
+-- divergência (o banco recusando forma que a aplicação calcula, ou aceitando outra) é pior que a
+-- fresta. A garantia de que a coluna guarda a forma certa é da aplicação, que tem um caminho só
+-- para calculá-la, e dos testes dela; o piso é a segunda trava, parcial.
+--
 -- As listas são as do Unicode 17. O teste de isolamento compara-as com as classes do Node em
--- execução e falha quando divergirem; a correção é migração nova que troque a restrição, nunca a
--- edição desta.
+-- execução e falha quando divergirem; a correção é migração nova que troque a restrição. (Esta
+-- migração foi corrigida antes de ser aplicada em qualquer banco que não fosse de teste; depois
+-- de aplicada, não se edita: o migrador confere o resumo do arquivo.)
 --
 -- RN-10-007: o banco tem o piso das duas recusas de nome — vazio sem os espaços das pontas,
 -- inclusive o de largura total (U+3000), e forma normalizada vazia ("-" e "・・" não nomeiam
@@ -97,7 +119,7 @@ create table plataforma.marca_base (
         '\u058A\u05BE\u1400\u1806\u2010-\u2015\u2E17\u2E1A\u2E3A\u2E3B\u2E40\u2E5D'
         '\u301C\u3030\u30A0\uFE31\uFE32\uFE58\uFE63\uFF0D\U00010D6E\U00010EAD'
         '\u2212\u30FB\u30FC\uFF65\uFF70\u30F6'
-        '\u3041-\u3096]'
+        '\u3041-\u3096\uFF01-\uFF5E\uFF61-\uFF9F]'
       )
     )
 );
@@ -120,7 +142,7 @@ create table plataforma.modelo_base (
         '\u058A\u05BE\u1400\u1806\u2010-\u2015\u2E17\u2E1A\u2E3A\u2E3B\u2E40\u2E5D'
         '\u301C\u3030\u30A0\uFE31\uFE32\uFE58\uFE63\uFF0D\U00010D6E\U00010EAD'
         '\u2212\u30FB\u30FC\uFF65\uFF70\u30F6'
-        '\u3041-\u3096]'
+        '\u3041-\u3096\uFF01-\uFF5E\uFF61-\uFF9F]'
       )
     )
 );
@@ -191,7 +213,7 @@ create table oficina.marca (
         '\u058A\u05BE\u1400\u1806\u2010-\u2015\u2E17\u2E1A\u2E3A\u2E3B\u2E40\u2E5D'
         '\u301C\u3030\u30A0\uFE31\uFE32\uFE58\uFE63\uFF0D\U00010D6E\U00010EAD'
         '\u2212\u30FB\u30FC\uFF65\uFF70\u30F6'
-        '\u3041-\u3096]'
+        '\u3041-\u3096\uFF01-\uFF5E\uFF61-\uFF9F]'
       )
     ),
   -- RN-10-019: o arquivado sai da sugestão e continua ligado aos veículos. O nome continua ocupado.
@@ -227,7 +249,7 @@ create table oficina.modelo (
         '\u058A\u05BE\u1400\u1806\u2010-\u2015\u2E17\u2E1A\u2E3A\u2E3B\u2E40\u2E5D'
         '\u301C\u3030\u30A0\uFE31\uFE32\uFE58\uFE63\uFF0D\U00010D6E\U00010EAD'
         '\u2212\u30FB\u30FC\uFF65\uFF70\u30F6'
-        '\u3041-\u3096]'
+        '\u3041-\u3096\uFF01-\uFF5E\uFF61-\uFF9F]'
       )
     ),
   arquivado        boolean not null default false,
@@ -266,7 +288,7 @@ create table oficina.motorizacao (
         '\u058A\u05BE\u1400\u1806\u2010-\u2015\u2E17\u2E1A\u2E3A\u2E3B\u2E40\u2E5D'
         '\u301C\u3030\u30A0\uFE31\uFE32\uFE58\uFE63\uFF0D\U00010D6E\U00010EAD'
         '\u2212\u30FB\u30FC\uFF65\uFF70\u30F6'
-        '\u3041-\u3096,\uFF0C\uFE10\uFE50]'
+        '\u3041-\u3096\uFF01-\uFF5E\uFF61-\uFF9F,\uFF0C\uFE10\uFE50]'
       )
     ),
   arquivado        boolean not null default false,
