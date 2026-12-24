@@ -27,8 +27,23 @@ como `[PREMISSA]` e trouxe duas saídas.
 
 ## Decisão
 
-**Renomear continua livre, e a resposta avisa quando o nome novo existe na base.** A tela diz que aquele
-nome está na base e que os modelos de lá deixarão de aparecer dentro dele.
+**Renomear continua livre, e a resposta avisa quando o nome encosta na base.**
+
+> **Correção de 24/12/2026 — erro de quem escreveu, não do dono.** Esta frase dizia "quando o **nome
+> novo** existe na base" e, na mesma linha, que os modelos de lá "deixarão de aparecer". **São casos
+> contrários**, e a implementação os separou:
+>
+> | Caso | O que acontece no balcão |
+> | --- | --- |
+> | O nome **antigo** está na base (`Suzuki` → `Suzuki Motors`) | Os modelos da base **somem** de dentro dele, e `Suzuki` volta pela base — é a duplicata da tabela acima |
+> | O nome **novo** está na base (`Suzuky` → `suzuki`) | Os modelos da base **passam a aparecer** |
+>
+> **O dono afirmou o primeiro caso**, que é o da tabela que lhe foi mostrada: a tela avisa que o nome
+> está na base e que os modelos de lá vão sumir de dentro dele. **O segundo caso nunca lhe foi posto** —
+> quem escreveu misturou o gatilho de um com a consequência do outro.
+>
+> A resposta carrega os dois fatos, um código cada (`MMO_NOME_ANTIGO_NA_BASE`,
+> `MMO_NOME_NOVO_NA_BASE`). **O que a tela mostra no segundo caso aguarda o dono.**
 
 O dono decide **vendo**, em vez de descobrir quando alguém estranhar duas marcas iguais na lista.
 
